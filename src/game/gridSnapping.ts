@@ -580,7 +580,7 @@ export function canPlaceToolAtTile(
 
   if (
     tile.type === 'river_water' &&
-    !isMainArterialRoad(targetType)
+    !isRoadTile(targetType)
   ) {
     return {
       allowed: false,
@@ -606,7 +606,12 @@ export function canPlaceToolAtTile(
     };
   }
 
-  const bridgeSurcharge = tile.type === 'river_water' ? 0.35 : 0;
+  const bridgeSurcharge =
+    tile.type === 'river_water'
+      ? targetType === 'road_alley'
+        ? 0.12
+        : 0.35
+      : 0;
   const totalCost = spec.costBillion + bridgeSurcharge;
   if (state.treasury < totalCost) {
     return {
@@ -1220,7 +1225,12 @@ export function applyToolToTile(
     }
 
     const oldName = tile.customName ?? TILE_LABELS[tile.type];
-    tile.type = tile.elevation === 0 ? 'lowland_marsh' : 'empty_land';
+    tile.type =
+      tile.elevation === -1
+        ? 'river_water'
+        : tile.elevation === 0
+        ? 'lowland_marsh'
+        : 'empty_land';
     tile.instanceId = undefined;
     tile.customName = undefined;
     tile.revenue = 0;
@@ -1242,7 +1252,11 @@ export function applyToolToTile(
     tile.isReservedPublicLand = false;
     tile.reservedCostPaid = undefined;
     tile.landValue =
-      tile.elevation === 0 ? BASE_MARSH_LAND_PRICE : BASE_EMPTY_LAND_PRICE;
+      tile.elevation === -1
+        ? 0
+        : tile.elevation === 0
+        ? BASE_MARSH_LAND_PRICE
+        : BASE_EMPTY_LAND_PRICE;
 
     recalculateGridLandValues(nextGrid);
 
@@ -1299,14 +1313,14 @@ export function applyToolToTile(
 
   if (
     tile.type === 'river_water' &&
-    !isMainArterialRoad(activeTool as TileType)
+    !isRoadTile(activeTool as TileType)
   ) {
     return {
       nextState: {
         ...state,
         selectedTile: { x, z },
         lastEventBanner:
-          'Trên sông Thịnh Vượng chỉ có thể quy hoạch cầu Đường Nhựa [2], Vành Đai [K] hoặc Cao Tốc [3].',
+          'Trên sông Thịnh Vượng chỉ có thể quy hoạch cầu Đường (Hẻm [1], Đường Nhựa [2], Vành Đai [K] hoặc Cao Tốc [3]).',
       },
       success: false,
       message: 'Chỉ có thể xây cầu đường bộ qua sông.',
@@ -1340,7 +1354,12 @@ export function applyToolToTile(
       effectType: 'error',
     };
   }
-  const bridgeSurcharge = tile.type === 'river_water' ? 0.35 : 0;
+  const bridgeSurcharge =
+    tile.type === 'river_water'
+      ? targetType === 'road_alley'
+        ? 0.12
+        : 0.35
+      : 0;
 
   const prereqCheck = validateBuildPrerequisites(
     nextGrid,

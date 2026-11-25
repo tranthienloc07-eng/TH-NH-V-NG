@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeFactoryVisualState,
+  computeTileCapacityRatio,
+  findSupplyChainLinks,
+  getRicePaddySeasonPalette,
+} from './productionVisuals';
+import {
   applyToolToTile,
   BUILDING_SPECS,
   calculateLandClearanceCost,
@@ -47,24 +53,30 @@ import {
   unreservePublicLand,
   withdrawDepositEarly,
 } from './rules';
-import { computeCameraAmbienceProfile } from './audio';
+import { computeCameraAmbienceProfile, soundEngine } from './audio';
 import {
+  BRIDGE_DECK_HEIGHT_ALLEY,
+  BRIDGE_DECK_HEIGHT_ARTERIAL,
   buildSplineRouteFromTilePath,
   buildTileLaneCurvePoints,
   createVehicleNavAgent,
   findAStarRoadPath,
   generateVehicleRoutesFromGrid,
   getCardinalDirBetweenTiles,
+  getRoadSurfaceYAndPitch,
   isNodeOccupiedByOther,
   lerpAngle,
   NodeOccupancyMap,
   nodeKey,
+  ROAD_SURFACE_BASE_Y,
+  ROAD_TILE_WORLD_SIZE,
   sampleRouteAtDistance,
   stepVehicleNavigationAgent,
 } from './roadVehiclePaths';
 import {
   createWaterShipAgent,
   generateWaterShipRoutesFromGrid,
+  isNavigableRiverTile,
   stepWaterShipAgent,
 } from './navigation/waterPaths';
 
@@ -1873,6 +1885,213 @@ test('25. Urban Bank (Loans, PCI Rate, Anti-Arbitrage Deposit Lock, Monthly Sett
   assert.equal(state.loans.length, 0);
   assert.equal(state.grid[6][6].isReservedPublicLand, false);
 });
+
+test('26. 3D Production Output Visuals: Capacity Ratio, Factory Beacon & Smoke Cutoff, Seasonal Rice Palette, and 5-Tile Supply-Chain Links', () => {
+  const state = createInitialGameState(true);
+  const grid = state.grid;
+
+  // 1. Rice paddy seasonal palette shifts cleanly between dry (golden) and monsoon (green)
+  const dryPal = getRicePaddySeasonPalette('dry');
+  const monsoonPal = getRicePaddySeasonPalette('monsoon');
+  const tidePal = getRicePaddySeasonPalette('high_tide');
+  assert.notEqual(dryPal.strips[0], monsoonPal.strips[0]);
+  assert.notEqual(monsoonPal.strips[0], tidePal.strips[0]);
+
+  // 2. Factory status beacon & smoke cutoff logic
+  const factoryTile = grid[5][5];
+  factoryTile.type = 'ind_factory';
+  factoryTile.constructionRemainingDays = 0;
+  factoryTile.isFlooded = false;
+  factoryTile.requiredWorkers = { unskilled: 40, skilled: 10, educated: 0 };
+  factoryTile.assignedWorkers = { unskilled: 40, skilled: 10, educated: 0 };
+
+  const healthy = computeFactoryVisualState(factoryTile, 80);
+  assert.equal(healthy.capacityRatio, 1);
+  assert.equal(healthy.beaconStatus, 'green');
+  assert.equal(healthy.smokeEnabled, true);
+
+  // Mild power overload (112%) -> amber beacon, reduced capacity, smoke still active
+  const mildOverload = computeFactoryVisualState(factoryTile, 112);
+  assert.equal(mildOverload.beaconStatus, 'amber');
+  assert.ok(mildOverload.capacityRatio < 1 && mildOverload.capacityRatio > 0.5);
+  assert.equal(mildOverload.smokeEnabled, true);
+
+  // Heavy power overload (140%) -> red beacon & smoke stops immediately
+  const heavyOverload = computeFactoryVisualState(factoryTile, 140);
+  assert.equal(heavyOverload.beaconStatus, 'red');
+  assert.equal(heavyOverload.smokeEnabled, false);
+
+  // Unstaffed factory -> capacity 0, red beacon, smoke stops
+  factoryTile.assignedWorkers = { unskilled: 0, skilled: 0, educated: 0 };
+  const unstaffed = computeFactoryVisualState(factoryTile, 70);
+  assert.equal(unstaffed.capacityRatio, 0);
+  assert.equal(unstaffed.beaconStatus, 'red');
+  assert.equal(unstaffed.smokeEnabled, false);
+
+  // Under construction -> capacity 0
+  factoryTile.assignedWorkers = { unskilled: 40, skilled: 10, educated: 0 };
+  factoryTile.constructionRemainingDays = 2;
+  assert.equal(computeTileCapacityRatio(factoryTile, 60), 0);
+  assert.equal(computeFactoryVisualState(factoryTile, 60).smokeEnabled, false);
+  factoryTile.constructionRemainingDays = 0;
+
+  // 3. Supply-chain 5-tile Manhattan radius discovery
+  // Place active agr_farm at (3, 5) [dist 2 from (5,5)], ind_factory at (5, 5), com_market at (5, 3) [dist 4 from (3,5), dist 2 from (5,5)]
+  // Place far agr_farm at (12, 3) [dist 7 from (5,3) -> excluded], and unfinished ind_factory at (6, 3) [excluded]
+  const farmNear = grid[5][3];
+  farmNear.type = 'agr_farm';
+  farmNear.constructionRemainingDays = 0;
+  farmNear.isFlooded = false;
+
+  const farmFar = grid[3][12];
+  farmFar.type = 'agr_farm';
+  farmFar.constructionRemainingDays = 0;
+  farmFar.isFlooded = false;
+
+  const unfinishedFactory = grid[3][6];
+  unfinishedFactory.type = 'ind_factory';
+  unfinishedFactory.constructionRemainingDays = 3;
+  unfinishedFactory.isFlooded = false;
+
+  const market = grid[3][5];
+  market.type = 'com_market';
+  market.constructionRemainingDays = 0;
+  market.isFlooded = false;
+
+  const marketLinks = findSupplyChainLinks(grid, 5, 3, 5);
+  assert.equal(marketLinks.length, 2);
+  assert.ok(marketLinks.some((l) => l.fromX === 5 && l.fromZ === 5 && l.sourceType === 'ind_factory'));
+  assert.ok(marketLinks.some((l) => l.fromX === 3 && l.fromZ === 5 && l.sourceType === 'agr_farm'));
+
+  // Food factory at (5, 2) [dist 3 from ind_factory (5,5), dist 5 from agr_farm (3,5)] -> finds both within radius 5
+  const food = grid[2][5];
+  food.type = 'ind_food';
+  food.constructionRemainingDays = 0;
+  food.isFlooded = false;
+  const foodLinks = findSupplyChainLinks(grid, 5, 2, 5);
+  assert.equal(foodLinks.length, 2);
+  assert.ok(foodLinks.every((l) => l.manhattanDistance <= 5));
+
+  // FDI at (8, 5) [dist 3 from ind_factory (5,5), dist 5 from agr_farm (3,5)] -> finds both
+  const fdi = grid[5][8];
+  fdi.type = 'ind_fdi';
+  fdi.constructionRemainingDays = 0;
+  fdi.isFlooded = false;
+  const fdiLinks = findSupplyChainLinks(grid, 8, 5, 5);
+  assert.equal(fdiLinks.length, 2);
+  assert.ok(fdiLinks.some((l) => l.sourceType === 'ind_factory'));
+
+  // Selecting non-consumer tile (e.g. agr_farm) returns no arcs
+  assert.equal(findSupplyChainLinks(grid, 3, 5, 5).length, 0);
+});
+
+test('27. GV-05 river cable-stayed/civic bridges, vehicle ramp elevation & pitch, ship under-bridge navigability, and AU-01 audio safety', () => {
+  const base = createInitialGameState(true);
+  let state = { ...base, treasury: 500 };
+
+  const riverCol = 8;
+  assert.equal(state.grid[11][riverCol].type, 'river_water');
+  assert.equal(state.grid[11][riverCol].elevation, -1);
+  assert.equal(state.grid[12][riverCol].type, 'river_water');
+  assert.equal(state.grid[12][riverCol].elevation, -1);
+
+  for (const z of [9, 10, 11, 12, 13]) {
+    const check = canPlaceToolAtTile(state, riverCol, z, 'road_urban');
+    assert.equal(check.ok, true, `road_urban should be placeable at (${riverCol}, ${z}): ${check.reason ?? ''}`);
+    const res = applyToolToTile(state, riverCol, z, 'road_urban');
+    assert.equal(res.ok, true);
+    state = res.state;
+  }
+
+  assert.equal(state.grid[11][riverCol].type, 'road_urban');
+  assert.equal(state.grid[11][riverCol].elevation, -1);
+  assert.equal(state.grid[12][riverCol].type, 'road_urban');
+  assert.equal(state.grid[12][riverCol].elevation, -1);
+
+  const alleyCol = 12;
+  for (const z of [10, 11, 12, 13]) {
+    const check = canPlaceToolAtTile(state, alleyCol, z, 'road_alley');
+    assert.equal(check.ok, true, `road_alley should be placeable on river at (${alleyCol}, ${z}): ${check.reason ?? ''}`);
+    const res = applyToolToTile(state, alleyCol, z, 'road_alley');
+    assert.equal(res.ok, true);
+    state = res.state;
+  }
+  assert.equal(state.grid[11][alleyCol].type, 'road_alley');
+  assert.equal(state.grid[11][alleyCol].elevation, -1);
+
+  const gridW = state.grid[0].length;
+  const gridH = state.grid.length;
+  const halfW = (gridW * ROAD_TILE_WORLD_SIZE) / 2;
+  const halfH = (gridH * ROAD_TILE_WORLD_SIZE) / 2;
+  const tileCenterToWorld = (x: number, z: number) => ({
+    wx: (x + 0.5) * ROAD_TILE_WORLD_SIZE - halfW,
+    wz: (z + 0.5) * ROAD_TILE_WORLD_SIZE - halfH,
+  });
+
+  // 1) Flat road far from bridge: (8, 9) -> y = 0.05, pitch = 0
+  const flatWorld = tileCenterToWorld(riverCol, 9);
+  const flatSample = getRoadSurfaceYAndPitch(flatWorld.wx, flatWorld.wz, state.grid, 0, 1);
+  assert.ok(Math.abs(flatSample.y - ROAD_SURFACE_BASE_Y) < 0.01);
+  assert.equal(flatSample.pitch, 0);
+  assert.equal(flatSample.isOnBridge, false);
+  assert.equal(flatSample.isOnRamp, false);
+
+  // 2) Arterial cable-stayed bridge tile: (8, 11) -> y = 1.35, pitch = 0, isOnBridge = true
+  const urbanBridgeWorld = tileCenterToWorld(riverCol, 11);
+  const urbanBridgeSample = getRoadSurfaceYAndPitch(urbanBridgeWorld.wx, urbanBridgeWorld.wz, state.grid, 0, 1);
+  assert.ok(Math.abs(urbanBridgeSample.y - BRIDGE_DECK_HEIGHT_ARTERIAL) < 0.01);
+  assert.equal(urbanBridgeSample.pitch, 0);
+  assert.equal(urbanBridgeSample.isOnBridge, true);
+
+  // 3) Alley civic bridge tile: (12, 11) -> y = 0.95, pitch = 0, isOnBridge = true
+  const alleyBridgeWorld = tileCenterToWorld(alleyCol, 11);
+  const alleyBridgeSample = getRoadSurfaceYAndPitch(alleyBridgeWorld.wx, alleyBridgeWorld.wz, state.grid, 0, 1);
+  assert.ok(Math.abs(alleyBridgeSample.y - BRIDGE_DECK_HEIGHT_ALLEY) < 0.01);
+  assert.equal(alleyBridgeSample.pitch, 0);
+  assert.equal(alleyBridgeSample.isOnBridge, true);
+
+  // 4) Shore approach ramp tile: (8, 10) directly North of bridge (8, 11)
+  const rampWorld = tileCenterToWorld(riverCol, 10);
+  const climbSample = getRoadSurfaceYAndPitch(rampWorld.wx, rampWorld.wz, state.grid, 0, 1);
+  const descendSample = getRoadSurfaceYAndPitch(rampWorld.wx, rampWorld.wz, state.grid, 0, -1);
+  const expectedMidY = (ROAD_SURFACE_BASE_Y + BRIDGE_DECK_HEIGHT_ARTERIAL) / 2;
+  assert.equal(climbSample.isOnRamp, true);
+  assert.ok(Math.abs(climbSample.y - expectedMidY) < 0.05, `Ramp midpoint y expected ~${expectedMidY}, got ${climbSample.y}`);
+  assert.ok(climbSample.pitch > 0.25, `Climbing ramp should pitch nose UP (> 0.25 rad), got ${climbSample.pitch}`);
+  assert.ok(descendSample.pitch < -0.25, `Descending ramp should pitch nose DOWN (< -0.25 rad), got ${descendSample.pitch}`);
+  assert.ok(Math.abs(climbSample.pitch + descendSample.pitch) < 1e-6, 'Climb and descend pitches should be exact opposites');
+
+  // 5) River ships remain navigable straight underneath bridged river tiles
+  assert.equal(isNavigableRiverTile(state.grid[11][riverCol]), true);
+  assert.equal(isNavigableRiverTile(state.grid[12][alleyCol]), true);
+  const shipRoutes = generateWaterShipRoutesFromGrid(state.grid);
+  assert.ok(shipRoutes.length >= 2, `Expected >= 2 navigable river ship routes under bridges, got ${shipRoutes.length}`);
+
+  // 6) Clearing a river bridge restores river_water cleanly
+  const cleared = applyToolToTile(state, riverCol, 11, 'act_clearance');
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.state.grid[11][riverCol].type, 'river_water');
+  assert.equal(cleared.state.grid[11][riverCol].elevation, -1);
+
+  // 7) AU-01 procedural Web Audio API Foley methods safely no-op in headless Node
+  assert.doesNotThrow(() => {
+    soundEngine.playBuildByCategory('road_urban');
+    soundEngine.playBuildByCategory('res_low');
+    soundEngine.playBuildByCategory('com_market');
+    soundEngine.playBuildByCategory('ind_factory');
+    soundEngine.playBuildByCategory('pub_park');
+    soundEngine.playBuildByCategory('act_clearance');
+    soundEngine.playLandStamp();
+    soundEngine.playCashRegister();
+    soundEngine.playMonthlySettlement(12.5);
+    soundEngine.playMonthlySettlement(-4.2);
+    soundEngine.playLevelUp();
+    soundEngine.playSliderTick();
+    soundEngine.playFloodWarning();
+    soundEngine.playOverloadBuzz();
+  });
+});
+
 
 
 

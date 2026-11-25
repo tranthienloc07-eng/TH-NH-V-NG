@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mountIsometricCanvasFallback } from '../game/canvas2dFallback';
 import {
+  BridgeNeighborContext,
   buildTileStructureGroup,
   createVehicleMesh,
   createWaterShipMesh,
@@ -24,6 +25,7 @@ import {
 } from '../game/navigation/waterPaths';
 import {
   canPlaceToolAtTile,
+  canRoadsConnect,
   detectGhostCollision,
   detectRoadProximitySnap,
   getRoadConnections,
@@ -34,6 +36,9 @@ import {
 import {
   createVehicleNavAgent,
   generateVehicleRoutesFromGrid,
+  getBridgeDeckHeight,
+  getRoadSurfaceYAndPitch,
+  isRiverBridgeTile,
   NodeOccupancyMap,
   sampleRouteAtDistance,
   stepVehicleNavigationAgent,
@@ -41,8 +46,15 @@ import {
 } from '../game/roadVehiclePaths';
 import { soundEngine } from '../game/audio';
 import {
+  computeTileCapacityRatio,
+  findSupplyChainLinks,
+  isProductionStructureType,
+  SUPPLY_CHAIN_RADIUS,
+} from '../game/productionVisuals';
+import {
   CityGameState,
   RoadConnections,
+  SeasonType,
   TileData,
   TileType,
   ToolId,
@@ -87,7 +99,20 @@ interface StreetlightWorldAnchor {
   distSq: number;
 }
 
-const PARTICLE_POOL_SIZE = 140;
+interface FactorySmokeAnchor {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface ActiveSupplyArc {
+  curve: THREE.QuadraticBezierCurve3;
+  beads: THREE.Mesh[];
+  phaseOffset: number;
+  speed: number;
+}
+
+const PARTICLE_POOL_SIZE = 200;
 const STREETLIGHT_POOL_SIZE = 6;
 const DAY_NIGHT_CYCLE_SECONDS = 60;
 
@@ -150,6 +175,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   const resetCameraRef = useRef<(() => void) | null>(null);
   const syncToolGhostRef = useRef<((tool: ToolId) => void) | null>(null);
   const syncQualityRef = useRef<((q: GraphicQuality) => void) | null>(null);
+  const syncSupplyArcsRef = useRef<
+    ((grid: TileData[][], selectedTile: { x: number; z: number } | null) => void) | null
+  >(null);
 
   useEffect(() => {
     if (sceneRebuildRef.current) {
@@ -158,10 +186,20 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   }, [
     gameState.grid,
     gameState.season,
+    gameState.metrics.utilityLoadPercent,
     gameState.policies.transitLevel,
     gameState.policies.banTrucksInResidential,
     heatmapMode,
   ]);
+
+  useEffect(() => {
+    if (syncSupplyArcsRef.current) {
+      syncSupplyArcsRef.current(
+        gameState.grid,
+        gameState.mode === 'playing' ? gameState.selectedTile : null
+      );
+    }
+  }, [gameState.grid, gameState.selectedTile, gameState.mode]);
 
   useEffect(() => {
     if (syncToolGhostRef.current) {
@@ -636,7 +674,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
-          if (grid[z]?.[x]?.type !== 'river_water') continue;
+          const cell = grid[z]?.[x];
+          if (!cell || (cell.type !== 'river_water' && cell.elevation !== -1)) {
+            continue;
+          }
           const wx = x * TILE_WORLD_SIZE - halfBoard + halfTile;
           const wz = z * TILE_WORLD_SIZE - halfBoard + halfTile;
           // Do reflectiveWater xoay rotation.x = -Math.PI / 2, trục Y cục bộ tương ứng với -Z thế giới
@@ -712,7 +753,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const reflectiveWater = new THREE.Mesh(initialWaterGeo, reflectiveWaterMat);
     reflectiveWater.rotation.x = -Math.PI / 2;
     reflectiveWater.position.y =
-      stateRef.current.season === 'high_tide' ? -0.09 : -0.24;
+      stateRef.current.season === 'high_tide' ? -0.055 : -0.135;
     reflectiveWater.receiveShadow = !isTouch && !isSoftwareGl;
     reflectiveWater.visible = initialHighQuality;
     scene.add(reflectiveWater);
@@ -780,11 +821,11 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     // Dùng chung 8 Material nền cho toàn bộ 324 ô đất (giảm từ 324 xuống 8 material, chống tràn shader/VRAM)
     const sharedTileMaterials = {
       river: new THREE.MeshStandardMaterial({
-        color: 0x0ea5e9,
-        emissive: 0x0369a1,
-        emissiveIntensity: 0.28,
-        roughness: 0.32,
-        metalness: 0.12,
+        color: 0x0369a1,
+        emissive: 0x034569,
+        emissiveIntensity: 0.2,
+        roughness: 0.15,
+        metalness: 0.72,
         bumpMap: bumpTex,
         bumpScale: 0.015,
       }),
@@ -931,6 +972,127 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const roadSnapPreviewGroup = new THREE.Group();
     roadSnapPreviewGroup.visible = false;
     scene.add(roadSnapPreviewGroup);
+
+    // Nhóm đường cung ánh sáng luồng cung ứng nguyên liệu (bán kính 5 ô cho Chợ, Xưởng Thực Phẩm, FDI)
+    const supplyArcGroup = new THREE.Group();
+    scene.add(supplyArcGroup);
+    const supplyPulseGeo = new THREE.SphereGeometry(0.15, 10, 8);
+    const supplySourceRingGeo = new THREE.RingGeometry(0.45, 0.64, 18);
+    supplySourceRingGeo.rotateX(-Math.PI / 2);
+    let activeSupplyArcs: ActiveSupplyArc[] = [];
+    let supplyArcAnimClock = 0;
+
+    const clearSupplyArcGroup = () => {
+      while (supplyArcGroup.children.length > 0) {
+        const child = supplyArcGroup.children[0];
+        child.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            if (
+              obj.geometry &&
+              obj.geometry !== supplyPulseGeo &&
+              obj.geometry !== supplySourceRingGeo
+            ) {
+              obj.geometry.dispose();
+            }
+            if (Array.isArray(obj.material)) {
+              obj.material.forEach((m) => m.dispose());
+            } else if (obj.material) {
+              obj.material.dispose();
+            }
+          }
+        });
+        supplyArcGroup.remove(child);
+      }
+      activeSupplyArcs = [];
+    };
+
+    const rebuildSupplyChainArcs = (
+      grid: TileData[][],
+      selectedTile: { x: number; z: number } | null
+    ) => {
+      clearSupplyArcGroup();
+      if (!selectedTile) {
+        container.dataset.supplyArcCount = '0';
+        return;
+      }
+
+      const links = findSupplyChainLinks(
+        grid,
+        selectedTile.x,
+        selectedTile.z,
+        SUPPLY_CHAIN_RADIUS
+      );
+      container.dataset.supplyArcCount = String(links.length);
+
+      for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        const fromWx =
+          link.fromX * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+        const fromWz =
+          link.fromZ * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+        const toWx =
+          link.toX * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+        const toWz =
+          link.toZ * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+
+        const arcPeakY = 2.5 + Math.min(3.4, link.manhattanDistance * 0.52);
+        const curve = new THREE.QuadraticBezierCurve3(
+          new THREE.Vector3(fromWx, 1.05, fromWz),
+          new THREE.Vector3((fromWx + toWx) * 0.5, arcPeakY, (fromWz + toWz) * 0.5),
+          new THREE.Vector3(toWx, 1.35, toWz)
+        );
+
+        const tubeGeo = new THREE.TubeGeometry(curve, 22, 0.052, 6, false);
+        const tubeMat = new THREE.MeshBasicMaterial({
+          color: link.colorHex,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const tubeMesh = new THREE.Mesh(tubeGeo, tubeMat);
+        tubeMesh.renderOrder = 12;
+        supplyArcGroup.add(tubeMesh);
+
+        // Vòng sáng định vị nguồn cung nguyên liệu
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: link.colorHex,
+          transparent: true,
+          opacity: 0.65,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const ringMesh = new THREE.Mesh(supplySourceRingGeo, ringMat);
+        ringMesh.position.set(fromWx, 0.24, fromWz);
+        supplyArcGroup.add(ringMesh);
+
+        // 2 hạt ánh sáng chạy dọc đường cung thể hiện dòng chảy hàng hóa từ nguồn -> đích
+        const beads: THREE.Mesh[] = [];
+        for (let b = 0; b < 2; b++) {
+          const beadMat = new THREE.MeshBasicMaterial({
+            color: link.colorHex,
+            transparent: true,
+            opacity: 0.95,
+            depthWrite: false,
+          });
+          const bead = new THREE.Mesh(supplyPulseGeo, beadMat);
+          bead.renderOrder = 13;
+          const initT = ((i * 0.17 + b * 0.5) % 1 + 1) % 1;
+          curve.getPoint(initT, bead.position);
+          supplyArcGroup.add(bead);
+          beads.push(bead);
+        }
+
+        activeSupplyArcs.push({
+          curve,
+          beads,
+          phaseOffset: i * 0.17,
+          speed: 0.42 + (i % 3) * 0.06,
+        });
+      }
+    };
+
+    syncSupplyArcsRef.current = rebuildSupplyChainArcs;
 
     let previewMesh: THREE.Group | null = null;
     let previewToolId: TileType | ToolId | null = null;
@@ -1327,6 +1489,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     const particleData = Array.from({ length: PARTICLE_POOL_SIZE }, () => ({
       active: false,
+      isSmoke: false,
       x: 0,
       y: -100,
       z: 0,
@@ -1339,6 +1502,35 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       maxLife: 0.5,
     }));
     let particleHead = 0;
+    let factorySmokeAnchors: FactorySmokeAnchor[] = [];
+    let smokeSpawnAccumulator = 0;
+    let smokeAnchorCursor = 0;
+
+    const spawnFactorySmokeParticle = (wx: number, wy: number, wz: number) => {
+      const idx = particleHead;
+      particleHead = (particleHead + 1) % PARTICLE_POOL_SIZE;
+      const p = particleData[idx];
+      p.active = true;
+      p.isSmoke = true;
+      p.x = wx + (Math.random() - 0.5) * 0.12;
+      p.y = wy + Math.random() * 0.08;
+      p.z = wz + (Math.random() - 0.5) * 0.12;
+      p.vx = 0.28 + (Math.random() - 0.5) * 0.2;
+      p.vy = 0.82 + Math.random() * 0.36;
+      p.vz = -0.16 + (Math.random() - 0.5) * 0.2;
+      p.gravity = -0.18; // Lực đẩy nổi nhẹ bay lên trời
+      p.baseScale = 1.35 + Math.random() * 0.55;
+      p.life = 0;
+      p.maxLife = 1.85 + Math.random() * 0.7;
+      const smokePalette = [0xe2e8f0, 0xcbd5e1, 0x94a3b8];
+      _scratchColor.setHex(
+        smokePalette[Math.floor(Math.random() * smokePalette.length)]
+      );
+      particleMesh.setColorAt(idx, _scratchColor);
+      if (particleMesh.instanceColor) {
+        particleMesh.instanceColor.needsUpdate = true;
+      }
+    };
 
     const spawnWaterFoamParticle = (
       wx: number,
@@ -1352,6 +1544,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       particleHead = (particleHead + 1) % PARTICLE_POOL_SIZE;
       const p = particleData[idx];
       p.active = true;
+      p.isSmoke = false;
       p.x = wx + (Math.random() - 0.5) * 0.28;
       p.y = surfaceY + 0.02 + Math.random() * 0.03;
       p.z = wz + (Math.random() - 0.5) * 0.28;
@@ -1382,6 +1575,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         particleHead = (particleHead + 1) % PARTICLE_POOL_SIZE;
         const p = particleData[idx];
         p.active = true;
+        p.isSmoke = false;
         p.x = worldX + (Math.random() - 0.5) * 1.2;
         p.y = 0.4 + Math.random() * 0.7;
         p.z = worldZ + (Math.random() - 0.5) * 1.2;
@@ -1472,9 +1666,18 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             nodeOccupancyMap
           );
           const initialSample = sampleRouteAtDistance(agentRoute, initialDist);
+          const initialElev = getRoadSurfaceYAndPitch(
+            initialSample.x,
+            initialSample.z,
+            grid,
+            initialSample.tangentX,
+            initialSample.tangentZ
+          );
           const mesh = createVehicleMesh(agentRoute.kind);
-          mesh.position.set(initialSample.x, initialSample.y, initialSample.z);
+          mesh.rotation.order = 'YZX';
+          mesh.position.set(initialSample.x, initialElev.y, initialSample.z);
           mesh.rotation.y = initialSample.yaw;
+          mesh.rotation.z = initialElev.pitch;
           vehicleGroup.add(mesh);
 
           vehicles.push({
@@ -1491,7 +1694,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       const riverKeys: string[] = [];
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
-          if (grid[z][x].type === 'river_water') {
+          const cell = grid[z][x];
+          if (cell.type === 'river_water' || cell.elevation === -1) {
             riverKeys.push(`${x},${z}`);
           }
         }
@@ -1502,7 +1706,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       }
       lastWaterSignature = nextWaterSig;
 
-      // Cập nhật lại BufferGeometry của reflectiveWater để khớp chính xác các ô river_water
+      // Cập nhật lại BufferGeometry của reflectiveWater cho toàn bộ ô lòng sông (kể cả ô đã xây cầu)
       const nextWaterGeo = buildRiverWaterBufferGeometry(grid);
       reflectiveWater.geometry.dispose();
       reflectiveWater.geometry = nextWaterGeo;
@@ -1519,7 +1723,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         const route = shipRoutes[i];
         const agent = createWaterShipAgent(route, i * 0.33);
         const mesh = createWaterShipMesh(route.kind);
-        mesh.position.set(agent.currentX, agent.currentY, agent.currentZ);
+        mesh.position.set(agent.currentX, -0.14, agent.currentZ);
         mesh.rotation.y = agent.currentYaw;
         waterShipGroup.add(mesh);
         waterShips.push({ mesh, agent });
@@ -1532,11 +1736,11 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     const rebuildSceneTiles = (grid: TileData[][], season: string) => {
       let dirtyTileCount = 0;
+      let riverBridgeTileCount = 0;
       const nextFloodedPositions: { x: number; z: number }[] = [];
 
-      // Chỉ dâng mực nước sông khi season === 'high_tide'; bình thường giữ ở y = -0.24
-      // (cao hơn mặt trên đáy sông -0.26 đúng 0.02 tránh Z-fighting, vẫn thấp hơn lowland_marsh -0.06 đúng 0.18)
-      const targetWaterY = season === 'high_tide' ? -0.09 : -0.24;
+      // Mặt nước sông ổn định khớp với baseMesh.position.y = -0.32 (top = -0.145), nâng nhẹ khi triều cường
+      const targetWaterY = season === 'high_tide' ? -0.055 : -0.135;
       reflectiveWater.position.y = targetWaterY;
       container.dataset.waterSurfaceY = targetWaterY.toFixed(2);
 
@@ -1545,8 +1749,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           const tile = grid[z][x];
           const wx = x * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
           const wz = z * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+          const isRiverBed = tile.elevation === -1 || tile.type === 'river_water';
+          const isBridgeTile = isRiverBridgeTile(tile);
+          if (isBridgeTile) {
+            riverBridgeTileCount += 1;
+          }
 
-          if (tile.isFlooded && tile.type !== 'river_water') {
+          if (tile.isFlooded && !isRiverBed) {
             nextFloodedPositions.push({ x: wx, z: wz });
           }
 
@@ -1555,17 +1764,97 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             tile.type === 'river_water'
               ? {
                   northLand:
-                    z > 0 && grid[z - 1][x].type !== 'river_water',
+                    z > 0 &&
+                    grid[z - 1][x].elevation !== -1 &&
+                    grid[z - 1][x].type !== 'river_water',
                   southLand:
-                    z < GRID_SIZE - 1 && grid[z + 1][x].type !== 'river_water',
+                    z < GRID_SIZE - 1 &&
+                    grid[z + 1][x].elevation !== -1 &&
+                    grid[z + 1][x].type !== 'river_water',
                   westLand:
-                    x > 0 && grid[z][x - 1].type !== 'river_water',
+                    x > 0 &&
+                    grid[z][x - 1].elevation !== -1 &&
+                    grid[z][x - 1].type !== 'river_water',
                   eastLand:
-                    x < GRID_SIZE - 1 && grid[z][x + 1].type !== 'river_water',
+                    x < GRID_SIZE - 1 &&
+                    grid[z][x + 1].elevation !== -1 &&
+                    grid[z][x + 1].type !== 'river_water',
                 }
               : undefined;
 
+          // Ngữ cảnh cầu qua sông & đường dẫn dốc ven bờ (GV-05)
+          const nbNorth = z > 0 ? grid[z - 1][x] : undefined;
+          const nbSouth = z < GRID_SIZE - 1 ? grid[z + 1][x] : undefined;
+          const nbWest = x > 0 ? grid[z][x - 1] : undefined;
+          const nbEast = x < GRID_SIZE - 1 ? grid[z][x + 1] : undefined;
+
+          const northBridge = Boolean(
+            nbNorth &&
+              isRiverBridgeTile(nbNorth) &&
+              isRoadTile(tile.type) &&
+              canRoadsConnect(tile.type, nbNorth.type)
+          );
+          const southBridge = Boolean(
+            nbSouth &&
+              isRiverBridgeTile(nbSouth) &&
+              isRoadTile(tile.type) &&
+              canRoadsConnect(tile.type, nbSouth.type)
+          );
+          const westBridge = Boolean(
+            nbWest &&
+              isRiverBridgeTile(nbWest) &&
+              isRoadTile(tile.type) &&
+              canRoadsConnect(tile.type, nbWest.type)
+          );
+          const eastBridge = Boolean(
+            nbEast &&
+              isRiverBridgeTile(nbEast) &&
+              isRoadTile(tile.type) &&
+              canRoadsConnect(tile.type, nbEast.type)
+          );
+
+          const baseTileSurfaceY = isRiverBed
+            ? 0
+            : tile.type === 'lowland_marsh'
+            ? -0.06
+            : tile.elevation === 2
+            ? 0.075
+            : 0;
+
+          const bridgeCtx: BridgeNeighborContext | undefined = isRoadTile(
+            tile.type
+          )
+            ? {
+                isBridgeTile,
+                northBridge,
+                southBridge,
+                westBridge,
+                eastBridge,
+                northBridgeDeckY: nbNorth ? getBridgeDeckHeight(nbNorth) : 1.35,
+                southBridgeDeckY: nbSouth ? getBridgeDeckHeight(nbSouth) : 1.35,
+                westBridgeDeckY: nbWest ? getBridgeDeckHeight(nbWest) : 1.35,
+                eastBridgeDeckY: nbEast ? getBridgeDeckHeight(nbEast) : 1.35,
+                tileSurfaceWorldY: baseTileSurfaceY,
+              }
+            : undefined;
+
           const activeHeatmap = heatmapModeRef.current;
+          const utilityLoadPercent =
+            stateRef.current.metrics.utilityLoadPercent ?? 0;
+          const prodSig = isProductionStructureType(tile.type)
+            ? `|p:${Math.round(
+                computeTileCapacityRatio(tile, utilityLoadPercent) * 6
+              )}:${
+                utilityLoadPercent > 125 ? 2 : utilityLoadPercent > 100 ? 1 : 0
+              }`
+            : '';
+          const bridgeSig = bridgeCtx
+            ? `|b:${bridgeCtx.isBridgeTile ? 1 : 0}${
+                bridgeCtx.northBridge ? bridgeCtx.northBridgeDeckY : 0
+              }${bridgeCtx.southBridge ? bridgeCtx.southBridgeDeckY : 0}${
+                bridgeCtx.westBridge ? bridgeCtx.westBridgeDeckY : 0
+              }${bridgeCtx.eastBridge ? bridgeCtx.eastBridgeDeckY : 0}`
+            : '';
           const tileKey = `${x},${z}`;
           const tileSig = `${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
             tile.isFlooded ? 1 : 0
@@ -1583,7 +1872,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
                   riverBanks.westLand ? 1 : 0
                 }${riverBanks.eastLand ? 1 : 0}`
               : ''
-          }`;
+          }${prodSig}${bridgeSig}`;
 
           if (tileStateSignatureMap.get(tileKey) === tileSig) {
             continue;
@@ -1594,10 +1883,11 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
           const baseMesh = tileBaseMeshes[z][x];
 
-          if (tile.type === 'river_water') {
+          // GV-05: Khi ô có elevation === -1 (lòng sông), kể cả đã xây road_alley/road_urban/road_ring/road_highway,
+          // LUÔN giữ baseMesh là mặt nước sông (0x0369a1, roughness 0.15, metalness 0.72, y = -0.32)
+          if (isRiverBed) {
             baseMesh.material = sharedTileMaterials.river;
-            // Đáy/khối nước ở y = -0.435 (mặt trên = -0.26, khớp cao độ mặt nước bình thường)
-            baseMesh.position.y = season === 'high_tide' ? -0.275 : -0.435;
+            baseMesh.position.y = season === 'high_tide' ? -0.24 : -0.32;
           } else {
             if (tile.type === 'lowland_marsh') {
               baseMesh.position.y = -0.235;
@@ -1627,8 +1917,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           }
 
           // Chỉ hiện lớp nước ngập khi tile.isFlooded === true trên các ô đất liền
-          const isTileFlooded =
-            Boolean(tile.isFlooded) && tile.type !== 'river_water';
+          const isTileFlooded = Boolean(tile.isFlooded) && !isRiverBed;
           floodWaterMeshes[z][x].position.y = baseMesh.position.y + 0.185;
           floodWaterMeshes[z][x].visible = isTileFlooded;
 
@@ -1636,7 +1925,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           const markerGroup = reservedMarkerGroups[z][x];
           markerGroup.position.y = baseMesh.position.y + 0.178;
           markerGroup.visible =
-            Boolean(tile.isReservedPublicLand) && tile.type !== 'river_water';
+            Boolean(tile.isReservedPublicLand) && !isRiverBed;
 
           const prevStruct = tileStructGroupMap.get(tileKey);
           if (prevStruct) {
@@ -1649,11 +1938,20 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             tile,
             roadConn,
             maxAnisotropy,
-            riverBanks
+            riverBanks,
+            {
+              season: season as SeasonType,
+              utilityLoadPercent,
+            },
+            bridgeCtx
           );
           if (structGroup.children.length > 0) {
-            const structBaseY =
-              tile.type === 'river_water' ? -0.26 : baseMesh.position.y + 0.175;
+            // Ô cầu sông dùng structBaseY = 0 để cao độ mặt cầu y = 1.35 / 0.95 khớp tuyệt đối với xe cộ & tàu thuyền
+            const structBaseY = isBridgeTile
+              ? 0
+              : tile.type === 'river_water'
+              ? -0.145
+              : baseMesh.position.y + 0.175;
             structGroup.position.set(wx, structBaseY, wz);
             structGroup.userData = {
               ...structGroup.userData,
@@ -1667,14 +1965,16 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         }
       }
 
+      container.dataset.riverBridgeTileCount = String(riverBridgeTileCount);
       floodedWorldPositions = nextFloodedPositions;
 
       if (dirtyTileCount > 0) {
         boardGroup.updateMatrixWorld(true);
         structuresGroup.updateMatrixWorld(true);
 
-        // Thu thập tọa độ thế giới của toàn bộ cột đèn đường (road_urban, road_ring, road_highway)
+        // Thu thập tọa độ thế giới của toàn bộ cột đèn đường và ống khói Nhà Máy SX đang vận hành
         const nextStreetlights: StreetlightWorldAnchor[] = [];
+        const nextSmokeAnchors: FactorySmokeAnchor[] = [];
         for (const group of tileStructGroupMap.values()) {
           const localLights = group.userData?.streetlightLocalPositions as
             | { x: number; y: number; z: number }[]
@@ -1689,8 +1989,26 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
               });
             }
           }
+
+          const smokeEnabled = Boolean(group.userData?.smokeEnabled);
+          const localSmoke = group.userData?.smokeLocalPositions as
+            | { x: number; y: number; z: number }[]
+            | undefined;
+          if (smokeEnabled && localSmoke && localSmoke.length > 0) {
+            for (const loc of localSmoke) {
+              nextSmokeAnchors.push({
+                x: group.position.x + loc.x,
+                y: group.position.y + loc.y,
+                z: group.position.z + loc.z,
+              });
+            }
+          }
         }
         streetlightAnchors = nextStreetlights;
+        factorySmokeAnchors = nextSmokeAnchors;
+        container.dataset.activeSmokeEmitterCount = String(
+          factorySmokeAnchors.length
+        );
       }
       container.dataset.lastDirtyTileCount = String(dirtyTileCount);
 
@@ -1701,6 +2019,12 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       }
 
       rebuildWaterShipsFromGrid(grid);
+      rebuildSupplyChainArcs(
+        grid,
+        stateRef.current.mode === 'playing'
+          ? stateRef.current.selectedTile
+          : null
+      );
     };
 
     sceneRebuildRef.current = rebuildSceneTiles;
@@ -2460,8 +2784,16 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             (sample.x - v.mesh.position.x) * (sample.x - v.mesh.position.x) +
             (sample.z - v.mesh.position.z) * (sample.z - v.mesh.position.z);
 
+          const elevSample = getRoadSurfaceYAndPitch(
+            sample.x,
+            sample.z,
+            currentState.grid,
+            sample.tangentX,
+            sample.tangentZ
+          );
+
           if (stepDeltaSq > TILE_WORLD_SIZE * TILE_WORLD_SIZE) {
-            v.mesh.position.set(sample.x, sample.y, sample.z);
+            v.mesh.position.set(sample.x, elevSample.y, sample.z);
           } else {
             const posAlpha = Math.min(1, simDt * 18);
             v.mesh.position.x = THREE.MathUtils.lerp(
@@ -2471,8 +2803,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             );
             v.mesh.position.y = THREE.MathUtils.lerp(
               v.mesh.position.y,
-              sample.y,
-              posAlpha
+              elevSample.y,
+              Math.min(1, simDt * 22)
             );
             v.mesh.position.z = THREE.MathUtils.lerp(
               v.mesh.position.z,
@@ -2480,7 +2812,14 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
               posAlpha
             );
           }
+          v.mesh.rotation.order = 'YZX';
           v.mesh.rotation.y = sample.yaw;
+          // Trục tiến xe là +X local -> xoay quanh Z là ngẩng/chúc mũi (pitch) khi leo/xuống dốc cầu
+          v.mesh.rotation.z = THREE.MathUtils.lerp(
+            v.mesh.rotation.z,
+            elevSample.pitch,
+            Math.min(1, simDt * 14)
+          );
 
           let yawDelta = sample.yaw - prevYaw;
           while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
@@ -2488,14 +2827,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           const targetRoll = sample.isCurve
             ? Math.max(-0.14, Math.min(0.14, -yawDelta * 1.8))
             : 0;
-          v.mesh.rotation.z = THREE.MathUtils.lerp(
-            v.mesh.rotation.z,
+          // Nghiêng thân xe khi vào cua xoay quanh trục tiến +X
+          v.mesh.rotation.x = THREE.MathUtils.lerp(
+            v.mesh.rotation.x,
             targetRoll,
             Math.min(1, simDt * 10)
           );
         }
 
-        // Cập nhật Tàu thủy di chuyển trên sông + Hạt bọt nước trắng phía sau đuôi tàu
+        // Cập nhật Tàu thủy di chuyển trên sông (chạy thông suốt dưới gầm cầu) + Hạt bọt nước trắng
         shipWakeAccumulator += simDt;
         const shouldEmitWake = shipWakeAccumulator >= 0.085;
         if (shouldEmitWake) {
@@ -2503,16 +2843,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         }
 
         const currentWaterSurfaceY =
-          currentState.season === 'high_tide' ? -0.1 : -0.26;
-        const tideOffsetY =
-          currentState.season === 'high_tide' ? 0.16 : 0;
+          currentState.season === 'high_tide' ? -0.055 : -0.14;
 
         for (let i = 0; i < waterShips.length; i++) {
           const ship = waterShips[i];
           const sample = stepWaterShipAgent(ship.agent, simDt);
+          const bobbingY = sample.y - (-0.24); // Giữ nguyên biên độ nhấp nhô sóng nhẹ quanh mặt nước ổn định
           ship.mesh.position.set(
             sample.x,
-            sample.y + tideOffsetY,
+            currentWaterSurfaceY + bobbingY * 0.45,
             sample.z
           );
           ship.mesh.rotation.y = sample.yaw;
@@ -2629,6 +2968,44 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         }
       }
 
+      // Nhả khói công nghiệp nhẹ từ ống khói các nhà máy `ind_factory` đang vận hành
+      if (
+        currentState.mode === 'playing' &&
+        factorySmokeAnchors.length > 0
+      ) {
+        smokeSpawnAccumulator += dt;
+        if (smokeSpawnAccumulator >= 0.18) {
+          smokeSpawnAccumulator = 0;
+          const emitCount = Math.min(4, factorySmokeAnchors.length);
+          for (let k = 0; k < emitCount; k++) {
+            const anchor =
+              factorySmokeAnchors[
+                smokeAnchorCursor % factorySmokeAnchors.length
+              ];
+            smokeAnchorCursor =
+              (smokeAnchorCursor + 1) % factorySmokeAnchors.length;
+            spawnFactorySmokeParticle(anchor.x, anchor.y, anchor.z);
+          }
+        }
+      }
+
+      // Di chuyển các hạt ánh sáng dọc đường cung luồng cung ứng nguyên liệu (0 allocation trong tick)
+      if (activeSupplyArcs.length > 0) {
+        supplyArcAnimClock += dt;
+        for (let i = 0; i < activeSupplyArcs.length; i++) {
+          const arc = activeSupplyArcs[i];
+          for (let b = 0; b < arc.beads.length; b++) {
+            const t =
+              ((supplyArcAnimClock * arc.speed + arc.phaseOffset + b * 0.5) %
+                1 +
+                1) %
+              1;
+            arc.curve.getPoint(t, _scratchVec3);
+            arc.beads[b].position.copy(_scratchVec3);
+          }
+        }
+      }
+
       const minParticleY =
         currentState.season === 'high_tide' ? -0.09 : -0.25;
       let anyParticleUpdated = false;
@@ -2651,9 +3028,19 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         p.y += p.vy * dt;
         p.z += p.vz * dt;
         p.vy -= p.gravity * dt;
-        const s = Math.max(0.04, (1 - p.life / p.maxLife) * p.baseScale);
-        _scratchVec3.set(p.x, Math.max(minParticleY, p.y), p.z);
-        _scratchScale.set(s, s * 0.65, s);
+        const progress = p.life / p.maxLife;
+        let s: number;
+        if (p.isSmoke) {
+          // Khói phồng nhẹ khi bay lên và tan dần về cuối vòng đời
+          const swell = progress < 0.45 ? 0.55 + (progress / 0.45) * 0.9 : 1.45 * (1 - (progress - 0.45) / 0.55);
+          s = Math.max(0.04, swell * p.baseScale);
+          _scratchVec3.set(p.x, Math.max(minParticleY, p.y), p.z);
+          _scratchScale.set(s, s * 0.85, s);
+        } else {
+          s = Math.max(0.04, (1 - progress) * p.baseScale);
+          _scratchVec3.set(p.x, Math.max(minParticleY, p.y), p.z);
+          _scratchScale.set(s, s * 0.65, s);
+        }
         _scratchMat4.compose(_scratchVec3, _scratchQuat, _scratchScale);
         particleMesh.setMatrixAt(i, _scratchMat4);
       }
@@ -2710,6 +3097,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         disposeGroupResources(child);
         roadSnapPreviewGroup.remove(child);
       }
+      clearSupplyArcGroup();
+      supplyPulseGeo.dispose();
+      supplySourceRingGeo.dispose();
 
       outerTerrain.geometry.dispose();
       (outerTerrain.material as THREE.Material).dispose();

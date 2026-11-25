@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  computeFactoryVisualState,
+  computeTileCapacityRatio,
+  DEFAULT_PRODUCTION_VISUAL_CONTEXT,
+  getRicePaddySeasonPalette,
+  ProductionVisualContext,
+} from './productionVisuals';
 import { RoadConnections, TileData } from './types';
 
 export const TILE_WORLD_SIZE = 3.2;
@@ -310,6 +317,7 @@ export function getHighriseFacadeMaterial(
 }
 
 let sharedWarmNightWindowMat: THREE.MeshStandardMaterial | null = null;
+let sharedFdiLedMat: THREE.MeshStandardMaterial | null = null;
 
 /**
  * Vật liệu ô cửa sổ kính phát sáng vàng ấm nổi bật vào ban đêm cho nhà ở (res_low, res_mid, res_high) & thương mại (com_*)
@@ -329,7 +337,24 @@ export function getWarmNightWindowMaterial(): THREE.MeshStandardMaterial {
 }
 
 /**
- * Cập nhật cường độ sáng đèn cửa sổ tòa nhà & bóng đèn đường theo pha Ngày/Đêm (0 = Sáng, 1 = Đêm)
+ * Dải đèn LED xanh dương/cyan công nghệ cao cho Tổ Hợp FDI — sáng dịu ban ngày và rực sáng về đêm
+ */
+export function getFdiLedMaterial(): THREE.MeshStandardMaterial {
+  if (sharedFdiLedMat) return sharedFdiLedMat;
+  sharedFdiLedMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    roughness: 0.16,
+    metalness: 0.28,
+    emissive: new THREE.Color(0x06b6d4),
+    emissiveIntensity: 0.35 + currentNightFactor * 3.2,
+  });
+  sharedFdiLedMat.userData.isSharedCachedMaterial = true;
+  nightWindowMaterials.add(sharedFdiLedMat);
+  return sharedFdiLedMat;
+}
+
+/**
+ * Cập nhật cường độ sáng đèn cửa sổ tòa nhà, dải LED FDI & bóng đèn đường theo pha Ngày/Đêm (0 = Sáng, 1 = Đêm)
  */
 export function updateCityLightsEmissiveIntensity(nightFactor: number): void {
   const clamped = Math.max(0, Math.min(1, nightFactor));
@@ -339,6 +364,8 @@ export function updateCityLightsEmissiveIntensity(nightFactor: number): void {
   for (const mat of nightWindowMaterials) {
     if (mat === sharedWarmNightWindowMat) {
       mat.emissiveIntensity = 0.18 + clamped * 3.1;
+    } else if (mat === sharedFdiLedMat) {
+      mat.emissiveIntensity = 0.35 + clamped * 3.2;
     } else {
       mat.emissiveIntensity = facadeIntensity;
     }
@@ -860,11 +887,477 @@ function addRoundedCanopyTree(
   group.add(topCanopy);
 }
 
+export interface BridgeNeighborContext {
+  isBridgeTile: boolean;
+  northBridge: boolean;
+  southBridge: boolean;
+  westBridge: boolean;
+  eastBridge: boolean;
+  northBridgeDeckY: number;
+  southBridgeDeckY: number;
+  westBridgeDeckY: number;
+  eastBridgeDeckY: number;
+  tileSurfaceWorldY: number;
+}
+
+/**
+ * Tạo một thanh dây văng thép mảnh nối từ điểm neo trên đỉnh tháp xuống thành cầu.
+ */
+function addStayCableSegment(
+  group: THREE.Group,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  radius: number,
+  mat: THREE.Material
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dz = z1 - z0;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 0.05) return;
+
+  const cable = new THREE.Mesh(
+    getCachedGeometry('bridge_stay_cable_unit', () =>
+      new THREE.CylinderGeometry(1, 1, 1, 6)
+    ),
+    mat
+  );
+  cable.scale.set(radius, len, radius);
+  cable.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+  const dir = new THREE.Vector3(dx, dy, dz).normalize();
+  cable.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  group.add(cable);
+}
+
+/**
+ * Dựng khung Cầu Treo Dây Văng (Cable-Stayed Bridge) bắc qua sông cho road_urban / road_ring / road_highway.
+ * - Cao độ mặt cầu: y = 1.35 (đáy dầm ở y = 1.15, đảm bảo tĩnh không thông thuyền hoàn toàn bên dưới).
+ * - 2 trụ mố bê tông sát 2 mép ngoài luồng sông (chừa khoảng trống chính giữa cho tàu thuyền chạy qua).
+ * - 2 tháp chữ A/H cao ~3.2 đơn vị vật liệu sáng 0xe2e8f0, hệ dây văng thép 0xcbd5e1, lan can & đèn đường vàng ấm.
+ */
+function buildCableStayedRiverBridge(
+  group: THREE.Group,
+  roadConn: RoadConnections,
+  bridgeCtx: BridgeNeighborContext,
+  isHighwayOrRing: boolean,
+  maxAnisotropy: number,
+  s: number
+): void {
+  const deckTopY = 1.35;
+  const deckThickness = 0.2;
+  const deckCenterY = deckTopY - deckThickness * 0.5; // 1.25 -> đáy dầm ở y = 1.15
+  const halfTile = TILE_WORLD_SIZE * 0.5; // 1.60
+
+  const hasNS =
+    roadConn.north ||
+    roadConn.south ||
+    bridgeCtx.northBridge ||
+    bridgeCtx.southBridge;
+  const hasWE =
+    roadConn.west ||
+    roadConn.east ||
+    bridgeCtx.westBridge ||
+    bridgeCtx.eastBridge;
+  const isEW = hasWE && !hasNS;
+
+  const concretePierMat = getMat(0x94a3b8, 0.72, 0.14);
+  const towerLightMat = getMat(0xe2e8f0, 0.38, 0.28);
+  const cableSteelMat = getMat(0xcbd5e1, 0.28, 0.78);
+  const guardrailMat = getMat(0xe2e8f0, 0.45, 0.32);
+  const darkTrimMat = getMat(0x475569, 0.55, 0.42);
+  const beaconMat = getMat(0xef4444, 0.25, 0.3, 0xef4444, 0.9);
+
+  // 1. Mặt cầu nhựa (deck top = 1.35, bottom = 1.15)
+  const deckMat = getRoadSurfaceMat(roadConn, isHighwayOrRing, maxAnisotropy);
+  const deck = new THREE.Mesh(
+    getCachedGeometry('bridge_cable_deck', () =>
+      new THREE.BoxGeometry(TILE_WORLD_SIZE, deckThickness, TILE_WORLD_SIZE)
+    ),
+    deckMat
+  );
+  deck.position.set(0, deckCenterY, 0);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  group.add(deck);
+
+  // Dầm hộp bê tông sát mép dưới mặt cầu (đáy tại y = 1.15)
+  const girder = new THREE.Mesh(
+    getCachedGeometry('bridge_cable_girder', () =>
+      new THREE.BoxGeometry(
+        TILE_WORLD_SIZE * 0.96,
+        0.1,
+        TILE_WORLD_SIZE * 0.96
+      )
+    ),
+    concretePierMat
+  );
+  girder.position.set(0, deckTopY - deckThickness + 0.05, 0);
+  group.add(girder);
+
+  // Nhóm nội bộ theo trục dọc mặt cầu (mặc định cầu chạy Bắc-Nam dọc trục Z; nếu cầu chạy Đông-Tây thì xoay Y = PI/2)
+  const spanGroup = new THREE.Group();
+  if (isEW) {
+    spanGroup.rotation.y = Math.PI / 2;
+  }
+  group.add(spanGroup);
+
+  const deckEdgeX = halfTile - 0.12; // ±1.48 (hai mép thành cầu trái/phải)
+  const pierOuterZ = halfTile - 0.18; // ±1.42 (hai mép ngoài luồng sông, để trống hoàn toàn phần giữa cho tàu thuyền)
+  const pierHeight = 1.68; // từ y = -0.48 (đáy sông) lên y = 1.20 (gầm dầm cầu)
+  const pierCenterY = -0.48 + pierHeight * 0.5;
+
+  const pierGeo = getCachedGeometry('bridge_outer_pier', () =>
+    new THREE.BoxGeometry(0.32, pierHeight, 0.28)
+  );
+  const pierCapGeo = getCachedGeometry('bridge_outer_pier_cap', () =>
+    new THREE.BoxGeometry(0.42, 0.14, 0.36)
+  );
+
+  // 2. Hai cặp trụ mố bê tông đặt sát 2 mép ngoài luồng sông (chừa khoảng trống chính giữa cho tàu thuyền)
+  const zEnds: number[] = [-pierOuterZ, pierOuterZ];
+  for (const pz of zEnds) {
+    for (const sx of [-1, 1]) {
+      const pier = new THREE.Mesh(pierGeo, concretePierMat);
+      pier.position.set(sx * (deckEdgeX - 0.06), pierCenterY, pz);
+      pier.castShadow = true;
+      pier.receiveShadow = true;
+      spanGroup.add(pier);
+
+      const cap = new THREE.Mesh(pierCapGeo, darkTrimMat);
+      cap.position.set(sx * (deckEdgeX - 0.06), 1.13, pz);
+      spanGroup.add(cap);
+    }
+  }
+
+  // 3. Lan can bảo vệ dọc 2 bên thành cầu (trục Z)
+  const railBarGeo = getCachedGeometry('bridge_rail_bar', () =>
+    new THREE.BoxGeometry(0.08, 0.18, TILE_WORLD_SIZE)
+  );
+  const railTopGeo = getCachedGeometry('bridge_rail_top', () =>
+    new THREE.BoxGeometry(0.11, 0.06, TILE_WORLD_SIZE)
+  );
+  for (const sx of [-1, 1]) {
+    const railBar = new THREE.Mesh(railBarGeo, guardrailMat);
+    railBar.position.set(sx * deckEdgeX, deckTopY + 0.11, 0);
+    spanGroup.add(railBar);
+
+    const railTop = new THREE.Mesh(railTopGeo, darkTrimMat);
+    railTop.position.set(sx * deckEdgeX, deckTopY + 0.23, 0);
+    spanGroup.add(railTop);
+  }
+
+  // 4. Hai trụ tháp cầu dây văng chữ A/H cao ~3.2 đơn vị trên mặt cầu (đặt tại 2 mép trụ mố z = ±1.35)
+  const towerHeight = 3.2;
+  const towerTopY = deckTopY + towerHeight; // 4.55
+  const towerZPositions = [-pierOuterZ + 0.06, pierOuterZ - 0.06];
+
+  for (let tIdx = 0; tIdx < towerZPositions.length; tIdx++) {
+    const tz = towerZPositions[tIdx];
+    const baseHalfX = deckEdgeX - 0.04; // 1.44
+    const topHalfX = deckEdgeX - 0.34; // 1.14 (hơi nghiêng chữ A thanh thoát)
+
+    for (const sx of [-1, 1]) {
+      addStayCableSegment(
+        spanGroup,
+        sx * baseHalfX,
+        deckTopY - 0.06,
+        tz,
+        sx * topHalfX,
+        towerTopY,
+        tz,
+        0.1,
+        towerLightMat
+      );
+
+      // Chóp đèn báo hàng không màu đỏ trên đỉnh mỗi cột tháp
+      const beacon = new THREE.Mesh(
+        getCachedGeometry('bridge_tower_beacon', () =>
+          new THREE.SphereGeometry(0.06, 8, 8)
+        ),
+        beaconMat
+      );
+      beacon.position.set(sx * topHalfX, towerTopY + 0.07, tz);
+      spanGroup.add(beacon);
+    }
+
+    // 2 thanh giằng ngang tạo dáng chữ H/A hiện đại phía trên mặt cầu
+    const lowerBeamWidth = (baseHalfX + topHalfX) * 0.92;
+    const lowerBeam = new THREE.Mesh(
+      getCachedGeometry('bridge_tower_beam_low', () =>
+        new THREE.BoxGeometry(1, 0.16, 0.18)
+      ),
+      towerLightMat
+    );
+    lowerBeam.scale.set(lowerBeamWidth, 1, 1);
+    lowerBeam.position.set(0, deckTopY + 1.85, tz);
+    spanGroup.add(lowerBeam);
+
+    const upperBeamWidth = topHalfX * 2.02;
+    const upperBeam = new THREE.Mesh(
+      getCachedGeometry('bridge_tower_beam_high', () =>
+        new THREE.BoxGeometry(1, 0.18, 0.2)
+      ),
+      towerLightMat
+    );
+    upperBeam.scale.set(upperBeamWidth, 1, 1);
+    upperBeam.position.set(0, towerTopY - 0.28, tz);
+    spanGroup.add(upperBeam);
+
+    // 5. Hệ thống dây văng thép mảnh (0xcbd5e1) tỏa hình rẻ quạt từ đỉnh tháp xuống hai bên thành cầu
+    const inwardSign = tz < 0 ? 1 : -1;
+    const cableAnchors = [
+      { ty: towerTopY - 0.18, dz: inwardSign * 1.15 },
+      { ty: towerTopY - 0.56, dz: inwardSign * 0.78 },
+      { ty: towerTopY - 0.94, dz: inwardSign * 0.42 },
+    ];
+    for (const sx of [-1, 1]) {
+      for (const anchor of cableAnchors) {
+        const ratio = (anchor.ty - deckTopY) / towerHeight;
+        const anchorX = sx * (baseHalfX + (topHalfX - baseHalfX) * ratio);
+        const deckTargetZ = tz + anchor.dz;
+        addStayCableSegment(
+          spanGroup,
+          anchorX,
+          anchor.ty,
+          tz,
+          sx * (deckEdgeX - 0.04),
+          deckTopY + 0.12,
+          deckTargetZ,
+          0.022,
+          cableSteelMat
+        );
+      }
+    }
+  }
+
+  // 6. Đèn đường vàng ấm dọc 2 bên cầu (tự động phát sáng ban đêm)
+  const lampSideOffset = isEW ? 0 : deckEdgeX - 0.14;
+  const lampZOffset = isEW ? deckEdgeX - 0.14 : 0;
+  addRoadStreetlightPost(
+    group,
+    lampSideOffset,
+    deckTopY,
+    lampZOffset,
+    s,
+    -1
+  );
+  addRoadStreetlightPost(
+    group,
+    -lampSideOffset,
+    deckTopY,
+    -lampZOffset,
+    s,
+    1
+  );
+}
+
+/**
+ * Dựng cầu bê tông dân sinh trên sông cho `road_alley` (cao độ y = 0.95, kèm lan can và trụ mép).
+ */
+function buildAlleyCivicRiverBridge(
+  group: THREE.Group,
+  roadConn: RoadConnections,
+  bridgeCtx: BridgeNeighborContext,
+  s: number
+): void {
+  const deckTopY = 0.95;
+  const deckThickness = 0.15;
+  const deckCenterY = deckTopY - deckThickness * 0.5; // 0.875 -> đáy cầu ở 0.80
+  const halfTile = TILE_WORLD_SIZE * 0.5;
+  const deckWidth = 1.95 * s;
+
+  const hasNS =
+    roadConn.north ||
+    roadConn.south ||
+    bridgeCtx.northBridge ||
+    bridgeCtx.southBridge;
+  const hasWE =
+    roadConn.west ||
+    roadConn.east ||
+    bridgeCtx.westBridge ||
+    bridgeCtx.eastBridge;
+  const isEW = hasWE && !hasNS;
+
+  const concreteDeckMat = getMat(0xcbd5e1, 0.78, 0.08);
+  const concretePierMat = getMat(0x94a3b8, 0.8, 0.1);
+  const railMat = getMat(0xe2e8f0, 0.55, 0.2);
+
+  const spanGroup = new THREE.Group();
+  if (isEW) {
+    spanGroup.rotation.y = Math.PI / 2;
+  }
+  group.add(spanGroup);
+
+  const deck = new THREE.Mesh(
+    getCachedGeometry('bridge_alley_deck', () =>
+      new THREE.BoxGeometry(deckWidth, deckThickness, TILE_WORLD_SIZE)
+    ),
+    concreteDeckMat
+  );
+  deck.position.set(0, deckCenterY, 0);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  spanGroup.add(deck);
+
+  // Lan can bê tông hai bên mép cầu dân sinh
+  const railHalfX = deckWidth * 0.5 - 0.06;
+  const railGeo = getCachedGeometry('bridge_alley_rail', () =>
+    new THREE.BoxGeometry(0.09, 0.2, TILE_WORLD_SIZE)
+  );
+  for (const sx of [-1, 1]) {
+    const rail = new THREE.Mesh(railGeo, railMat);
+    rail.position.set(sx * railHalfX, deckTopY + 0.1, 0);
+    spanGroup.add(rail);
+  }
+
+  // Trụ bê tông đặt sát 2 mép ngoài luồng sông (chừa khoảng trống chính giữa cho tàu thuyền)
+  const pierHeight = 1.3;
+  const pierGeo = getCachedGeometry('bridge_alley_pier', () =>
+    new THREE.BoxGeometry(0.24, pierHeight, 0.24)
+  );
+  const pierOuterZ = halfTile - 0.2;
+  for (const pz of [-pierOuterZ, pierOuterZ]) {
+    for (const sx of [-1, 1]) {
+      const pier = new THREE.Mesh(pierGeo, concretePierMat);
+      pier.position.set(sx * (railHalfX - 0.08), -0.45 + pierHeight * 0.5, pz);
+      pier.castShadow = true;
+      spanGroup.add(pier);
+    }
+  }
+}
+
+/**
+ * Dựng đoạn đường dẫn dốc nghiêng (Approach Ramp) trên ô đường ven bờ (elevation >= 0)
+ * nối mượt từ cao độ mặt đường trên bờ (y = 0.05) lên mặt cầu trên sông (y = 1.35 hoặc 0.95).
+ */
+function buildShoreBridgeApproachRamp(
+  group: THREE.Group,
+  type: TileType,
+  roadConn: RoadConnections,
+  bridgeCtx: BridgeNeighborContext,
+  maxAnisotropy: number,
+  s: number
+): boolean {
+  const directions: {
+    active: boolean;
+    dx: number;
+    dz: number;
+    targetWorldY: number;
+    rotY: number;
+  }[] = [
+    {
+      active: bridgeCtx.southBridge,
+      dx: 0,
+      dz: 1,
+      targetWorldY: bridgeCtx.southBridgeDeckY,
+      rotY: 0, // +Z là phía cầu
+    },
+    {
+      active: bridgeCtx.northBridge,
+      dx: 0,
+      dz: -1,
+      targetWorldY: bridgeCtx.northBridgeDeckY,
+      rotY: Math.PI, // -Z là phía cầu
+    },
+    {
+      active: bridgeCtx.eastBridge,
+      dx: 1,
+      dz: 0,
+      targetWorldY: bridgeCtx.eastBridgeDeckY,
+      rotY: Math.PI / 2, // +X là phía cầu
+    },
+    {
+      active: bridgeCtx.westBridge,
+      dx: -1,
+      dz: 0,
+      targetWorldY: bridgeCtx.westBridgeDeckY,
+      rotY: -Math.PI / 2, // -X là phía cầu
+    },
+  ];
+
+  const activeDirs = directions.filter((d) => d.active);
+  if (activeDirs.length === 0) return false;
+
+  const isAlley = type === 'road_alley';
+  const localBaseY = type === 'road_highway' ? 0.78 : 0.05;
+  const rampMat = isAlley
+    ? getMat(0xcbd5e1, 0.8, 0.08)
+    : getRoadSurfaceMat(roadConn, type !== 'road_urban', maxAnisotropy);
+  const concreteWallMat = getMat(0x94a3b8, 0.75, 0.12);
+  const railMat = getMat(0xe2e8f0, 0.48, 0.25);
+
+  const rampWidth = isAlley ? 1.95 * s : TILE_WORLD_SIZE;
+  const deckThick = isAlley ? 0.14 : 0.18;
+
+  for (const dir of activeDirs) {
+    const localTopY = Math.max(
+      localBaseY + 0.1,
+      dir.targetWorldY - bridgeCtx.tileSurfaceWorldY
+    );
+    const deltaY = localTopY - localBaseY;
+    const slopeLen = Math.hypot(TILE_WORLD_SIZE, deltaY);
+    const slopeAngle = Math.atan2(deltaY, TILE_WORLD_SIZE);
+    const midY = (localBaseY + localTopY) * 0.5;
+
+    const rampGroup = new THREE.Group();
+    rampGroup.rotation.y = dir.rotY;
+    group.add(rampGroup);
+
+    // Bản mặt đường dốc nghiêng nối từ z = -1.6 (y = localBaseY) lên z = +1.6 (y = localTopY)
+    // Xoay quanh trục X góc -slopeAngle để +Z nâng lên +Y!
+    const rampDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(rampWidth, deckThick, slopeLen + 0.06),
+      rampMat
+    );
+    rampDeck.position.set(0, midY - deckThick * 0.5, 0);
+    rampDeck.rotation.x = -slopeAngle;
+    rampDeck.castShadow = true;
+    rampDeck.receiveShadow = true;
+    rampGroup.add(rampDeck);
+
+    // Gối đỡ tường chắn bê tông dạng bậc nghiêng dưới chân dốc (không bị lơ lửng)
+    const steps = 4;
+    for (let i = 0; i < steps; i++) {
+      const frac = (i + 0.5) / steps;
+      const stepZ = -TILE_WORLD_SIZE * 0.5 + TILE_WORLD_SIZE * frac;
+      const stepTop = localBaseY + deltaY * frac - deckThick * 0.75;
+      const stepH = Math.max(0.08, stepTop);
+      const support = new THREE.Mesh(
+        new THREE.BoxGeometry(rampWidth - 0.14, stepH, TILE_WORLD_SIZE / steps + 0.04),
+        concreteWallMat
+      );
+      support.position.set(0, stepH * 0.5, stepZ);
+      support.receiveShadow = true;
+      rampGroup.add(support);
+    }
+
+    // Lan can nghiêng hai bên thành đường dẫn cầu
+    const railHalfX = rampWidth * 0.5 - 0.08;
+    for (const sx of [-1, 1]) {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.09, 0.18, slopeLen),
+        railMat
+      );
+      rail.position.set(sx * railHalfX, midY + 0.11, 0);
+      rail.rotation.x = -slopeAngle;
+      rampGroup.add(rail);
+    }
+  }
+
+  return true;
+}
+
 export function buildTileStructureGroup(
   tile: TileData,
   roadConn: RoadConnections,
   maxAnisotropy = 4,
-  riverBanks?: RiverBankConnections
+  riverBanks?: RiverBankConnections,
+  visualCtx: ProductionVisualContext = DEFAULT_PRODUCTION_VISUAL_CONTEXT,
+  bridgeCtx?: BridgeNeighborContext
 ): THREE.Group {
   const group = new THREE.Group();
   const type = tile.type;
@@ -1210,199 +1703,662 @@ export function buildTileStructureGroup(
     spire.position.set(0, 7.55 * s, 0);
     group.add(spire);
   } else if (type === 'agr_farm') {
-    const paddy = new THREE.Mesh(
-      new THREE.BoxGeometry(3.6 * s, 0.14 * s, 1.65 * s),
-      getMat(0x4ade80, 0.85, 0.02)
+    const capacityRatio = computeTileCapacityRatio(
+      tile,
+      visualCtx.utilityLoadPercent
     );
-    paddy.position.set(0, 0.07 * s, -0.85 * s);
-    paddy.receiveShadow = true;
-    group.add(paddy);
+    const palette = getRicePaddySeasonPalette(visualCtx.season);
+
+    // 3 ô ruộng lúa bậc màu (chuyển sắc xanh/vàng theo mùa vụ) + bờ đất ngăn ruộng
+    const stripGeo = getCachedGeometry('agr_paddy_strip', () =>
+      new THREE.BoxGeometry(2.35 * s, 0.12 * s, 0.48 * s)
+    );
+    const bundGeo = getCachedGeometry('agr_paddy_bund', () =>
+      new THREE.BoxGeometry(2.42 * s, 0.15 * s, 0.08 * s)
+    );
+    const bundMat = getMat(palette.bundHex, 0.9, 0.04);
+
+    for (let i = 0; i < 3; i++) {
+      const stripY = (0.06 + i * 0.03) * s;
+      const stripZ = (-1.42 + i * 0.56) * s;
+      const strip = new THREE.Mesh(
+        stripGeo,
+        getMat(palette.strips[i], 0.84, 0.03)
+      );
+      strip.position.set(0.58 * s, stripY, stripZ);
+      strip.receiveShadow = true;
+      group.add(strip);
+
+      const bund = new THREE.Mesh(bundGeo, bundMat);
+      bund.position.set(0.58 * s, stripY + 0.015 * s, stripZ + 0.27 * s);
+      group.add(bund);
+    }
+
+    // Ao nuôi thủy sản kèm bờ đất, cầu gỗ và guồng quạt nước oxy
+    const pondRim = new THREE.Mesh(
+      getCachedGeometry('agr_pond_rim', () =>
+        new THREE.BoxGeometry(3.62 * s, 0.14 * s, 1.58 * s)
+      ),
+      bundMat
+    );
+    pondRim.position.set(0, 0.07 * s, 0.92 * s);
+    pondRim.receiveShadow = true;
+    group.add(pondRim);
 
     const fishPond = new THREE.Mesh(
-      new THREE.BoxGeometry(3.6 * s, 0.1 * s, 1.65 * s),
-      getMat(0x0284c7, 0.18, 0.65)
+      getCachedGeometry('agr_pond_water', () =>
+        new THREE.BoxGeometry(3.32 * s, 0.11 * s, 1.3 * s)
+      ),
+      getMat(palette.waterHex, 0.14, 0.68)
     );
-    fishPond.position.set(0, 0.05 * s, 0.85 * s);
+    fishPond.position.set(0, 0.11 * s, 0.92 * s);
     group.add(fishPond);
 
-    const hut = new THREE.Mesh(
-      new THREE.BoxGeometry(0.85 * s, 0.75 * s, 0.85 * s),
-      getMat(0xa16207, 0.88, 0.05)
+    const woodenPier = new THREE.Mesh(
+      getCachedGeometry('agr_pond_pier', () =>
+        new THREE.BoxGeometry(0.32 * s, 0.08 * s, 0.72 * s)
+      ),
+      getMat(0x92400e, 0.85, 0.05)
     );
-    hut.position.set(-1.1 * s, 0.45 * s, -0.85 * s);
+    woodenPier.position.set(-0.95 * s, 0.18 * s, 0.52 * s);
+    group.add(woodenPier);
+
+    const aeratorFloat = new THREE.Mesh(
+      getCachedGeometry('agr_pond_aerator', () =>
+        new THREE.CylinderGeometry(0.14 * s, 0.14 * s, 0.08 * s, 10)
+      ),
+      getMat(0xf8fafc, 0.35, 0.25)
+    );
+    aeratorFloat.position.set(0.55 * s, 0.19 * s, 0.95 * s);
+    group.add(aeratorFloat);
+
+    // Kho nông sản + mái lá truyền thống
+    const hut = new THREE.Mesh(
+      getCachedGeometry('agr_warehouse_body', () =>
+        new THREE.BoxGeometry(1.05 * s, 0.76 * s, 1.05 * s)
+      ),
+      getMat(0xa16207, 0.86, 0.05)
+    );
+    hut.position.set(-1.18 * s, 0.38 * s, -0.95 * s);
     hut.castShadow = true;
+    hut.receiveShadow = true;
     group.add(hut);
 
     const thatchRoof = new THREE.Mesh(
-      new THREE.ConeGeometry(0.75 * s, 0.5 * s, 4),
-      getMat(0xca8a04, 0.9, 0.02)
+      getCachedGeometry('agr_warehouse_roof', () => {
+        const g = new THREE.ConeGeometry(0.88 * s, 0.52 * s, 4);
+        g.rotateY(Math.PI / 4);
+        return g;
+      }),
+      getMat(0xca8a04, 0.88, 0.03)
     );
-    thatchRoof.rotation.y = Math.PI / 4;
-    thatchRoof.position.set(-1.1 * s, 1.05 * s, -0.85 * s);
+    thatchRoof.position.set(-1.18 * s, 1.02 * s, -0.95 * s);
+    thatchRoof.castShadow = true;
     group.add(thatchRoof);
-  } else if (type === 'ind_factory') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const hall = new THREE.Mesh(
-      new THREE.BoxGeometry(3.1 * s, 1.5 * s, 2.35 * s),
-      getMat(0x94a3b8, 0.65, 0.35)
+
+    // Các bao tải lúa / thùng hàng nông sản trước kho (ẩn/hiện tỷ lệ theo công suất hoạt động)
+    const visibleCargoCount =
+      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 6));
+    const sackGeo = getCachedGeometry('agr_rice_sack', () =>
+      new THREE.BoxGeometry(0.26 * s, 0.18 * s, 0.32 * s)
     );
-    hall.position.set(-0.15 * s, 0.75 * s, 0.1 * s);
+    const crateGeo = getCachedGeometry('agr_wood_crate', () =>
+      new THREE.BoxGeometry(0.24 * s, 0.24 * s, 0.24 * s)
+    );
+    const cargoSlots: {
+      x: number;
+      y: number;
+      z: number;
+      isCrate: boolean;
+      color: number;
+    }[] = [
+      { x: -1.46 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xe7e5e4 },
+      { x: -1.16 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xd6d3d1 },
+      { x: -0.84 * s, y: 0.12 * s, z: -0.18 * s, isCrate: true, color: 0xd97706 },
+      { x: -1.32 * s, y: 0.26 * s, z: -0.2 * s, isCrate: false, color: 0xfef3c7 },
+      { x: -0.84 * s, y: 0.36 * s, z: -0.18 * s, isCrate: true, color: 0xb45309 },
+      { x: -1.52 * s, y: 0.12 * s, z: 0.12 * s, isCrate: true, color: 0xd97706 },
+    ];
+    for (let i = 0; i < visibleCargoCount; i++) {
+      const slot = cargoSlots[i];
+      const item = new THREE.Mesh(
+        slot.isCrate ? crateGeo : sackGeo,
+        getMat(slot.color, 0.85, 0.04)
+      );
+      item.position.set(slot.x, slot.y, slot.z);
+      item.castShadow = true;
+      group.add(item);
+    }
+  } else if (type === 'ind_factory') {
+    group.add(getContactShadowMesh(2.05 * s));
+    const factoryState = computeFactoryVisualState(
+      tile,
+      visualCtx.utilityLoadPercent
+    );
+
+    // Sân bê tông công nghiệp
+    const yardPad = new THREE.Mesh(
+      getCachedGeometry('factory_yard_pad', () =>
+        new THREE.BoxGeometry(3.75 * s, 0.08 * s, 3.75 * s)
+      ),
+      getMat(0x64748b, 0.88, 0.1)
+    );
+    yardPad.position.set(0, 0.04 * s, 0);
+    yardPad.receiveShadow = true;
+    group.add(yardPad);
+
+    // Nhà xưởng chính phía sau
+    const hall = new THREE.Mesh(
+      getCachedGeometry('factory_main_hall', () =>
+        new THREE.BoxGeometry(2.65 * s, 1.48 * s, 1.85 * s)
+      ),
+      getMat(0x94a3b8, 0.62, 0.35)
+    );
+    hall.position.set(-0.32 * s, 0.82 * s, -0.45 * s);
     hall.castShadow = true;
     hall.receiveShadow = true;
     group.add(hall);
 
-    // Mái răng cưa nhà xưởng (Sawtooth factory roof ridges)
+    // Mái răng cưa nhà xưởng (Sawtooth roof ridges)
     for (let r = 0; r < 3; r++) {
       const ridge = new THREE.Mesh(
         getCachedGeometry('factory_ridge', () =>
-          new THREE.ConeGeometry(0.55 * s, 0.42 * s, 4)
+          new THREE.ConeGeometry(0.5 * s, 0.4 * s, 4)
         ),
-        getMat(0x64748b, 0.5, 0.45)
+        getMat(0x475569, 0.48, 0.48)
       );
       ridge.rotation.y = Math.PI / 4;
-      ridge.scale.set(1.6, 1, 0.85);
-      ridge.position.set((-0.95 + r * 0.85) * s, 1.68 * s, 0.1 * s);
+      ridge.scale.set(1.4, 1, 0.82);
+      ridge.position.set((-1.05 + r * 0.72) * s, 1.72 * s, -0.45 * s);
       group.add(ridge);
     }
 
-    // 2 Ống khói công nghiệp cao kèm vòng cảnh báo đỏ-trắng
+    // 2 Ống khói công nghiệp cao kèm vòng cảnh báo đỏ-trắng & lưu tọa độ đỉnh cho hệ thống hạt khói
+    const stackGeo = getCachedGeometry('factory_tall_stack', () =>
+      new THREE.CylinderGeometry(0.18 * s, 0.29 * s, 3.45 * s, 12)
+    );
+    const bandGeo = getCachedGeometry('factory_stack_band', () =>
+      new THREE.CylinderGeometry(0.2 * s, 0.22 * s, 0.26 * s, 12)
+    );
+    const whiteBandGeo = getCachedGeometry('factory_stack_white_band', () =>
+      new THREE.CylinderGeometry(0.22 * s, 0.24 * s, 0.22 * s, 12)
+    );
+    const smokeLocalPositions: { x: number; y: number; z: number }[] = [];
     for (let i = 0; i < 2; i++) {
-      const sx = (-0.95 + i * 0.78) * s;
-      const sz = -0.92 * s;
-      const stack = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.2 * s, 0.3 * s, 2.85 * s, 12),
-        getMat(0x475569, 0.55, 0.45)
-      );
-      stack.position.set(sx, 1.42 * s, sz);
+      const sx = (-1.1 + i * 0.74) * s;
+      const sz = -1.32 * s;
+      const stack = new THREE.Mesh(stackGeo, getMat(0x475569, 0.55, 0.45));
+      stack.position.set(sx, 1.76 * s, sz);
       stack.castShadow = true;
       group.add(stack);
 
-      const band = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.22 * s, 0.24 * s, 0.26 * s, 12),
-        getMat(0xef4444, 0.4, 0.2, 0xef4444, 0.3)
+      const bandRed = new THREE.Mesh(
+        bandGeo,
+        getMat(0xef4444, 0.4, 0.2, 0xef4444, 0.25)
       );
-      band.position.set(sx, 2.52 * s, sz);
-      group.add(band);
+      bandRed.position.set(sx, 3.1 * s, sz);
+      group.add(bandRed);
+
+      const bandWhite = new THREE.Mesh(
+        whiteBandGeo,
+        getMat(0xf8fafc, 0.45, 0.15)
+      );
+      bandWhite.position.set(sx, 2.84 * s, sz);
+      group.add(bandWhite);
+
+      smokeLocalPositions.push({ x: sx, y: 3.55 * s, z: sz });
     }
+    group.userData.smokeLocalPositions = smokeLocalPositions;
+    group.userData.smokeEnabled = factoryState.smokeEnabled;
+    group.userData.factoryBeaconStatus = factoryState.beaconStatus;
 
     // Bồn chứa hóa chất / nhiên liệu hình trụ nằm ngang + đường ống nối
     const tankCyl = new THREE.Mesh(
       getCachedGeometry('factory_horiz_tank', () => {
-        const g = new THREE.CylinderGeometry(0.36 * s, 0.36 * s, 1.45 * s, 12);
+        const g = new THREE.CylinderGeometry(0.32 * s, 0.32 * s, 1.3 * s, 12);
         g.rotateX(Math.PI / 2);
         return g;
       }),
       getMat(0xcbd5e1, 0.28, 0.78)
     );
-    tankCyl.position.set(1.22 * s, 0.52 * s, 0.15 * s);
+    tankCyl.position.set(1.32 * s, 0.48 * s, -0.52 * s);
     tankCyl.castShadow = true;
     group.add(tankCyl);
 
     const pipe = new THREE.Mesh(
       getCachedGeometry('factory_pipe', () =>
-        new THREE.CylinderGeometry(0.06 * s, 0.06 * s, 0.9 * s, 8)
+        new THREE.CylinderGeometry(0.055 * s, 0.055 * s, 0.78 * s, 8)
       ),
       getMat(0xf59e0b, 0.35, 0.7)
     );
     pipe.rotation.z = Math.PI / 2;
-    pipe.position.set(0.75 * s, 0.78 * s, 0.15 * s);
+    pipe.position.set(0.95 * s, 0.72 * s, -0.52 * s);
     group.add(pipe);
+
+    // Cần trục giàn ngoài sân (Outdoor Gantry Crane)
+    const craneMat = getMat(0xf59e0b, 0.38, 0.55);
+    const craneLegGeo = getCachedGeometry('factory_crane_leg', () =>
+      new THREE.BoxGeometry(0.1 * s, 1.35 * s, 0.1 * s)
+    );
+    const craneLegOffsets: [number, number][] = [
+      [-0.38, 0.78],
+      [-0.38, 1.56],
+      [1.48, 0.78],
+      [1.48, 1.56],
+    ];
+    for (const [lx, lz] of craneLegOffsets) {
+      const leg = new THREE.Mesh(craneLegGeo, craneMat);
+      leg.position.set(lx * s, 0.75 * s, lz * s);
+      leg.castShadow = true;
+      group.add(leg);
+    }
+    const craneBeam = new THREE.Mesh(
+      getCachedGeometry('factory_crane_beam', () =>
+        new THREE.BoxGeometry(2.05 * s, 0.14 * s, 0.9 * s)
+      ),
+      craneMat
+    );
+    craneBeam.position.set(0.55 * s, 1.45 * s, 1.17 * s);
+    craneBeam.castShadow = true;
+    group.add(craneBeam);
+
+    const craneTrolley = new THREE.Mesh(
+      getCachedGeometry('factory_crane_trolley', () =>
+        new THREE.BoxGeometry(0.36 * s, 0.16 * s, 0.38 * s)
+      ),
+      getMat(0x334155, 0.4, 0.6)
+    );
+    craneTrolley.position.set(0.52 * s, 1.31 * s, 1.17 * s);
+    group.add(craneTrolley);
+
+    // Bãi Container ngoài sân (ẩn/hiện tỷ lệ theo công suất hoạt động)
+    const visibleContainerCount =
+      factoryState.capacityRatio <= 0
+        ? 0
+        : Math.max(1, Math.round(factoryState.capacityRatio * 6));
+    const containerGeo = getCachedGeometry('factory_container', () =>
+      new THREE.BoxGeometry(0.76 * s, 0.34 * s, 0.34 * s)
+    );
+    const containerSlots: { x: number; y: number; z: number; color: number }[] = [
+      { x: 0.16 * s, y: 0.25 * s, z: 0.96 * s, color: 0x0284c7 },
+      { x: 1.0 * s, y: 0.25 * s, z: 0.96 * s, color: 0xdc2626 },
+      { x: 0.16 * s, y: 0.25 * s, z: 1.38 * s, color: 0x16a34a },
+      { x: 1.0 * s, y: 0.25 * s, z: 1.38 * s, color: 0xea580c },
+      { x: 0.16 * s, y: 0.6 * s, z: 0.96 * s, color: 0x2563eb },
+      { x: 1.0 * s, y: 0.6 * s, z: 1.38 * s, color: 0xf59e0b },
+    ];
+    for (let i = 0; i < visibleContainerCount; i++) {
+      const slot = containerSlots[i];
+      const box = new THREE.Mesh(containerGeo, getMat(slot.color, 0.52, 0.32));
+      box.position.set(slot.x, slot.y, slot.z);
+      box.castShadow = true;
+      group.add(box);
+    }
+
+    // Cổng xưởng & Đèn báo trạng thái hoạt động (Xanh = chạy tốt, Vàng = thiếu nhân sự / quá tải nhẹ, Đỏ = đình trệ / quá tải nặng)
+    const gatePillarGeo = getCachedGeometry('factory_gate_pillar', () =>
+      new THREE.BoxGeometry(0.14 * s, 1.05 * s, 0.14 * s)
+    );
+    const gateMat = getMat(0x334155, 0.45, 0.55);
+    const leftGatePost = new THREE.Mesh(gatePillarGeo, gateMat);
+    leftGatePost.position.set(-1.52 * s, 0.58 * s, 1.48 * s);
+    group.add(leftGatePost);
+
+    const rightGatePost = new THREE.Mesh(gatePillarGeo, gateMat);
+    rightGatePost.position.set(-0.82 * s, 0.58 * s, 1.48 * s);
+    group.add(rightGatePost);
+
+    const gateLintel = new THREE.Mesh(
+      getCachedGeometry('factory_gate_lintel', () =>
+        new THREE.BoxGeometry(0.92 * s, 0.14 * s, 0.18 * s)
+      ),
+      gateMat
+    );
+    gateLintel.position.set(-1.17 * s, 1.12 * s, 1.48 * s);
+    group.add(gateLintel);
+
+    const beaconHex =
+      factoryState.beaconStatus === 'green'
+        ? 0x22c55e
+        : factoryState.beaconStatus === 'amber'
+        ? 0xf59e0b
+        : 0xef4444;
+    const beaconLamp = new THREE.Mesh(
+      getCachedGeometry('factory_status_beacon', () =>
+        new THREE.SphereGeometry(0.19 * s, 12, 10)
+      ),
+      getMat(beaconHex, 0.15, 0.1, beaconHex, 2.6)
+    );
+    beaconLamp.position.set(-1.17 * s, 1.36 * s, 1.48 * s);
+    group.add(beaconLamp);
   } else if (type === 'ind_food') {
     group.add(getContactShadowMesh(2.0 * s));
-    const foodHall = new THREE.Mesh(
-      new THREE.BoxGeometry(2.55 * s, 1.45 * s, 2.45 * s),
-      getMat(0xf8fafc, 0.45, 0.25)
+    const capacityRatio = computeTileCapacityRatio(
+      tile,
+      visualCtx.utilityLoadPercent
     );
-    foodHall.position.set(-0.38 * s, 0.725 * s, 0);
+
+    // Sân bãi sạch tiêu chuẩn chế biến thực phẩm
+    const cleanApron = new THREE.Mesh(
+      getCachedGeometry('food_clean_apron', () =>
+        new THREE.BoxGeometry(3.7 * s, 0.08 * s, 3.7 * s)
+      ),
+      getMat(0xe2e8f0, 0.78, 0.08)
+    );
+    cleanApron.position.set(0, 0.04 * s, 0);
+    cleanApron.receiveShadow = true;
+    group.add(cleanApron);
+
+    // Nhà xưởng mái vòm sạch (Clean vaulted-roof processing hall)
+    const foodHall = new THREE.Mesh(
+      getCachedGeometry('food_hall_base', () =>
+        new THREE.BoxGeometry(2.38 * s, 1.15 * s, 2.08 * s)
+      ),
+      getMat(0xf8fafc, 0.38, 0.18)
+    );
+    foodHall.position.set(-0.46 * s, 0.65 * s, -0.35 * s);
     foodHall.castShadow = true;
     foodHall.receiveShadow = true;
     group.add(foodHall);
 
-    const greenRoof = new THREE.Mesh(
-      new THREE.BoxGeometry(2.65 * s, 0.16 * s, 2.55 * s),
-      getMat(0x16a34a, 0.4, 0.3)
+    // Mái vòm bán trụ sạch bóng kèm gân vòm & giếng trời xanh dịu
+    const vaultedRoof = new THREE.Mesh(
+      getCachedGeometry('food_vaulted_roof_v2', () => {
+        const g = new THREE.CylinderGeometry(
+          1.02 * s,
+          1.02 * s,
+          2.4 * s,
+          16,
+          1,
+          false,
+          0,
+          Math.PI
+        );
+        g.rotateZ(Math.PI / 2);
+        return g;
+      }),
+      getMat(0xdbeafe, 0.24, 0.45)
     );
-    greenRoof.position.set(-0.38 * s, 1.52 * s, 0);
-    group.add(greenRoof);
+    vaultedRoof.scale.set(1, 0.56, 1);
+    vaultedRoof.position.set(-0.46 * s, 1.22 * s, -0.35 * s);
+    vaultedRoof.castShadow = true;
+    group.add(vaultedRoof);
 
-    // Ống thông hơi inox trên mái nhà máy chế biến
+    // Gân vòm xanh ngọc tạo hình khối mái vòm sắc nét từ góc nhìn Isometric
+    const archRibGeo = getCachedGeometry('food_arch_rib', () => {
+      const g = new THREE.CylinderGeometry(
+        1.06 * s,
+        1.06 * s,
+        0.1 * s,
+        16,
+        1,
+        false,
+        0,
+        Math.PI
+      );
+      g.rotateZ(Math.PI / 2);
+      return g;
+    });
+    const archRibMat = getMat(0x16a34a, 0.32, 0.35);
+    for (let r = 0; r < 3; r++) {
+      const rib = new THREE.Mesh(archRibGeo, archRibMat);
+      rib.scale.set(1, 0.57, 1);
+      rib.position.set((-1.32 + r * 0.86) * s, 1.22 * s, -0.35 * s);
+      group.add(rib);
+    }
+
+    const hygienicTrim = new THREE.Mesh(
+      getCachedGeometry('food_hygienic_trim', () =>
+        new THREE.BoxGeometry(2.44 * s, 0.14 * s, 2.14 * s)
+      ),
+      getMat(0x16a34a, 0.35, 0.25)
+    );
+    hygienicTrim.position.set(-0.46 * s, 1.2 * s, -0.35 * s);
+    group.add(hygienicTrim);
+
+    // Ống thông hơi inox trên mái nhà xưởng
     const steamStack = new THREE.Mesh(
       getCachedGeometry('ind_food_stack', () =>
-        new THREE.CylinderGeometry(0.14 * s, 0.18 * s, 1.15 * s, 10)
+        new THREE.CylinderGeometry(0.12 * s, 0.16 * s, 0.95 * s, 10)
       ),
-      getMat(0xe2e8f0, 0.2, 0.85)
+      getMat(0xe2e8f0, 0.18, 0.88)
     );
-    steamStack.position.set(-0.85 * s, 2.05 * s, -0.65 * s);
+    steamStack.position.set(-1.05 * s, 2.04 * s, -0.82 * s);
     steamStack.castShadow = true;
     group.add(steamStack);
 
-    // 2 Bồn chứa Silo inox + cầu dẫn nguyên liệu trên cao
-    for (let i = 0; i < 2; i++) {
-      const sz = (-0.58 + i * 1.16) * s;
-      const silo = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.42 * s, 0.42 * s, 2.15 * s, 14),
-        getMat(0xe2e8f0, 0.2, 0.86)
-      );
-      silo.position.set(1.25 * s, 1.075 * s, sz);
+    // 3 Bồn Silo Inox sáng bóng + cầu ống dẫn nguyên liệu trên cao
+    const siloBodyGeo = getCachedGeometry('food_silo_body', () =>
+      new THREE.CylinderGeometry(0.36 * s, 0.36 * s, 2.08 * s, 14)
+    );
+    const siloDomeGeo = getCachedGeometry('food_silo_dome', () =>
+      new THREE.SphereGeometry(
+        0.36 * s,
+        12,
+        8,
+        0,
+        Math.PI * 2,
+        0,
+        Math.PI / 2
+      )
+    );
+    for (let i = 0; i < 3; i++) {
+      const sz = (-1.12 + i * 0.8) * s;
+      const silo = new THREE.Mesh(siloBodyGeo, getMat(0xe2e8f0, 0.16, 0.9));
+      silo.position.set(1.25 * s, 1.12 * s, sz);
       silo.castShadow = true;
       group.add(silo);
 
       const siloDome = new THREE.Mesh(
-        new THREE.SphereGeometry(
-          0.42 * s,
-          12,
-          8,
-          0,
-          Math.PI * 2,
-          0,
-          Math.PI / 2
-        ),
-        getMat(0x22c55e, 0.3, 0.5)
+        siloDomeGeo,
+        getMat(0x22c55e, 0.28, 0.55)
       );
-      siloDome.position.set(1.25 * s, 2.15 * s, sz);
+      siloDome.position.set(1.25 * s, 2.16 * s, sz);
       group.add(siloDome);
     }
 
     const overheadBridge = new THREE.Mesh(
       getCachedGeometry('ind_food_bridge', () =>
-        new THREE.BoxGeometry(0.95 * s, 0.14 * s, 0.24 * s)
+        new THREE.BoxGeometry(0.85 * s, 0.14 * s, 0.24 * s)
       ),
-      getMat(0x94a3b8, 0.35, 0.7)
+      getMat(0x94a3b8, 0.28, 0.8)
     );
-    overheadBridge.position.set(0.55 * s, 1.75 * s, 0);
+    overheadBridge.position.set(0.75 * s, 1.72 * s, -0.35 * s);
     group.add(overheadBridge);
+
+    // Dãy thùng carton hàng hóa xếp trên pallet ở sân bãi phía trước (ẩn/hiện tỷ lệ theo công suất)
+    const visiblePalletCount =
+      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 6));
+    const palletGeo = getCachedGeometry('food_pallet', () =>
+      new THREE.BoxGeometry(0.48 * s, 0.06 * s, 0.44 * s)
+    );
+    const cartonGeo = getCachedGeometry('food_carton_box', () =>
+      new THREE.BoxGeometry(0.4 * s, 0.3 * s, 0.36 * s)
+    );
+    const cartonTopGeo = getCachedGeometry('food_carton_top', () =>
+      new THREE.BoxGeometry(0.3 * s, 0.22 * s, 0.28 * s)
+    );
+    const palletMat = getMat(0x92400e, 0.88, 0.05);
+    const cartonColors = [0xd97706, 0xc28f57, 0xf59e0b, 0xb45309, 0xd97706, 0xc28f57];
+
+    for (let i = 0; i < visiblePalletCount; i++) {
+      const col = i % 3;
+      const row = Math.floor(i / 3);
+      const px = (-1.18 + col * 0.64) * s;
+      const pz = (0.98 + row * 0.54) * s;
+
+      const pallet = new THREE.Mesh(palletGeo, palletMat);
+      pallet.position.set(px, 0.11 * s, pz);
+      group.add(pallet);
+
+      const carton = new THREE.Mesh(
+        cartonGeo,
+        getMat(cartonColors[i % cartonColors.length], 0.82, 0.04)
+      );
+      carton.position.set(px, 0.29 * s, pz);
+      carton.castShadow = true;
+      group.add(carton);
+
+      if (i % 2 === 0) {
+        const topBox = new THREE.Mesh(
+          cartonTopGeo,
+          getMat(0xfde68a, 0.78, 0.04)
+        );
+        topBox.position.set(px, 0.55 * s, pz);
+        group.add(topBox);
+      }
+    }
   } else if (type === 'ind_fdi') {
     group.add(getContactShadowMesh(2.1 * s));
-    const cleanroom = new THREE.Mesh(
-      new THREE.BoxGeometry(3.4 * s, 1.65 * s, 2.8 * s),
-      getMat(0xf8fafc, 0.35, 0.45)
+    const capacityRatio = computeTileCapacityRatio(
+      tile,
+      visualCtx.utilityLoadPercent
     );
-    cleanroom.position.set(0, 0.825 * s, 0);
+    const fdiLedMat = getFdiLedMaterial();
+
+    // Khuôn viên công nghệ cao lát đá tối màu
+    const campusPad = new THREE.Mesh(
+      getCachedGeometry('fdi_campus_pad', () =>
+        new THREE.BoxGeometry(3.8 * s, 0.08 * s, 3.8 * s)
+      ),
+      getMat(0x334155, 0.65, 0.25)
+    );
+    campusPad.position.set(0, 0.04 * s, 0);
+    campusPad.receiveShadow = true;
+    group.add(campusPad);
+
+    // Khối nhà chính kiến trúc kính xanh hiện đại
+    const cleanroom = new THREE.Mesh(
+      getCachedGeometry('fdi_cleanroom_body', () =>
+        new THREE.BoxGeometry(2.45 * s, 1.62 * s, 1.98 * s)
+      ),
+      getMat(0xf8fafc, 0.25, 0.45)
+    );
+    cleanroom.position.set(-0.48 * s, 0.89 * s, -0.45 * s);
     cleanroom.castShadow = true;
     cleanroom.receiveShadow = true;
     group.add(cleanroom);
 
-    const glassBand = new THREE.Mesh(
-      new THREE.BoxGeometry(3.46 * s, 0.55 * s, 2.86 * s),
-      getMat(0x06b6d4, 0.12, 0.88, 0x0891b2, 0.35)
+    // Vỏ kính xanh phản quang bao quanh khối chính
+    const blueGlassWrap = new THREE.Mesh(
+      getCachedGeometry('fdi_glass_wrap', () =>
+        new THREE.BoxGeometry(2.52 * s, 0.96 * s, 2.04 * s)
+      ),
+      getMat(0x0284c7, 0.1, 0.92, 0x0369a1, 0.28)
     );
-    glassBand.position.set(0, 1.05 * s, 0);
-    group.add(glassBand);
+    blueGlassWrap.position.set(-0.48 * s, 0.96 * s, -0.45 * s);
+    group.add(blueGlassWrap);
 
+    // Dải đèn LED phát sáng ban đêm viền mái khối chính & mặt tiền
+    const ledRoofBand = new THREE.Mesh(
+      getCachedGeometry('fdi_led_roof_band', () =>
+        new THREE.BoxGeometry(2.56 * s, 0.09 * s, 2.08 * s)
+      ),
+      fdiLedMat
+    );
+    ledRoofBand.position.set(-0.48 * s, 1.66 * s, -0.45 * s);
+    group.add(ledRoofBand);
+
+    const ledVerticalGeo = getCachedGeometry('fdi_led_vertical', () =>
+      new THREE.BoxGeometry(0.07 * s, 1.48 * s, 0.06 * s)
+    );
+    for (let v = 0; v < 2; v++) {
+      const strip = new THREE.Mesh(ledVerticalGeo, fdiLedMat);
+      strip.position.set((-1.52 + v * 2.08) * s, 0.88 * s, 0.56 * s);
+      group.add(strip);
+    }
+
+    // Tháp R&D hình trụ kính hiện đại + vòng đèn LED trên đỉnh
     const rdTower = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.75 * s, 0.85 * s, 2.9 * s, 16),
+      getCachedGeometry('fdi_rd_tower', () =>
+        new THREE.CylinderGeometry(0.62 * s, 0.72 * s, 2.95 * s, 16)
+      ),
       getHighriseFacadeMaterial('com_office', maxAnisotropy)
     );
-    rdTower.position.set(0.85 * s, 1.45 * s, -0.35 * s);
+    rdTower.position.set(1.02 * s, 1.54 * s, -0.78 * s);
     rdTower.castShadow = true;
     group.add(rdTower);
 
-    const solarArray = new THREE.Mesh(
-      new THREE.BoxGeometry(1.6 * s, 0.08 * s, 2.1 * s),
-      getMat(0x1e3a8a, 0.2, 0.8)
+    const towerLedCrown = new THREE.Mesh(
+      getCachedGeometry('fdi_tower_led_crown', () =>
+        new THREE.CylinderGeometry(0.65 * s, 0.65 * s, 0.1 * s, 16)
+      ),
+      fdiLedMat
     );
-    solarArray.position.set(-0.65 * s, 1.72 * s, 0);
+    towerLedCrown.position.set(1.02 * s, 2.98 * s, -0.78 * s);
+    group.add(towerLedCrown);
+
+    // Dàn pin năng lượng mặt trời trên mái
+    const solarArray = new THREE.Mesh(
+      getCachedGeometry('fdi_solar_array', () =>
+        new THREE.BoxGeometry(1.65 * s, 0.08 * s, 1.38 * s)
+      ),
+      getMat(0x1e3a8a, 0.18, 0.84)
+    );
+    solarArray.position.set(-0.52 * s, 1.76 * s, -0.45 * s);
     group.add(solarArray);
+
+    // Bãi đỗ ô tô kỹ sư phía trước bên trái (vạch kẻ + xe ô tô đỗ)
+    const parkingLot = new THREE.Mesh(
+      getCachedGeometry('fdi_parking_pad', () =>
+        new THREE.BoxGeometry(1.85 * s, 0.03 * s, 0.96 * s)
+      ),
+      getMat(0x1e293b, 0.82, 0.1)
+    );
+    parkingLot.position.set(-0.82 * s, 0.095 * s, 1.24 * s);
+    group.add(parkingLot);
+
+    const visibleCars =
+      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 4));
+    const carBodyGeo = getCachedGeometry('fdi_parked_car_body', () =>
+      new THREE.BoxGeometry(0.24 * s, 0.13 * s, 0.44 * s)
+    );
+    const carCabinGeo = getCachedGeometry('fdi_parked_car_cabin', () =>
+      new THREE.BoxGeometry(0.2 * s, 0.1 * s, 0.24 * s)
+    );
+    const carColors = [0xf8fafc, 0x38bdf8, 0x94a3b8, 0xef4444];
+    for (let c = 0; c < visibleCars; c++) {
+      const cx = (-1.45 + c * 0.42) * s;
+      const cz = 1.24 * s;
+      const carBody = new THREE.Mesh(
+        carBodyGeo,
+        getMat(carColors[c % carColors.length], 0.28, 0.65)
+      );
+      carBody.position.set(cx, 0.18 * s, cz);
+      carBody.castShadow = true;
+      group.add(carBody);
+
+      const carCabin = new THREE.Mesh(
+        carCabinGeo,
+        getMat(0x0f172a, 0.15, 0.85)
+      );
+      carCabin.position.set(cx, 0.28 * s, cz - 0.02 * s);
+      group.add(carCabin);
+    }
+
+    // Bãi Container xuất khẩu công nghệ cao phía trước bên phải (ẩn/hiện theo công suất)
+    const visibleExportContainers =
+      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 5));
+    const exportContGeo = getCachedGeometry('fdi_export_container', () =>
+      new THREE.BoxGeometry(0.68 * s, 0.32 * s, 0.32 * s)
+    );
+    const exportSlots: { x: number; y: number; z: number; color: number }[] = [
+      { x: 0.72 * s, y: 0.24 * s, z: 0.92 * s, color: 0x0284c7 },
+      { x: 1.46 * s, y: 0.24 * s, z: 0.92 * s, color: 0xf8fafc },
+      { x: 0.72 * s, y: 0.24 * s, z: 1.36 * s, color: 0x0ea5e9 },
+      { x: 1.46 * s, y: 0.24 * s, z: 1.36 * s, color: 0x14b8a6 },
+      { x: 1.08 * s, y: 0.57 * s, z: 1.14 * s, color: 0x0369a1 },
+    ];
+    for (let i = 0; i < visibleExportContainers; i++) {
+      const slot = exportSlots[i];
+      const box = new THREE.Mesh(
+        exportContGeo,
+        getMat(slot.color, 0.32, 0.48)
+      );
+      box.position.set(slot.x, slot.y, slot.z);
+      box.castShadow = true;
+      group.add(box);
+    }
   } else if (type === 'pub_admin') {
     group.add(getContactShadowMesh(2.0 * s));
     const redRoofMat = getRedTileRoofMat(maxAnisotropy);
@@ -1641,7 +2597,37 @@ export function buildTileStructureGroup(
     type === 'road_ring' ||
     type === 'road_highway'
   ) {
-    if (type === 'road_alley') {
+    // GV-05: Ưu tiên dựng Cầu bắc qua sông khi ô nằm trên lòng sông (elevation === -1)
+    if (bridgeCtx?.isBridgeTile) {
+      if (type === 'road_alley') {
+        buildAlleyCivicRiverBridge(group, roadConn, bridgeCtx, s);
+      } else {
+        buildCableStayedRiverBridge(
+          group,
+          roadConn,
+          bridgeCtx,
+          type === 'road_highway' || type === 'road_ring',
+          maxAnisotropy,
+          s
+        );
+      }
+    } else if (
+      bridgeCtx &&
+      (bridgeCtx.northBridge ||
+        bridgeCtx.southBridge ||
+        bridgeCtx.westBridge ||
+        bridgeCtx.eastBridge)
+    ) {
+      // GV-05: Ô đường ven bờ tiếp giáp trực tiếp với ít nhất 1 ô cầu trên sông -> dựng đường dẫn dốc nghiêng
+      buildShoreBridgeApproachRamp(
+        group,
+        type,
+        roadConn,
+        bridgeCtx,
+        maxAnisotropy,
+        s
+      );
+    } else if (type === 'road_alley') {
       const alleyMat = getMat(0xa88b67, 0.9, 0.02);
       const centerHub = new THREE.Mesh(
         new THREE.BoxGeometry(1.65 * s, 0.08 * s, 1.65 * s),
@@ -2118,6 +3104,8 @@ export function createVehicleMesh(
 /**
  * Tạo mô hình 3D Tàu Thủy (Cargo Ship chở container & Commercial Ship chở khách)
  * di chuyển dọc theo sông Thịnh Vượng.
+ * Chiều cao đỉnh cabin / đèn tàu được giới hạn nghiêm ngặt <= 0.55 đơn vị để 100% tàu chui lọt
+ * mượt mà dưới gầm cầu vượt sông (y >= 1.15 với cầu dây văng và y >= 0.80 với cầu dân sinh).
  */
 export function createWaterShipMesh(
   kind: 'cargo' | 'commercial'
@@ -2129,94 +3117,94 @@ export function createWaterShipMesh(
     // Thân tàu chở hàng container (Cargo Barge / Ship)
     const hull = new THREE.Mesh(
       getCachedGeometry('ship_cargo_hull', () =>
-        new THREE.BoxGeometry(0.76 * s, 0.26 * s, 2.05 * s)
+        new THREE.BoxGeometry(0.76 * s, 0.22 * s, 2.05 * s)
       ),
       getMat(0x1e293b, 0.55, 0.35)
     );
-    hull.position.set(0, 0.12 * s, 0);
+    hull.position.set(0, 0.1 * s, 0);
     hull.castShadow = true;
     g.add(hull);
 
     // Mũi tàu vát nhọn (Bow)
     const bow = new THREE.Mesh(
       getCachedGeometry('ship_cargo_bow', () => {
-        const cone = new THREE.ConeGeometry(0.54 * s, 0.55 * s, 4);
+        const cone = new THREE.ConeGeometry(0.52 * s, 0.52 * s, 4);
         cone.rotateX(Math.PI / 2);
         cone.rotateZ(Math.PI / 4);
         return cone;
       }),
       getMat(0x991b1b, 0.5, 0.3)
     );
-    bow.scale.set(1, 1, 0.55);
-    bow.position.set(0, 0.14 * s, 1.25 * s);
+    bow.scale.set(1, 0.9, 0.55);
+    bow.position.set(0, 0.11 * s, 1.24 * s);
     bow.castShadow = true;
     g.add(bow);
 
-    // Đài chỉ huy phía đuôi tàu (Bridge cabin)
+    // Đài chỉ huy phía đuôi tàu (đỉnh tại 0.54 * 0.85 = 0.459 <= 0.55)
     const bridge = new THREE.Mesh(
       getCachedGeometry('ship_cargo_bridge', () =>
-        new THREE.BoxGeometry(0.62 * s, 0.46 * s, 0.48 * s)
+        new THREE.BoxGeometry(0.6 * s, 0.34 * s, 0.46 * s)
       ),
       getMat(0xf8fafc, 0.4, 0.2)
     );
-    bridge.position.set(0, 0.46 * s, -0.72 * s);
+    bridge.position.set(0, 0.37 * s, -0.72 * s);
     bridge.castShadow = true;
     g.add(bridge);
 
-    // Các kiện Container nhiều màu sắc xếp trên boong tàu
+    // Các kiện Container nhiều màu sắc xếp trên boong tàu (đỉnh tại 0.45 * 0.85 = 0.38)
     const containerColors = [0xef4444, 0x0284c7, 0xf59e0b, 0x16a34a];
     for (let i = 0; i < 3; i++) {
       const box = new THREE.Mesh(
         getCachedGeometry('ship_cargo_container', () =>
-          new THREE.BoxGeometry(0.56 * s, 0.28 * s, 0.44 * s)
+          new THREE.BoxGeometry(0.56 * s, 0.24 * s, 0.44 * s)
         ),
         getMat(containerColors[i % containerColors.length], 0.5, 0.35)
       );
-      box.position.set(0, 0.38 * s, (-0.18 + i * 0.48) * s);
+      box.position.set(0, 0.32 * s, (-0.18 + i * 0.48) * s);
       box.castShadow = true;
       g.add(box);
     }
 
-    // Đèn dẫn đường mũi tàu phát sáng ban đêm
+    // Đèn dẫn đường mũi tàu phát sáng ban đêm (đỉnh tại 0.62 * 0.85 = 0.527 <= 0.55)
     const navLight = new THREE.Mesh(
       getCachedGeometry('ship_nav_light', () =>
-        new THREE.SphereGeometry(0.07 * s, 8, 8)
+        new THREE.SphereGeometry(0.055 * s, 8, 8)
       ),
       getStreetlightBulbMat()
     );
-    navLight.position.set(0, 0.74 * s, -0.68 * s);
+    navLight.position.set(0, 0.58 * s, -0.68 * s);
     g.add(navLight);
   } else {
-    // Tàu du lịch thương mại (Commercial Passenger River Cruise)
+    // Tàu du lịch thương mại (đỉnh mái tại 0.52 * 0.85 = 0.442 <= 0.55)
     const hull = new THREE.Mesh(
       getCachedGeometry('ship_comm_hull', () =>
-        new THREE.BoxGeometry(0.68 * s, 0.22 * s, 1.68 * s)
+        new THREE.BoxGeometry(0.68 * s, 0.2 * s, 1.68 * s)
       ),
       getMat(0xf8fafc, 0.35, 0.25)
     );
-    hull.position.set(0, 0.11 * s, 0);
+    hull.position.set(0, 0.1 * s, 0);
     hull.castShadow = true;
     g.add(hull);
 
     // Khoang kính hành khách phát sáng lung linh ban đêm
     const cabin = new THREE.Mesh(
       getCachedGeometry('ship_comm_cabin', () =>
-        new THREE.BoxGeometry(0.56 * s, 0.28 * s, 1.18 * s)
+        new THREE.BoxGeometry(0.56 * s, 0.24 * s, 1.18 * s)
       ),
       getMat(0x38bdf8, 0.15, 0.75, 0xffd166, 0.65)
     );
-    cabin.position.set(0, 0.34 * s, -0.05 * s);
+    cabin.position.set(0, 0.31 * s, -0.05 * s);
     cabin.castShadow = true;
     g.add(cabin);
 
     // Mái che boong thượng (Sun deck)
     const sunDeck = new THREE.Mesh(
       getCachedGeometry('ship_comm_roof', () =>
-        new THREE.BoxGeometry(0.6 * s, 0.06 * s, 1.24 * s)
+        new THREE.BoxGeometry(0.6 * s, 0.05 * s, 1.24 * s)
       ),
       getMat(0xf59e0b, 0.35, 0.4, 0xf59e0b, 0.35)
     );
-    sunDeck.position.set(0, 0.51 * s, -0.05 * s);
+    sunDeck.position.set(0, 0.46 * s, -0.05 * s);
     g.add(sunDeck);
   }
 

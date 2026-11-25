@@ -140,8 +140,17 @@ function buildSplineSegments(waypoints: WaterWaypoint[]): {
 }
 
 /**
- * Tìm chuỗi các ô `river_water` liên thông trên bản đồ để tạo từ 2–4 tuyến tàu thủy
- * (`Cargo Ship` chở container và `Commercial Ship` chở khách) di chuyển mượt theo spline.
+ * Kiểm tra ô có thuộc luồng sông thông thuyền hay không (bao gồm cả ô lòng sông
+ * `elevation === -1` đã xây cầu vượt ở trên để tàu thuyền chạy thông suốt dưới gầm cầu).
+ */
+export function isNavigableRiverTile(tile: TileData | undefined): boolean {
+  if (!tile) return false;
+  return tile.type === 'river_water' || tile.elevation === -1;
+}
+
+/**
+ * Tìm chuỗi các ô luồng sông (`river_water` hoặc `elevation === -1` có cầu vượt phía trên)
+ * liên thông trên bản đồ để tạo từ 2–4 tuyến tàu thủy (`Cargo Ship` & `Commercial Ship`).
  */
 export function generateWaterShipRoutesFromGrid(
   grid: TileData[][],
@@ -153,7 +162,7 @@ export function generateWaterShipRoutesFromGrid(
 
   for (let z = 0; z < GRID_SIZE; z++) {
     for (let x = 0; x < GRID_SIZE; x++) {
-      if (grid[z]?.[x]?.type === 'river_water') {
+      if (isNavigableRiverTile(grid[z]?.[x])) {
         riverCoords.push({ x, z });
         riverSet.add(`${x},${z}`);
       }

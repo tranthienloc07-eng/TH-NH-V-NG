@@ -1,4 +1,5 @@
 import React from 'react';
+import { soundEngine } from '../game/audio';
 import {
   getPolicyUnlockRequirementLabel,
   isPolicyUnlockedAtLevel,
@@ -138,10 +139,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={35}
                 disabled={!pitUnlocked}
                 value={policies.pitLow}
-                onChange={(e) =>
-                  pitUnlocked &&
-                  onUpdatePolicy('pitLow', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!pitUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('pitLow', Number(e.target.value));
+                }}
                 className={`w-full accent-amber-400 ${
                   pitUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -169,10 +171,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={35}
                 disabled={!pitUnlocked}
                 value={policies.pitMid}
-                onChange={(e) =>
-                  pitUnlocked &&
-                  onUpdatePolicy('pitMid', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!pitUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('pitMid', Number(e.target.value));
+                }}
                 className={`w-full accent-amber-400 ${
                   pitUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -204,10 +207,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={35}
                 disabled={!pitUnlocked}
                 value={policies.pitEducated}
-                onChange={(e) =>
-                  pitUnlocked &&
-                  onUpdatePolicy('pitEducated', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!pitUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('pitEducated', Number(e.target.value));
+                }}
                 className={`w-full accent-amber-400 ${
                   pitUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -270,10 +274,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={30}
                 disabled={!citUnlocked}
                 value={policies.citFdi}
-                onChange={(e) =>
-                  citUnlocked &&
-                  onUpdatePolicy('citFdi', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!citUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('citFdi', Number(e.target.value));
+                }}
                 className={`w-full h-1.5 accent-cyan-400 ${
                   citUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -297,10 +302,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={30}
                 disabled={!citUnlocked}
                 value={policies.citMarket}
-                onChange={(e) =>
-                  citUnlocked &&
-                  onUpdatePolicy('citMarket', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!citUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('citMarket', Number(e.target.value));
+                }}
                 className={`w-full h-1.5 accent-amber-400 ${
                   citUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -324,10 +330,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={30}
                 disabled={!citUnlocked}
                 value={policies.citAgri}
-                onChange={(e) =>
-                  citUnlocked &&
-                  onUpdatePolicy('citAgri', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!citUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('citAgri', Number(e.target.value));
+                }}
                 className={`w-full h-1.5 accent-emerald-400 ${
                   citUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -351,10 +358,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={30}
                 disabled={!citUnlocked}
                 value={policies.citIndustry}
-                onChange={(e) =>
-                  citUnlocked &&
-                  onUpdatePolicy('citIndustry', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!citUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('citIndustry', Number(e.target.value));
+                }}
                 className={`w-full h-1.5 accent-sky-400 ${
                   citUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -378,10 +386,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={30}
                 disabled={!citUnlocked}
                 value={policies.citShowbiz}
-                onChange={(e) =>
-                  citUnlocked &&
-                  onUpdatePolicy('citShowbiz', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!citUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('citShowbiz', Number(e.target.value));
+                }}
                 className={`w-full h-1.5 accent-fuchsia-400 ${
                   citUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                 }`}
@@ -478,10 +487,11 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                 max={100}
                 disabled={!welfareUnlocked}
                 value={policies.welfareLevel}
-                onChange={(e) =>
-                  welfareUnlocked &&
-                  onUpdatePolicy('welfareLevel', Number(e.target.value))
-                }
+                onChange={(e) => {
+                  if (!welfareUnlocked) return;
+                  soundEngine.playSliderTick();
+                  onUpdatePolicy('welfareLevel', Number(e.target.value));
+                }}
                 className={`w-full accent-emerald-400 ${
                   welfareUnlocked
                     ? 'cursor-pointer'

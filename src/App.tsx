@@ -130,6 +130,48 @@ export default function App() {
   );
   const [hoveredDockTooltip, setHoveredDockTooltip] =
     useState<DockTooltipInfo | null>(null);
+  const [mobileDockPreviewVisible, setMobileDockPreviewVisible] =
+    useState(false);
+  const mobileDockPreviewTimerRef = React.useRef<number | null>(null);
+  const prevCityLevelRef = React.useRef(gameState.cityLevel);
+  const prevFloodCountRef = React.useRef(gameState.metrics.floodedTileCount);
+  const prevUtilityLoadRef = React.useRef(
+    gameState.metrics.utilityLoadPercent ?? 0
+  );
+
+  const handleShowMobileDockPreview = useCallback(
+    (tooltip: DockTooltipInfo) => {
+      setHoveredDockTooltip(tooltip);
+      setMobileDockPreviewVisible(true);
+      if (mobileDockPreviewTimerRef.current !== null) {
+        window.clearTimeout(mobileDockPreviewTimerRef.current);
+      }
+      mobileDockPreviewTimerRef.current = window.setTimeout(() => {
+        setMobileDockPreviewVisible(false);
+        setHoveredDockTooltip(null);
+        mobileDockPreviewTimerRef.current = null;
+      }, 4500);
+    },
+    []
+  );
+
+  const handleDismissDockPreview = useCallback(() => {
+    if (mobileDockPreviewTimerRef.current !== null) {
+      window.clearTimeout(mobileDockPreviewTimerRef.current);
+      mobileDockPreviewTimerRef.current = null;
+    }
+    setMobileDockPreviewVisible(false);
+    setHoveredDockTooltip(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (mobileDockPreviewTimerRef.current !== null) {
+        window.clearTimeout(mobileDockPreviewTimerRef.current);
+      }
+    };
+  }, []);
+
   const [pendingPlacementRisk, setPendingPlacementRisk] = useState<{
     x: number;
     z: number;
@@ -179,22 +221,59 @@ export default function App() {
     setGraphicQuality((prev) => (prev === 'high' ? 'medium' : 'high'));
   }, []);
 
-  // Mỗi cuối tháng khi có Báo Cáo Quyết Toán mới, tự động mở Trợ Lý Cố Vấn trên Desktop;
-  // trên Mobile (<900px / touch) giữ đóng để không che >75% màn hình 3D (chỉ hiện badge số gợi ý).
+  // Mỗi cuối tháng khi có Báo Cáo Quyết Toán mới, phát chuông ngân khố / cảnh báo thâm hụt (AU-01)
+  // và tự động mở Trợ Lý Cố Vấn trên Desktop; trên Mobile giữ đóng để giải phóng >75% màn hình 3D.
   useEffect(() => {
-    const reportId = gameState.latestSettlementReport?.id ?? null;
+    const report = gameState.latestSettlementReport;
+    const reportId = report?.id ?? null;
     if (reportId && reportId !== lastAutoAdvisorReportId) {
       setLastAutoAdvisorReportId(reportId);
       if (!isCompactViewport) {
         setAdvisorHudOpen(true);
       }
-      soundEngine.playAdvisorAlert();
+      soundEngine.playMonthlySettlement(report?.netCashflow ?? 0);
     }
   }, [
-    gameState.latestSettlementReport?.id,
+    gameState.latestSettlementReport,
     lastAutoAdvisorReportId,
     isCompactViewport,
   ]);
+
+  // AU-01: Hợp âm chuông/kèn đồng khi thăng cấp Hạng Đô Thị
+  useEffect(() => {
+    if (
+      gameState.mode === 'playing' &&
+      gameState.cityLevel > prevCityLevelRef.current
+    ) {
+      soundEngine.playLevelUp();
+    }
+    prevCityLevelRef.current = gameState.cityLevel;
+  }, [gameState.mode, gameState.cityLevel]);
+
+  // AU-01: Cảnh báo ngập lụt & rè điện quá tải Điện/Nước
+  useEffect(() => {
+    const currFloods = gameState.metrics.floodedTileCount;
+    if (
+      gameState.mode === 'playing' &&
+      currFloods > 0 &&
+      currFloods > prevFloodCountRef.current
+    ) {
+      soundEngine.playFloodWarning();
+    }
+    prevFloodCountRef.current = currFloods;
+  }, [gameState.mode, gameState.metrics.floodedTileCount]);
+
+  useEffect(() => {
+    const currLoad = gameState.metrics.utilityLoadPercent ?? 0;
+    if (
+      gameState.mode === 'playing' &&
+      currLoad > 100 &&
+      prevUtilityLoadRef.current <= 100
+    ) {
+      soundEngine.playOverloadBuzz();
+    }
+    prevUtilityLoadRef.current = currLoad;
+  }, [gameState.mode, gameState.metrics.utilityLoadPercent]);
 
   const handleToggleAdvisorHud = useCallback(() => {
     soundEngine.playClick();
@@ -423,14 +502,17 @@ export default function App() {
 
         const res = applyToolToTile(prev, x, z, customTool, false);
         if (res.success) {
-          if (res.effectType === 'clearance') {
+          if (activeTool === 'act_reserve_land') {
+            soundEngine.playLandStamp();
+            setPulseEventCount((c) => c + 1);
+          } else if (res.effectType === 'clearance') {
             soundEngine.playClearance();
             setPulseEventCount((c) => c + 1);
           } else if (res.effectType === 'drainage') {
             soundEngine.playDrainage();
             setPulseEventCount((c) => c + 1);
           } else if (res.effectType === 'build') {
-            soundEngine.playBuild();
+            soundEngine.playBuildByCategory(activeTool);
             setPulseEventCount((c) => c + 1);
           } else {
             soundEngine.playClick();
@@ -453,6 +535,10 @@ export default function App() {
 
   const handleTileClick = useCallback(
     (x: number, z: number) => {
+      // MB-01b: Khi người chơi chạm lên bản đồ 3D trên Mobile -> tự động ẩn thanh xem nhanh công trình
+      if (mobileDockPreviewVisible) {
+        handleDismissDockPreview();
+      }
       // Ở chế độ Khảo Sát / Lia Tự Do (inspect), nếu chạm/click vào công trình đã xây thì mở bảng Chi Tiết Nhân Sự & Thuế CIT
       const clickedTile = gameState.grid[z]?.[x];
       if (
@@ -512,7 +598,12 @@ export default function App() {
 
       executeToolOnTile(x, z);
     },
-    [executeToolOnTile, gameState]
+    [
+      executeToolOnTile,
+      gameState,
+      mobileDockPreviewVisible,
+      handleDismissDockPreview,
+    ]
   );
 
   const handleTileRightClick = useCallback(
@@ -531,7 +622,21 @@ export default function App() {
 
   const handleUpdatePolicy = useCallback(
     <K extends keyof MacroPolicies>(key: K, value: MacroPolicies[K]) => {
-      soundEngine.playClick();
+      const isSliderPolicy =
+        key === 'pitLow' ||
+        key === 'pitMid' ||
+        key === 'pitEducated' ||
+        key === 'citFdi' ||
+        key === 'citMarket' ||
+        key === 'citAgri' ||
+        key === 'citIndustry' ||
+        key === 'citShowbiz' ||
+        key === 'welfareLevel';
+      if (isSliderPolicy) {
+        soundEngine.playSliderTick();
+      } else {
+        soundEngine.playClick();
+      }
       setGameState((prev) => {
         const nextPolicies = { ...prev.policies, [key]: value };
         const nextGrid = prev.grid.map((row) =>
@@ -673,7 +778,7 @@ export default function App() {
       setGameState((prev) => {
         const res = takeBankLoan(prev, principal, termMonths);
         if (res.success) {
-          soundEngine.playBuild();
+          soundEngine.playCashRegister();
           const savedAt = saveGameStateToLocalStorage(res.nextState);
           return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
         }
@@ -688,7 +793,7 @@ export default function App() {
     setGameState((prev) => {
       const res = repayBankLoanEarly(prev, loanId);
       if (res.success) {
-        soundEngine.playClick();
+        soundEngine.playCashRegister();
         const savedAt = saveGameStateToLocalStorage(res.nextState);
         return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
       }
@@ -702,7 +807,7 @@ export default function App() {
       setGameState((prev) => {
         const res = createBankDeposit(prev, principal, termMonths);
         if (res.success) {
-          soundEngine.playBuild();
+          soundEngine.playCashRegister();
           const savedAt = saveGameStateToLocalStorage(res.nextState);
           return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
         }
@@ -717,7 +822,7 @@ export default function App() {
     setGameState((prev) => {
       const res = withdrawDepositEarly(prev, depositId);
       if (res.success) {
-        soundEngine.playClick();
+        soundEngine.playCashRegister();
         const savedAt = saveGameStateToLocalStorage(res.nextState);
         return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
       }
@@ -730,7 +835,7 @@ export default function App() {
     setGameState((prev) => {
       const res = unreservePublicLand(prev, x, z);
       if (res.success) {
-        soundEngine.playClearance();
+        soundEngine.playLandStamp();
         const savedAt = saveGameStateToLocalStorage(res.nextState);
         return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
       }
@@ -743,7 +848,7 @@ export default function App() {
     setGameState((prev) => {
       const res = mortgageReservedLand(prev, x, z);
       if (res.success) {
-        soundEngine.playBuild();
+        soundEngine.playCashRegister();
         const savedAt = saveGameStateToLocalStorage(res.nextState);
         return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
       }
@@ -1617,6 +1722,9 @@ export default function App() {
             selectedToolFinancialPreview={selectedToolFinancialPreview}
             activeClearanceInfo={activeClearanceInfo}
             isTouchDevice={isTouchDevice || isCompactViewport}
+            mobileDockPreviewVisible={mobileDockPreviewVisible}
+            onShowMobileDockPreview={handleShowMobileDockPreview}
+            onDismissDockPreview={handleDismissDockPreview}
             stopHudPropagation={stopHudPropagation}
             onSelectTool={(toolId) =>
               setGameState((prev) => ({

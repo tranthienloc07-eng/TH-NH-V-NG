@@ -47,6 +47,9 @@ export interface BottomBuildDockProps {
   selectedToolFinancialPreview: BuildingFinancialPreview | null;
   activeClearanceInfo: { canClear: boolean; compensationCost: number } | null;
   isTouchDevice: boolean;
+  mobileDockPreviewVisible?: boolean;
+  onShowMobileDockPreview?: (tooltip: DockTooltipInfo) => void;
+  onDismissDockPreview?: () => void;
   stopHudPropagation: (e: React.SyntheticEvent) => void;
   onSelectTool: (toolId: ToolId) => void;
   onLockedToolClick: (lockMessage: string) => void;
@@ -113,6 +116,9 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   selectedToolFinancialPreview,
   activeClearanceInfo,
   isTouchDevice,
+  mobileDockPreviewVisible = false,
+  onShowMobileDockPreview,
+  onDismissDockPreview,
   stopHudPropagation,
   onSelectTool,
   onLockedToolClick,
@@ -123,18 +129,68 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
 }) => {
   const filteredTools = TOOLS.filter((t) => t.category === dockCategory);
 
-  // Trên thiết bị cảm ứng (isTouchDevice), ẩn tự động thanh Tooltip 5 chỉ số nổi phía trên Dock
-  // để giải phóng tối đa tầm nhìn 3D (5 chỉ số vẫn hiển thị trong Pre-flight dialog và bảng chi tiết khi chạm chọn công trình).
+  const isCoarsePointer =
+    isTouchDevice ||
+    (typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: coarse)').matches);
+
+  // Xây dựng bản xem trước dự phòng từ công trình đang chọn (selectedTool) cho chế độ Mobile / Touch
+  const selectedToolMeta: DockTooltipInfo | null = React.useMemo(() => {
+    if (gameState.selectedTool === 'inspect') return null;
+    const found = TOOLS.find((t) => t.id === gameState.selectedTool);
+    if (!found) return null;
+    const catTools = TOOLS.filter((t) => t.category === found.category);
+    const slotIdx = catTools.findIndex((t) => t.id === found.id);
+    const slotKey =
+      slotIdx === 9 ? '0' : slotIdx >= 0 ? String(slotIdx + 1) : found.shortcut;
+    const displayCost =
+      found.id === 'act_clearance'
+        ? activeClearanceInfo?.canClear
+          ? formatVnd(activeClearanceInfo.compensationCost)
+          : '500k - Theo giá đất'
+        : found.id === 'act_reserve_land'
+        ? '100% giá đất hiện tại'
+        : found.cost > 0
+        ? formatVnd(found.cost)
+        : 'Miễn phí';
+    return {
+      title: found.shortName,
+      shortcut: slotKey,
+      meta: `${displayCost} · ${found.constructionDays}N`,
+      financialPreview: selectedToolFinancialPreview ?? undefined,
+    };
+  }, [
+    gameState.selectedTool,
+    activeClearanceInfo,
+    selectedToolFinancialPreview,
+  ]);
+
+  // MB-01b: Ưu tiên hoveredDockTooltip; nếu rỗng trên Mobile và chưa tắt/hết hạn thì hiện preview của selectedTool
+  const activeDockPreview: DockTooltipInfo | null = isCoarsePointer
+    ? mobileDockPreviewVisible
+      ? hoveredDockTooltip ?? selectedToolMeta
+      : null
+    : hoveredDockTooltip;
+
+  const activeFinancialPreview = isCoarsePointer
+    ? activeDockPreview?.financialPreview ?? null
+    : hoveredDockTooltip?.financialPreview ?? selectedToolFinancialPreview;
+
   const showFinancialPreviewBar =
-    !isTouchDevice &&
-    !dockCollapsed &&
-    Boolean(hoveredDockTooltip?.financialPreview ?? selectedToolFinancialPreview);
-  const showHoverTitleTooltip = !isTouchDevice && Boolean(hoveredDockTooltip);
+    !dockCollapsed && Boolean(activeFinancialPreview);
+  const showHoverTitleTooltip = !dockCollapsed && Boolean(activeDockPreview);
   const showTooltipStack =
     !activePolicyDrawer &&
     (heatmapMode === 'land_value' ||
       showFinancialPreviewBar ||
       showHoverTitleTooltip);
+
+  const emitDockPreview = (tooltip: DockTooltipInfo) => {
+    setHoveredDockTooltip(tooltip);
+    if (isCoarsePointer && onShowMobileDockPreview) {
+      onShowMobileDockPreview(tooltip);
+    }
+  };
 
   // Trên Mobile: đảm bảo vùng chạm tối thiểu 40x40px; trên Desktop giữ 36x36px sắc gọn
   const dockBtnSizeClass =
@@ -147,8 +203,8 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
           data-testid="bottom-hud-tooltip-stack"
           className={`fixed bottom-[66px] lg:bottom-[62px] z-[1045] pointer-events-none flex flex-col items-center gap-1.5 px-2 transition-all ${
             advisorHudOpen
-              ? 'left-1/2 -translate-x-1/2 lg:left-[calc((100vw-370px)/2)] w-full max-w-[min(760px,92vw)] lg:max-w-[min(720px,calc(100vw-390px))]'
-              : 'left-1/2 -translate-x-1/2 w-full max-w-[min(760px,92vw)]'
+              ? 'left-1/2 -translate-x-1/2 lg:left-[calc((100vw-370px)/2)] w-full max-w-[min(760px,96vw)] lg:max-w-[min(720px,calc(100vw-390px))]'
+              : 'left-1/2 -translate-x-1/2 w-full max-w-[min(760px,96vw)]'
           }`}
         >
           {/* Thanh Chú Thích Bản Đồ Nhiệt Giá Đất */}
@@ -193,90 +249,94 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
             </div>
           )}
 
-          {/* Tầng giữa: Hộp 5 chỉ số tài chính (chỉ hiện trên Desktop / không phải cảm ứng) */}
-          {showFinancialPreviewBar && (
+          {/* Tầng giữa: Hộp 5 chỉ số tài chính (Responsive tự xuống dòng gọn trên <640px, nằm ngay trên tên công trình) */}
+          {showFinancialPreviewBar && activeFinancialPreview && (
             <div
               data-testid="build-financial-preview-bar"
-              className="w-fit max-w-full rounded-xl border border-amber-400/60 bg-[#09131e]/96 px-3 py-1.5 shadow-2xl flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] font-mono"
+              className="w-fit max-w-[94vw] rounded-xl border border-amber-400/60 bg-[#09131e]/96 px-2.5 py-1.5 sm:px-3 shadow-2xl flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 sm:gap-x-3 sm:gap-y-1 text-[11px] leading-tight sm:text-[10px] font-mono"
             >
-              {(() => {
-                const fp =
-                  hoveredDockTooltip?.financialPreview ??
-                  selectedToolFinancialPreview!;
-                return (
-                  <>
-                    <span className="whitespace-nowrap">
-                      <strong className="text-slate-400 font-sans">
-                        1. Vốn:
-                      </strong>{' '}
-                      <span className="text-amber-300 font-bold">
-                        {fp.costLabel}
-                      </span>
-                    </span>
-                    <span className="text-slate-700">|</span>
-                    <span className="whitespace-nowrap">
-                      <strong className="text-slate-400 font-sans">
-                        2. Upkeep:
-                      </strong>{' '}
-                      <span className="text-rose-300 font-bold">
-                        {fp.upkeepLabel}
-                      </span>
-                    </span>
-                    <span className="text-slate-700">|</span>
-                    <span className="whitespace-nowrap">
-                      <strong className="text-slate-400 font-sans">
-                        3. Nhân sự:
-                      </strong>{' '}
-                      <span className="text-sky-300 font-bold">
-                        {fp.workersLabel}
-                      </span>
-                    </span>
-                    <span className="text-slate-700">|</span>
-                    <span className="whitespace-nowrap">
-                      <strong className="text-slate-400 font-sans">
-                        4. Kỳ vọng:
-                      </strong>{' '}
-                      <span className="text-emerald-300 font-bold">
-                        {fp.expectedTaxOrOutputLabel}
-                      </span>
-                    </span>
-                    <span className="text-slate-700">|</span>
-                    <span className="whitespace-nowrap">
-                      <strong className="text-slate-400 font-sans">
-                        5. Hoàn vốn:
-                      </strong>{' '}
-                      <span className="text-cyan-300 font-bold">
-                        {fp.paybackLabel}
-                      </span>
-                    </span>
-                  </>
-                );
-              })()}
+              <span className="whitespace-nowrap">
+                <strong className="text-slate-400 font-sans">1. Vốn:</strong>{' '}
+                <span className="text-amber-300 font-bold">
+                  {activeFinancialPreview.costLabel}
+                </span>
+              </span>
+              <span className="text-slate-700 hidden sm:inline">|</span>
+              <span className="whitespace-nowrap">
+                <strong className="text-slate-400 font-sans">2. Upkeep:</strong>{' '}
+                <span className="text-rose-300 font-bold">
+                  {activeFinancialPreview.upkeepLabel}
+                </span>
+              </span>
+              <span className="text-slate-700 hidden sm:inline">|</span>
+              <span className="whitespace-nowrap">
+                <strong className="text-slate-400 font-sans">
+                  3. Nhân sự:
+                </strong>{' '}
+                <span className="text-sky-300 font-bold">
+                  {activeFinancialPreview.workersLabel}
+                </span>
+              </span>
+              <span className="text-slate-700 hidden sm:inline">|</span>
+              <span className="whitespace-nowrap">
+                <strong className="text-slate-400 font-sans">
+                  4. Kỳ vọng:
+                </strong>{' '}
+                <span className="text-emerald-300 font-bold">
+                  {activeFinancialPreview.expectedTaxOrOutputLabel}
+                </span>
+              </span>
+              <span className="text-slate-700 hidden sm:inline">|</span>
+              <span className="whitespace-nowrap">
+                <strong className="text-slate-400 font-sans">
+                  5. Hoàn vốn:
+                </strong>{' '}
+                <span className="text-cyan-300 font-bold">
+                  {activeFinancialPreview.paybackLabel}
+                </span>
+              </span>
             </div>
           )}
 
-          {/* Tầng dưới: Thanh tên & trạng thái công trình khi Hover (chỉ hiện trên thiết bị có chuột) */}
-          {showHoverTitleTooltip && hoveredDockTooltip && (
+          {/* Tầng dưới: Thanh tên & chi phí công trình (hoạt động cả Hover Desktop lẫn Chạm chọn Mobile kèm nút đóng ×) */}
+          {showHoverTitleTooltip && activeDockPreview && (
             <div
               data-testid="dock-active-tooltip"
-              className="w-fit max-w-full rounded-lg border border-amber-400/75 bg-[#09121b]/96 px-3 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center toast-fade-in"
+              onClick={stopHudPropagation}
+              onPointerDown={stopHudPropagation}
+              className="pointer-events-auto w-fit max-w-[94vw] rounded-lg border border-amber-400/75 bg-[#09121b]/96 px-2.5 sm:px-3 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center toast-fade-in"
             >
               <span className="text-xs font-extrabold text-amber-300 whitespace-nowrap">
-                {hoveredDockTooltip.title}
+                {activeDockPreview.title}
               </span>
-              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900 border border-amber-500/40 text-amber-200 whitespace-nowrap">
-                [{hoveredDockTooltip.shortcut}]
+              <span className="text-[11px] sm:text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900 border border-amber-500/40 text-amber-200 whitespace-nowrap">
+                [{activeDockPreview.shortcut}]
               </span>
-              {hoveredDockTooltip.meta && (
+              {activeDockPreview.meta && (
                 <span
                   className={`text-[11px] font-mono font-semibold ${
-                    hoveredDockTooltip.meta.includes('🔒')
+                    activeDockPreview.meta.includes('🔒')
                       ? 'text-rose-300'
                       : 'text-emerald-300'
                   }`}
                 >
-                  {hoveredDockTooltip.meta}
+                  • {activeDockPreview.meta}
                 </span>
+              )}
+              {isCoarsePointer && onDismissDockPreview && (
+                <button
+                  type="button"
+                  data-testid="dismiss-dock-preview-btn"
+                  aria-label="Đóng thanh xem nhanh công trình"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    soundEngine.playClick();
+                    onDismissDockPreview();
+                  }}
+                  className="ml-1 min-w-[24px] min-h-[24px] px-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold leading-none cursor-pointer"
+                >
+                  ×
+                </button>
               )}
             </div>
           )}
@@ -313,7 +373,11 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
           data-testid="minimalist-bottom-dock"
           onMouseMove={stopHudPropagation}
           onMouseOver={stopHudPropagation}
-          onMouseLeave={() => setHoveredDockTooltip(null)}
+          onMouseLeave={() => {
+            // Chặn sự kiện mouseleave giả lập trên thiết bị cảm ứng để không làm biến mất thanh xem nhanh công trình
+            if (isCoarsePointer) return;
+            setHoveredDockTooltip(null);
+          }}
           onClick={stopHudPropagation}
           onPointerDown={stopHudPropagation}
           onPointerMove={stopHudPropagation}
@@ -328,6 +392,10 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
             {/* 1. Nhóm Icon Phân Loại Menu Chính (F1-F4) */}
             {CATEGORY_TABS.map((tab) => {
               const isActive = dockCategory === tab.id;
+              const tabTooltip: DockTooltipInfo = {
+                title: tab.title,
+                shortcut: tab.shortcut,
+              };
               return (
                 <button
                   key={tab.id}
@@ -336,25 +404,25 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   aria-label={`${tab.title} [${tab.shortcut}]`}
                   title={`${tab.title} [${tab.shortcut}]`}
                   onMouseEnter={() => {
-                    if (!isTouchDevice) {
-                      setHoveredDockTooltip({
-                        title: tab.title,
-                        shortcut: tab.shortcut,
-                      });
+                    if (!isCoarsePointer) {
+                      setHoveredDockTooltip(tabTooltip);
                     }
                   }}
                   onFocus={() => {
-                    if (!isTouchDevice) {
-                      setHoveredDockTooltip({
-                        title: tab.title,
-                        shortcut: tab.shortcut,
-                      });
+                    if (!isCoarsePointer) {
+                      setHoveredDockTooltip(tabTooltip);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (e.pointerType === 'touch' || isCoarsePointer) {
+                      emitDockPreview(tabTooltip);
                     }
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
                     soundEngine.playClick();
                     setDockCategory(tab.id);
+                    emitDockPreview(tabTooltip);
                   }}
                   className={`dock-icon-btn ${dockBtnSizeClass} relative border cursor-pointer ${
                     isActive
@@ -408,6 +476,15 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                     )
                   : undefined;
 
+              const toolTooltip: DockTooltipInfo = {
+                title: tool.shortName,
+                shortcut: slotKey,
+                meta: unlocked
+                  ? `${displayCost} · ${tool.constructionDays}N`
+                  : `🔒 ${lockRequirement}`,
+                financialPreview: toolFinancialPreview,
+              };
+
               return (
                 <button
                   key={tool.id}
@@ -418,31 +495,23 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   aria-label={`${tool.shortName} [${slotKey}]`}
                   title={`${tool.shortName} [${slotKey}]`}
                   onMouseEnter={() => {
-                    if (!isTouchDevice) {
-                      setHoveredDockTooltip({
-                        title: tool.shortName,
-                        shortcut: slotKey,
-                        meta: unlocked
-                          ? `${displayCost} · ${tool.constructionDays}N`
-                          : `🔒 ${lockRequirement}`,
-                        financialPreview: toolFinancialPreview,
-                      });
+                    if (!isCoarsePointer) {
+                      setHoveredDockTooltip(toolTooltip);
                     }
                   }}
                   onFocus={() => {
-                    if (!isTouchDevice) {
-                      setHoveredDockTooltip({
-                        title: tool.shortName,
-                        shortcut: slotKey,
-                        meta: unlocked
-                          ? `${displayCost} · ${tool.constructionDays}N`
-                          : `🔒 ${lockRequirement}`,
-                        financialPreview: toolFinancialPreview,
-                      });
+                    if (!isCoarsePointer) {
+                      setHoveredDockTooltip(toolTooltip);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (e.pointerType === 'touch' || isCoarsePointer) {
+                      emitDockPreview(toolTooltip);
                     }
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
+                    emitDockPreview(toolTooltip);
                     if (!unlocked) {
                       soundEngine.playError();
                       onLockedToolClick(`🔒 ${lockRequirement}`);

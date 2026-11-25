@@ -133,8 +133,139 @@ function tileCenterWorld(tileX: number, tileZ: number): { cx: number; cz: number
   };
 }
 
+export const ROAD_SURFACE_BASE_Y = 0.05;
+export const BRIDGE_DECK_HEIGHT_ARTERIAL = 1.35;
+export const BRIDGE_DECK_HEIGHT_ALLEY = 0.95;
+
+export interface RoadSurfaceElevationSample {
+  y: number;
+  pitch: number;
+  isOnBridge: boolean;
+  isOnRamp: boolean;
+}
+
+export function isRiverBridgeTile(tile: TileData | undefined): boolean {
+  return Boolean(tile && tile.elevation === -1 && isRoadTile(tile.type));
+}
+
+export function getBridgeDeckHeight(tile: TileData): number {
+  return tile.type === 'road_alley'
+    ? BRIDGE_DECK_HEIGHT_ALLEY
+    : BRIDGE_DECK_HEIGHT_ARTERIAL;
+}
+
 function getRoadSurfaceY(tile: TileData): number {
-  return tile.type === 'road_highway' ? 0.92 : 0.1;
+  if (isRiverBridgeTile(tile)) {
+    return getBridgeDeckHeight(tile);
+  }
+  return tile.type === 'road_highway' ? 0.78 : ROAD_SURFACE_BASE_Y;
+}
+
+/**
+ * Tính cao độ mặt đường `y` và góc nghiêng dọc `pitch` (radian, dương = ngẩng mũi lên dốc,
+ * âm = chúc mũi xuống dốc) cho xe cộ tại tọa độ thế giới (worldX, worldZ).
+ * - Trên ô cầu qua sông (`elevation === -1`): trả về cao độ mặt cầu (1.35 cho đường nhựa/vành đai/cao tốc, 0.95 cho hẻm), `pitch = 0`.
+ * - Trên ô đường ven bờ tiếp giáp ít nhất 1 ô cầu qua sông: nội suy tuyến tính mượt (lerp) từ 0.05 lên cao độ cầu kèm góc `pitch` tương ứng.
+ * - Trên đường thường: trả về `y = 0.05` (hoặc cao độ cầu cạn cao tốc), `pitch = 0`.
+ */
+export function getRoadSurfaceYAndPitch(
+  worldX: number,
+  worldZ: number,
+  grid: TileData[][],
+  dirX = 0,
+  dirZ = 0
+): RoadSurfaceElevationSample {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  if (rows === 0 || cols === 0) {
+    return { y: ROAD_SURFACE_BASE_Y, pitch: 0, isOnBridge: false, isOnRamp: false };
+  }
+
+  const halfBoard = (cols * ROAD_TILE_WORLD_SIZE) / 2;
+  const gx = Math.max(
+    0,
+    Math.min(cols - 1, Math.floor((worldX + halfBoard) / ROAD_TILE_WORLD_SIZE))
+  );
+  const gz = Math.max(
+    0,
+    Math.min(rows - 1, Math.floor((worldZ + halfBoard) / ROAD_TILE_WORLD_SIZE))
+  );
+
+  const tile = grid[gz]?.[gx];
+  if (!tile || !isRoadTile(tile.type)) {
+    return { y: ROAD_SURFACE_BASE_Y, pitch: 0, isOnBridge: false, isOnRamp: false };
+  }
+
+  // Trường hợp 1: Đang chạy trên mặt cầu bắc qua sông (elevation === -1)
+  if (tile.elevation === -1) {
+    return {
+      y: getBridgeDeckHeight(tile),
+      pitch: 0,
+      isOnBridge: true,
+      isOnRamp: false,
+    };
+  }
+
+  const baseY =
+    tile.type === 'road_highway' ? 0.78 : ROAD_SURFACE_BASE_Y;
+  const { cx, cz } = tileCenterWorld(gx, gz);
+  const localU = Math.max(
+    -0.5,
+    Math.min(0.5, (worldX - cx) / ROAD_TILE_WORLD_SIZE)
+  );
+  const localV = Math.max(
+    -0.5,
+    Math.min(0.5, (worldZ - cz) / ROAD_TILE_WORLD_SIZE)
+  );
+
+  // Chuẩn hóa vector hướng di chuyển của xe
+  const dirLen = Math.hypot(dirX, dirZ);
+  const ndx = dirLen > 1e-4 ? dirX / dirLen : 0;
+  const ndz = dirLen > 1e-4 ? dirZ / dirLen : 0;
+
+  // Trường hợp 2: Ô đường trên bờ tiếp giáp trực tiếp với ít nhất 1 ô cầu sông -> đường dẫn dốc nghiêng (approach ramp)
+  let bestY = baseY;
+  let bestPitch = 0;
+  let onRamp = false;
+
+  for (const dir of CARDINAL_DIRS) {
+    const nb = grid[gz + dir.dz]?.[gx + dir.dx];
+    if (!nb || !isRiverBridgeTile(nb)) continue;
+    if (!canRoadsConnect(tile.type, nb.type)) continue;
+
+    const targetBridgeY = getBridgeDeckHeight(nb);
+    if (targetBridgeY <= baseY) continue;
+
+    // t = 0 ở mép bờ xa cầu, t = 1 ở mép tiếp giáp mặt cầu
+    const t = Math.max(0, Math.min(1, 0.5 + localU * dir.dx + localV * dir.dz));
+    const rampY = baseY + (targetBridgeY - baseY) * t;
+
+    if (!onRamp || rampY > bestY) {
+      onRamp = true;
+      bestY = rampY;
+      const slope = (targetBridgeY - baseY) / ROAD_TILE_WORLD_SIZE;
+      // Chiếu hướng xe lên hướng lên dốc (dir.dx, dir.dz): >0 là leo cầu (ngẩng mũi), <0 là xuống cầu (chúc mũi)
+      const proj = ndx * dir.dx + ndz * dir.dz;
+      bestPitch = Math.atan(slope * proj);
+    }
+  }
+
+  if (onRamp) {
+    return {
+      y: bestY,
+      pitch: bestPitch,
+      isOnBridge: false,
+      isOnRamp: true,
+    };
+  }
+
+  // Trường hợp 3: Ô đường trên đất liền thông thường
+  return {
+    y: baseY,
+    pitch: 0,
+    isOnBridge: false,
+    isOnRamp: false,
+  };
 }
 
 /**
