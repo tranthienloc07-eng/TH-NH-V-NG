@@ -434,7 +434,7 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
               <span className="block text-slate-300">
                 Mức chi đền bù khi giải phóng mặt bằng:
               </span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-3 gap-1">
                 {(
                   [
                     ['low', 'Thấp 65%'],
@@ -449,7 +449,7 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
                     onClick={() =>
                       compUnlocked && onUpdatePolicy('compensationLevel', lvl)
                     }
-                    className={`px-1.5 py-1.5 rounded text-[11px] font-semibold border whitespace-nowrap ${
+                    className={`min-w-0 w-full px-1 py-1.5 rounded text-[10px] leading-tight font-semibold border whitespace-nowrap ${
                       !compUnlocked
                         ? 'bg-slate-900 text-slate-500 border-slate-800 cursor-not-allowed'
                         : policies.compensationLevel === lvl

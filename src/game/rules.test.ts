@@ -1997,10 +1997,10 @@ test('27. GV-05 river cable-stayed/civic bridges, vehicle ramp elevation & pitch
 
   for (const z of [9, 10, 11, 12, 13]) {
     const check = canPlaceToolAtTile(state, riverCol, z, 'road_urban');
-    assert.equal(check.ok, true, `road_urban should be placeable at (${riverCol}, ${z}): ${check.reason ?? ''}`);
+    assert.equal(check.allowed, true, `road_urban should be placeable at (${riverCol}, ${z}): ${check.reason ?? ''}`);
     const res = applyToolToTile(state, riverCol, z, 'road_urban');
-    assert.equal(res.ok, true);
-    state = res.state;
+    assert.equal(res.success, true);
+    state = res.nextState;
   }
 
   assert.equal(state.grid[11][riverCol].type, 'road_urban');
@@ -2011,10 +2011,10 @@ test('27. GV-05 river cable-stayed/civic bridges, vehicle ramp elevation & pitch
   const alleyCol = 12;
   for (const z of [10, 11, 12, 13]) {
     const check = canPlaceToolAtTile(state, alleyCol, z, 'road_alley');
-    assert.equal(check.ok, true, `road_alley should be placeable on river at (${alleyCol}, ${z}): ${check.reason ?? ''}`);
+    assert.equal(check.allowed, true, `road_alley should be placeable on river at (${alleyCol}, ${z}): ${check.reason ?? ''}`);
     const res = applyToolToTile(state, alleyCol, z, 'road_alley');
-    assert.equal(res.ok, true);
-    state = res.state;
+    assert.equal(res.success, true);
+    state = res.nextState;
   }
   assert.equal(state.grid[11][alleyCol].type, 'road_alley');
   assert.equal(state.grid[11][alleyCol].elevation, -1);
@@ -2069,9 +2069,9 @@ test('27. GV-05 river cable-stayed/civic bridges, vehicle ramp elevation & pitch
 
   // 6) Clearing a river bridge restores river_water cleanly
   const cleared = applyToolToTile(state, riverCol, 11, 'act_clearance');
-  assert.equal(cleared.ok, true);
-  assert.equal(cleared.state.grid[11][riverCol].type, 'river_water');
-  assert.equal(cleared.state.grid[11][riverCol].elevation, -1);
+  assert.equal(cleared.success, true);
+  assert.equal(cleared.nextState.grid[11][riverCol].type, 'river_water');
+  assert.equal(cleared.nextState.grid[11][riverCol].elevation, -1);
 
   // 7) AU-01 procedural Web Audio API Foley methods safely no-op in headless Node
   assert.doesNotThrow(() => {
@@ -2079,7 +2079,7 @@ test('27. GV-05 river cable-stayed/civic bridges, vehicle ramp elevation & pitch
     soundEngine.playBuildByCategory('res_low');
     soundEngine.playBuildByCategory('com_market');
     soundEngine.playBuildByCategory('ind_factory');
-    soundEngine.playBuildByCategory('pub_park');
+    soundEngine.playBuildByCategory('pub_school');
     soundEngine.playBuildByCategory('act_clearance');
     soundEngine.playLandStamp();
     soundEngine.playCashRegister();

@@ -142,7 +142,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
     const catTools = TOOLS.filter((t) => t.category === found.category);
     const slotIdx = catTools.findIndex((t) => t.id === found.id);
     const slotKey =
-      slotIdx === 9 ? '0' : slotIdx >= 0 ? String(slotIdx + 1) : found.shortcut;
+      slotIdx === 9 ? '0' : slotIdx >= 0 ? String(slotIdx + 1) : '';
     const displayCost =
       found.id === 'act_clearance'
         ? activeClearanceInfo?.canClear

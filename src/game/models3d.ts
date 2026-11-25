@@ -6,7 +6,7 @@ import {
   getRicePaddySeasonPalette,
   ProductionVisualContext,
 } from './productionVisuals';
-import { RoadConnections, TileData } from './types';
+import { RoadConnections, TileData, TileType } from './types';
 
 export const TILE_WORLD_SIZE = 3.2;
 
@@ -1231,6 +1231,46 @@ function buildAlleyCivicRiverBridge(
 }
 
 /**
+ * Chuyển các hướng kết nối đường từ hệ trục THẾ GIỚI sang hệ trục LOCAL của nhóm dốc
+ * (nhóm dốc xoay `rotation.y = rotY` và trục +Z local luôn hướng về phía cầu).
+ * Nhờ đó vạch kẻ làn của texture luôn chạy DỌC theo dốc và nối liền mạch với mặt cầu.
+ */
+function rotateRoadConnIntoRampSpace(
+  conn: RoadConnections,
+  rotY: number
+): RoadConnections {
+  if (Math.abs(rotY) < 1e-6) return conn;
+  if (Math.abs(Math.abs(rotY) - Math.PI) < 1e-6) {
+    // rotY = PI: +Z local => -Z world (cầu ở phía Bắc) → đảo cả 2 trục.
+    return {
+      ...conn,
+      north: conn.south,
+      south: conn.north,
+      west: conn.east,
+      east: conn.west,
+    };
+  }
+  if (rotY > 0) {
+    // rotY = +PI/2: +Z local => +X world (cầu ở phía Đông).
+    return {
+      ...conn,
+      north: conn.east,
+      south: conn.west,
+      west: conn.south,
+      east: conn.north,
+    };
+  }
+  // rotY = -PI/2: +Z local => -X world (cầu ở phía Tây).
+  return {
+    ...conn,
+    north: conn.west,
+    south: conn.east,
+    west: conn.north,
+    east: conn.south,
+  };
+}
+
+/**
  * Dựng đoạn đường dẫn dốc nghiêng (Approach Ramp) trên ô đường ven bờ (elevation >= 0)
  * nối mượt từ cao độ mặt đường trên bờ (y = 0.05) lên mặt cầu trên sông (y = 1.35 hoặc 0.95).
  */
@@ -1284,14 +1324,14 @@ function buildShoreBridgeApproachRamp(
 
   const isAlley = type === 'road_alley';
   const localBaseY = type === 'road_highway' ? 0.78 : 0.05;
-  const rampMat = isAlley
-    ? getMat(0xcbd5e1, 0.8, 0.08)
-    : getRoadSurfaceMat(roadConn, type !== 'road_urban', maxAnisotropy);
-  const concreteWallMat = getMat(0x94a3b8, 0.75, 0.12);
+  const concreteWallMat = getMat(0x94a3b8, 0.78, 0.12);
   const railMat = getMat(0xe2e8f0, 0.48, 0.25);
 
   const rampWidth = isAlley ? 1.95 * s : TILE_WORLD_SIZE;
   const deckThick = isAlley ? 0.14 : 0.18;
+  // Phần dư 0.04 được chôn vào mặt đường bộ phía chân dốc để mối nối không bao giờ hở khe.
+  const rampExtraLength = 0.04;
+  const halfSpan = TILE_WORLD_SIZE * 0.5;
 
   for (const dir of activeDirs) {
     const localTopY = Math.max(
@@ -1299,50 +1339,116 @@ function buildShoreBridgeApproachRamp(
       dir.targetWorldY - bridgeCtx.tileSurfaceWorldY
     );
     const deltaY = localTopY - localBaseY;
-    const slopeLen = Math.hypot(TILE_WORLD_SIZE, deltaY);
+    // Chiều dài THỰC của mặt dốc (cạnh huyền) + 0.04, không dùng chiều dài chiếu ngang.
+    const rampLength = Math.hypot(TILE_WORLD_SIZE, deltaY) + rampExtraLength;
     const slopeAngle = Math.atan2(deltaY, TILE_WORLD_SIZE);
+    const sinA = Math.sin(slopeAngle);
+    const cosA = Math.cos(slopeAngle);
+    const tanA = Math.tan(slopeAngle);
     const midY = (localBaseY + localTopY) * 0.5;
 
     const rampGroup = new THREE.Group();
     rampGroup.rotation.y = dir.rotY;
     group.add(rampGroup);
 
-    // Bản mặt đường dốc nghiêng nối từ z = -1.6 (y = localBaseY) lên z = +1.6 (y = localTopY)
-    // Xoay quanh trục X góc -slopeAngle để +Z nâng lên +Y!
+    // Vạch kẻ làn phải xoay theo hệ trục LOCAL của dốc thì mới chạy dọc theo dốc
+    // và nối liền mạch với mặt cầu (nếu dùng roadConn gốc, dốc Đông/Tây sẽ bị vạch ngang).
+    const localRoadConn = rotateRoadConnIntoRampSpace(roadConn, dir.rotY);
+    const rampMat = isAlley
+      ? getMat(0xcbd5e1, 0.8, 0.08)
+      : getRoadSurfaceMat(localRoadConn, type !== 'road_urban', maxAnisotropy);
+
+    // Pháp tuyến hướng lên của mặt dốc sau khi xoay `rotation.x = -slopeAngle`.
+    const normalY = cosA;
+    const normalZ = -sinA;
+
+    // Tâm MẶT TRÊN của dốc: đúng trung điểm 2 mép
+    // (mép chân z = -D/2 -> y = localBaseY, mép đầu z = +D/2 -> y = localTopY),
+    // sau đó lùi xuống chân dốc rampExtraLength/2 để phần dư nằm lọt trong mặt đường bộ.
+    const topCenterY = midY - rampExtraLength * 0.5 * sinA;
+    const topCenterZ = -rampExtraLength * 0.5 * cosA;
+
     const rampDeck = new THREE.Mesh(
-      new THREE.BoxGeometry(rampWidth, deckThick, slopeLen + 0.06),
+      new THREE.BoxGeometry(rampWidth, deckThick, rampLength),
       rampMat
     );
-    rampDeck.position.set(0, midY - deckThick * 0.5, 0);
+    // Trừ nửa bề dày theo PHÁP TUYẾN (không phải theo trục Y) → mặt trên đi qua đúng 2 mép dốc:
+    // mép trên chạm khít mặt cầu (y = 1.35 / 0.95), mép dưới chạm phẳng mặt đường bộ (y = 0.05).
+    rampDeck.position.set(
+      0,
+      topCenterY - deckThick * 0.5 * normalY,
+      topCenterZ - deckThick * 0.5 * normalZ
+    );
     rampDeck.rotation.x = -slopeAngle;
     rampDeck.castShadow = true;
     rampDeck.receiveShadow = true;
     rampGroup.add(rampDeck);
 
-    // Gối đỡ tường chắn bê tông dạng bậc nghiêng dưới chân dốc (không bị lơ lửng)
-    const steps = 4;
-    for (let i = 0; i < steps; i++) {
-      const frac = (i + 0.5) / steps;
-      const stepZ = -TILE_WORLD_SIZE * 0.5 + TILE_WORLD_SIZE * frac;
-      const stepTop = localBaseY + deltaY * frac - deckThick * 0.75;
-      const stepH = Math.max(0.08, stepTop);
-      const support = new THREE.Mesh(
-        new THREE.BoxGeometry(rampWidth - 0.14, stepH, TILE_WORLD_SIZE / steps + 0.04),
-        concreteWallMat
+    // Bệ nêm bê tông đỡ dưới dốc: tiết diện kín trong mặt phẳng (z, y) rồi đùn theo trục X.
+    // Mặt trên bám sát đáy dốc, chân nêm mở xuống y = 0 → hai bên hông khép kín, không lòi góc thừa.
+    const underBridgeY = localTopY - deckThick / cosA; // đáy dốc phía cầu
+    const underShoreY = localBaseY - deckThick / cosA; // đáy dốc phía bờ
+    const wedgeInset = 0.06; // hẹp hơn mặt dốc để không tranh chấp mặt phẳng với hông dốc
+    const wedgeWidth = Math.max(0.3, rampWidth - wedgeInset * 2);
+    const wedgeTopOffset = 0.008; // ăn nhẹ vào đáy dốc, tránh hở khe & z-fighting
+
+    const wedgeProfile: { z: number; y: number }[] = [];
+    if (underShoreY <= 0.0001) {
+      // Đáy dốc cắt mặt đất trước khi tới mép ô → tiết diện tam giác.
+      const shoreFootZ = Math.min(
+        halfSpan - 0.02,
+        -halfSpan - underShoreY / Math.max(1e-4, tanA)
       );
-      support.position.set(0, stepH * 0.5, stepZ);
-      support.receiveShadow = true;
-      rampGroup.add(support);
+      wedgeProfile.push(
+        { z: shoreFootZ, y: 0 },
+        { z: halfSpan, y: 0 },
+        { z: halfSpan, y: underBridgeY + wedgeTopOffset }
+      );
+    } else {
+      // Đáy dốc còn cao hơn mặt đất tại mép ô → tiết diện hình thang khép kín.
+      wedgeProfile.push(
+        { z: -halfSpan, y: 0 },
+        { z: halfSpan, y: 0 },
+        { z: halfSpan, y: underBridgeY + wedgeTopOffset },
+        { z: -halfSpan, y: underShoreY + wedgeTopOffset }
+      );
     }
 
-    // Lan can nghiêng hai bên thành đường dẫn cầu
+    const wedgeShape = new THREE.Shape();
+    wedgeShape.moveTo(wedgeProfile[0].z, wedgeProfile[0].y);
+    for (let i = 1; i < wedgeProfile.length; i++) {
+      wedgeShape.lineTo(wedgeProfile[i].z, wedgeProfile[i].y);
+    }
+    wedgeShape.closePath();
+
+    const wedgeGeo = new THREE.ExtrudeGeometry(wedgeShape, {
+      depth: wedgeWidth,
+      bevelEnabled: false,
+      steps: 1,
+      curveSegments: 1,
+    });
+    const wedge = new THREE.Mesh(wedgeGeo, concreteWallMat);
+    // Tiết diện dựng trong mặt phẳng (z, y) nên xoay -90° quanh Y để đùn dọc trục X,
+    // rồi dịch nửa bề rộng để nêm nằm cân giữa tim dốc.
+    wedge.rotation.y = -Math.PI / 2;
+    wedge.position.x = wedgeWidth * 0.5;
+    wedge.receiveShadow = true;
+    rampGroup.add(wedge);
+
+    // Lan can nghiêng hai bên thành đường dẫn cầu, đáy lan can nằm đúng trên mặt dốc.
     const railHalfX = rampWidth * 0.5 - 0.08;
+    const railHeight = 0.18;
+    const railLength = Math.hypot(TILE_WORLD_SIZE, deltaY);
     for (const sx of [-1, 1]) {
       const rail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.09, 0.18, slopeLen),
+        new THREE.BoxGeometry(0.09, railHeight, railLength),
         railMat
       );
-      rail.position.set(sx * railHalfX, midY + 0.11, 0);
+      rail.position.set(
+        sx * railHalfX,
+        midY + railHeight * 0.5 * normalY,
+        railHeight * 0.5 * normalZ
+      );
       rail.rotation.x = -slopeAngle;
       rampGroup.add(rail);
     }

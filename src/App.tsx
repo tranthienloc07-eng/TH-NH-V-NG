@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CityViewport3D,
   GraphicQuality,
@@ -206,6 +206,15 @@ export default function App() {
   const [budgetToastClosing, setBudgetToastClosing] = useState(false);
   const [isTreasuryShaking, setIsTreasuryShaking] = useState(false);
 
+  // UI-01 / MB-01c: Menu gọn trên Top HUD (tự đóng lẫn nhau, Esc hoặc chạm ra ngoài)
+  const [macroPopoverOpen, setMacroPopoverOpen] = useState(false);
+  const [timeMenuOpen, setTimeMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+
+  // Toast nổi cho gameState.lastEventBanner (tự ẩn sau 3.5s khi không có sự kiện mới)
+  const [eventBannerToast, setEventBannerToast] = useState<string | null>(null);
+  const eventBannerTimerRef = useRef<number | null>(null);
+
   const handleDetectSoftwareGl = useCallback(
     (isSoftwareGl: boolean) => {
       if (isSoftwareGl && !hasManualQualityOverride) {
@@ -231,7 +240,7 @@ export default function App() {
       if (!isCompactViewport) {
         setAdvisorHudOpen(true);
       }
-      soundEngine.playMonthlySettlement(report?.netCashflow ?? 0);
+      soundEngine.playMonthlySettlement(report?.netIncome ?? 0);
     }
   }, [
     gameState.latestSettlementReport,
@@ -329,6 +338,101 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [isTreasuryShaking]);
 
+  // Hiển thị gameState.lastEventBanner thành toast nổi (tự ẩn sau 3.5 giây).
+  const showEventBanner = useCallback((text: string) => {
+    if (eventBannerTimerRef.current !== null) {
+      window.clearTimeout(eventBannerTimerRef.current);
+    }
+    setEventBannerToast(text);
+    eventBannerTimerRef.current = window.setTimeout(() => {
+      setEventBannerToast(null);
+      eventBannerTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    const text = gameState.lastEventBanner?.trim();
+    if (!text) {
+      setEventBannerToast(null);
+      return;
+    }
+    setEventBannerToast(text);
+    const timer = window.setTimeout(() => setEventBannerToast(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [gameState.lastEventBanner]);
+
+  useEffect(
+    () => () => {
+      if (eventBannerTimerRef.current !== null) {
+        window.clearTimeout(eventBannerTimerRef.current);
+      }
+    },
+    []
+  );
+
+  const closeHudMenus = useCallback(() => {
+    setMacroPopoverOpen(false);
+    setTimeMenuOpen(false);
+    setToolsMenuOpen(false);
+  }, []);
+
+  const toggleMacroPopover = useCallback(() => {
+    soundEngine.playClick();
+    setMacroPopoverOpen((prev) => {
+      const next = !prev;
+      setTimeMenuOpen(false);
+      setToolsMenuOpen(false);
+      return next;
+    });
+  }, []);
+
+  const toggleTimeMenu = useCallback(() => {
+    soundEngine.playClick();
+    setTimeMenuOpen((prev) => {
+      const next = !prev;
+      setMacroPopoverOpen(false);
+      setToolsMenuOpen(false);
+      return next;
+    });
+  }, []);
+
+  const toggleToolsMenu = useCallback(() => {
+    soundEngine.playClick();
+    setToolsMenuOpen((prev) => {
+      const next = !prev;
+      setMacroPopoverOpen(false);
+      setTimeMenuOpen(false);
+      return next;
+    });
+  }, []);
+
+  // Chạm/click ra ngoài cụm menu HUD -> tự đóng tất cả menu gọn
+  useEffect(() => {
+    if (!macroPopoverOpen && !timeMenuOpen && !toolsMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest('[data-hud-menu-root]')) return;
+      closeHudMenus();
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () =>
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+  }, [macroPopoverOpen, timeMenuOpen, toolsMenuOpen, closeHudMenus]);
+
+  // Khi thua cuộc (gameover) tự đóng toàn bộ modal/drawer/menu phụ để lộ màn hình Game Over.
+  useEffect(() => {
+    if (gameState.mode !== 'gameover') return;
+    setBankModalOpen(false);
+    setSettlementModalOpen(false);
+    setActivePolicyDrawer(null);
+    setContextMenu(null);
+    setHowToPlayOpen(false);
+    setRegionMapOpen(false);
+    setMacroPopoverOpen(false);
+    setTimeMenuOpen(false);
+    setToolsMenuOpen(false);
+  }, [gameState.mode]);
+
   useEffect(() => {
     document.body.dataset.state = gameState.mode;
   }, [gameState.mode]);
@@ -417,9 +521,10 @@ export default function App() {
     setLastAutoAdvisorReportId(null);
     setBudgetToast(null);
     setBudgetToastClosing(false);
+    closeHudMenus();
     clearSavedGameState();
     setGameState((prev) => createInitialGameState(true, prev.difficulty));
-  }, []);
+  }, [closeHudMenus]);
 
   const handleReturnTitle = useCallback(() => {
     soundEngine.playClick();
@@ -434,11 +539,12 @@ export default function App() {
     setLastAutoAdvisorReportId(null);
     setBudgetToast(null);
     setBudgetToastClosing(false);
+    closeHudMenus();
     setGameState((prev) => ({
       ...prev,
       mode: 'title',
     }));
-  }, []);
+  }, [closeHudMenus]);
 
   const handleClearAutoSave = useCallback(() => {
     soundEngine.playClick();
@@ -492,6 +598,9 @@ export default function App() {
         if (activeTool !== 'inspect' && prev.treasury < 0) {
           soundEngine.playError();
           triggerBudgetInsufficientFeedback();
+          showEventBanner(
+            'Ngân sách không đủ! Không thể xây công trình khi ngân sách < 0.'
+          );
           return {
             ...prev,
             selectedTile: { x, z },
@@ -523,6 +632,9 @@ export default function App() {
           }
         } else {
           soundEngine.playError();
+          if (res.nextState.lastEventBanner) {
+            showEventBanner(res.nextState.lastEventBanner);
+          }
           if (res.message.includes('Ngân sách') || prev.treasury < 0) {
             triggerBudgetInsufficientFeedback();
           }
@@ -530,7 +642,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [triggerBudgetInsufficientFeedback]
+    [triggerBudgetInsufficientFeedback, showEventBanner]
   );
 
   const handleTileClick = useCallback(
@@ -576,23 +688,34 @@ export default function App() {
           gameState.selectedTool,
           false
         );
-        if (placeCheck.allowed) {
-          const riskEval = evaluatePlacementRisk(
-            gameState,
-            gameState.selectedTool,
+        if (!placeCheck.allowed) {
+          const reason =
+            placeCheck.reason ||
+            'Không thể đặt công trình tại ô đất này. Hãy kiểm tra đường giao thông, va chạm hoặc ngân sách.';
+          soundEngine.playError();
+          showEventBanner(reason);
+          setGameState((prev) => ({
+            ...prev,
+            selectedTile: { x, z },
+            lastEventBanner: reason,
+          }));
+          return;
+        }
+        const riskEval = evaluatePlacementRisk(
+          gameState,
+          gameState.selectedTool,
+          x,
+          z
+        );
+        if (riskEval.hasRisk) {
+          soundEngine.playClick();
+          setPendingPlacementRisk({
             x,
-            z
-          );
-          if (riskEval.hasRisk) {
-            soundEngine.playClick();
-            setPendingPlacementRisk({
-              x,
-              z,
-              toolId: gameState.selectedTool,
-              risk: riskEval,
-            });
-            return;
-          }
+            z,
+            toolId: gameState.selectedTool,
+            risk: riskEval,
+          });
+          return;
         }
       }
 
@@ -603,6 +726,7 @@ export default function App() {
       gameState,
       mobileDockPreviewVisible,
       handleDismissDockPreview,
+      showEventBanner,
     ]
   );
 
@@ -876,7 +1000,9 @@ export default function App() {
 
       if (e.code === 'Escape') {
         e.preventDefault();
-        if (pendingPlacementRisk) {
+        if (macroPopoverOpen || timeMenuOpen || toolsMenuOpen) {
+          closeHudMenus();
+        } else if (pendingPlacementRisk) {
           setPendingPlacementRisk(null);
         } else if (bankModalOpen) {
           setBankModalOpen(false);
@@ -1064,6 +1190,10 @@ export default function App() {
     regionMapOpen,
     contextMenu,
     activePolicyDrawer,
+    macroPopoverOpen,
+    timeMenuOpen,
+    toolsMenuOpen,
+    closeHudMenus,
     handleStartGame,
     handleRestartGame,
     handleTogglePause,
@@ -1196,6 +1326,19 @@ export default function App() {
           }`}
         >
           <span>⚠️ {budgetToast}</span>
+        </div>
+      )}
+
+      {/* Toast sự kiện gần nhất (lastEventBanner) — nổi phía trên thanh Dock dưới cùng, tự ẩn sau 3.5s */}
+      {eventBannerToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="last-event-banner"
+          className="fixed left-1/2 -translate-x-1/2 bottom-[72px] sm:bottom-[76px] z-[1100] w-fit max-w-[calc(100vw-16px)] pointer-events-none hud-container rounded-xl border border-amber-400/70 bg-[#0b1520]/96 px-3.5 py-2 text-xs font-bold text-amber-100 shadow-2xl flex items-center gap-2 toast-fade-in"
+        >
+          <span aria-hidden="true">📣</span>
+          <span className="leading-snug">{eventBannerToast}</span>
         </div>
       )}
 
@@ -1334,6 +1477,9 @@ export default function App() {
               advisorHudOpen={advisorHudOpen}
               graphicQuality={graphicQuality}
               isMuted={isMuted}
+              macroPopoverOpen={macroPopoverOpen}
+              timeMenuOpen={timeMenuOpen}
+              toolsMenuOpen={toolsMenuOpen}
               stopHudPropagation={stopHudPropagation}
               onSwitchSeason={handleSwitchSeason}
               onOpenRegionMap={() => setRegionMapOpen(true)}
@@ -1348,11 +1494,7 @@ export default function App() {
                   prev === 'land_value' ? 'none' : 'land_value'
                 )
               }
-              onCycleDayTickInterval={() => {
-                const cur = gameState.dayTickIntervalMs || 6000;
-                const nextMs = cur === 6000 ? 5000 : cur === 5000 ? 8000 : 6000;
-                handleChangeDayTickInterval(nextMs);
-              }}
+              onSetDayTickInterval={handleChangeDayTickInterval}
               onOpenSettlementModal={handleOpenSettlementModal}
               onToggleAdvisorHud={handleToggleAdvisorHud}
               onToggleGraphicQuality={handleToggleGraphicQuality}
@@ -1362,6 +1504,10 @@ export default function App() {
               onResetCamera={() => setCameraPresetTrigger((c) => c + 1)}
               onToggleMute={handleToggleMute}
               onTogglePause={handleTogglePause}
+              onToggleMacroPopover={toggleMacroPopover}
+              onToggleTimeMenu={toggleTimeMenu}
+              onToggleToolsMenu={toggleToolsMenu}
+              onCloseHudMenus={closeHudMenus}
             />
 
             <div className="w-full flex items-start justify-between gap-2 pointer-events-none">

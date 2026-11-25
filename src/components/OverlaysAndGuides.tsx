@@ -595,7 +595,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
           ) : (
             <>
               <div className="space-y-1">
-                <div className="flex items-center justify-between border-b border-slate-700/80 pb-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-slate-700/80 pb-1.5 mb-1">
                   <span className="font-extrabold text-amber-300 uppercase tracking-wide text-[10px]">
                     2. Thuế &amp; Hiệu Suất CIT
                   </span>
@@ -1202,6 +1202,15 @@ export const MonthlySettlementModal: React.FC<{
             <div className="mt-0.5 text-[10px] text-slate-300">
               Sản lượng gộp: {formatVnd(report.totalRevenue, true)}
             </div>
+            <div
+              data-testid="settlement-total-property-tax"
+              className="mt-0.5 text-[10px] text-emerald-200"
+            >
+              + Thuế BĐS:{' '}
+              <strong className="font-mono tabular-nums">
+                +{formatVnd(report.monthlyPropertyTax ?? 0, true)}
+              </strong>
+            </div>
           </div>
 
           <div
@@ -1231,6 +1240,17 @@ export const MonthlySettlementModal: React.FC<{
                   ? 'Hiệu lực thu thuế: 100% (Chống thất thoát)'
                   : 'Thất thoát hành chính 12% (Chưa có UBND đủ nhân sự)'}
               </span>
+              {report.fdiBonus > 0 && (
+                <>
+                  {' · '}FDI:{' '}
+                  <span
+                    data-testid="settlement-total-fdi-bonus"
+                    className="text-emerald-300 font-bold"
+                  >
+                    +{formatVnd(report.fdiBonus, true)}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -1272,6 +1292,9 @@ export const MonthlySettlementModal: React.FC<{
               {formatVnd(report.netIncome, true)}
             </div>
             <div className="mt-0.5 text-[10px] text-slate-300">
+              = CIT + PIT + BĐS + FDI − Upkeep
+            </div>
+            <div className="text-[10px] text-slate-300">
               Quỹ kho bạc: <strong className="text-white">{formatVnd(report.treasuryAfter, true)}</strong>
             </div>
           </div>

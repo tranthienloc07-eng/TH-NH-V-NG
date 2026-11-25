@@ -287,8 +287,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      data-testid="game-over-modal"
       aria-label={isVictory ? 'Đại Đô Thị Thịnh Vượng' : 'Khủng Hoảng Đô Thị'}
-      className="fixed inset-0 z-30 flex items-center justify-center bg-[#070d14]/85 p-4"
+      className="fixed inset-0 z-[1300] flex items-center justify-center bg-[#070d14]/85 p-4"
     >
       <div className="w-full max-w-lg rounded-xl border border-amber-500/45 bg-[#101c29] p-6 text-slate-100 shadow-2xl">
         <div className="text-xs font-bold uppercase tracking-wider text-amber-400 mb-1">
