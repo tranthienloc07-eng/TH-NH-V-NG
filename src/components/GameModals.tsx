@@ -114,7 +114,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               fontWeight="500"
               fontSize="13"
             >
-              Tự tay xây đường · Phân lô · Thuế &amp; PCI · Mở rộng Đại vùng 9×9
+              Tự tay xây đường · Phân lô · Thuế &amp; PCI · Mở rộng 5 Vùng Sinh Thái
             </text>
           </svg>
 
@@ -201,7 +201,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         </div>
 
         <div className="text-xs text-slate-300/90 font-medium tracking-wide">
-          WASD Lia Camera · Chuột Trái Xây Đường &amp; Công Trình · Chuột Phải Vào Công Trình Xem Thuế &amp; Nhân Sự · E Mở Rộng Vùng 9×9
+          WASD Lia Camera · Chuột Trái Xây Đường &amp; Công Trình · Chuột Phải Vào Công Trình Xem Thuế &amp; Nhân Sự · E Mở Rộng 5 Vùng Đô Thị
         </div>
       </div>
     );
@@ -344,7 +344,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               }}
               className="w-full py-3 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm cursor-pointer shadow-lg"
             >
-              Tiếp Tục Chơi Endless (Mở Rộng 81 Vùng Đô Thị)
+              Tiếp Tục Chơi Endless (Mở Rộng 5 Vùng &amp; Giao Thương Liên Vùng)
             </button>
           )}
           <button

@@ -48,6 +48,7 @@ export interface BottomBuildDockProps {
   activeClearanceInfo: { canClear: boolean; compensationCost: number } | null;
   isTouchDevice: boolean;
   mobileDockPreviewVisible?: boolean;
+  eventBannerToast?: string | null;
   onShowMobileDockPreview?: (tooltip: DockTooltipInfo) => void;
   onDismissDockPreview?: () => void;
   stopHudPropagation: (e: React.SyntheticEvent) => void;
@@ -117,6 +118,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   activeClearanceInfo,
   isTouchDevice,
   mobileDockPreviewVisible = false,
+  eventBannerToast = null,
   onShowMobileDockPreview,
   onDismissDockPreview,
   stopHudPropagation,
@@ -196,65 +198,81 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   const dockBtnSizeClass =
     'min-w-[40px] min-h-[40px] w-10 h-10 lg:w-9 lg:h-9 lg:min-w-[36px] lg:min-h-[36px]';
 
+  const showBottomStack = Boolean(eventBannerToast && !activePolicyDrawer) || showTooltipStack;
+
   return (
     <>
-      {showTooltipStack && (
+      {showBottomStack && (
         <div
-          data-testid="bottom-hud-tooltip-stack"
-          className={`fixed bottom-[66px] lg:bottom-[62px] z-[1045] pointer-events-none flex flex-col items-center gap-1.5 px-2 transition-all ${
-            advisorHudOpen
-              ? 'left-1/2 -translate-x-1/2 lg:left-[calc((100vw-370px)/2)] w-full max-w-[min(760px,96vw)] lg:max-w-[min(720px,calc(100vw-390px))]'
-              : 'left-1/2 -translate-x-1/2 w-full max-w-[min(760px,96vw)]'
+          className={`fixed bottom-[78px] lg:bottom-[74px] inset-x-0 z-[1045] pointer-events-none flex flex-col items-center gap-4 px-3 transition-all ${
+            advisorHudOpen ? 'lg:pr-[370px]' : ''
           }`}
         >
-          {/* Thanh Chú Thích Bản Đồ Nhiệt Giá Đất */}
-          {heatmapMode === 'land_value' && (
+          {eventBannerToast && !activePolicyDrawer && (
             <div
-              data-testid="land-value-heatmap-legend"
-              onMouseMove={stopHudPropagation}
-              onMouseOver={stopHudPropagation}
-              onClick={stopHudPropagation}
-              className="hud-container pointer-events-auto w-fit max-w-full rounded-lg border border-orange-400/60 bg-[#0b1520]/95 px-2.5 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-2 text-xs lg:text-[10px] text-slate-100"
+              role="status"
+              aria-live="polite"
+              data-testid="last-event-banner"
+              className="w-fit max-w-[calc(100vw-24px)] lg:max-w-[min(720px,calc(100vw-390px))] pointer-events-none hud-container rounded-xl border border-amber-400/70 bg-[#0b1520]/96 px-3.5 py-2 text-xs font-bold text-amber-100 shadow-2xl flex items-center gap-2 toast-fade-in break-words"
             >
-              <span className="font-extrabold text-orange-300 whitespace-nowrap">
-                🗺 Giá đất [L]:
-              </span>
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 border border-slate-300/50" />
-                &lt;1 Tỷ (Xám)
-              </span>
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 border border-emerald-200/60" />
-                1–5 Tỷ (Xanh)
-              </span>
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <span className="w-2.5 h-2.5 rounded-sm bg-amber-400 border border-amber-100/60" />
-                5–15 Tỷ (Vàng)
-              </span>
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <span className="w-2.5 h-2.5 rounded-sm bg-orange-600 border border-orange-200/60" />
-                &gt;15 Tỷ (Đỏ cam)
-              </span>
-              <button
-                type="button"
-                aria-label="Tắt bản đồ nhiệt giá đất"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setHeatmapMode('none');
-                }}
-                className="ml-0.5 min-w-[32px] min-h-[32px] lg:min-w-0 lg:min-h-0 px-1.5 lg:px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs lg:text-[10px] font-bold cursor-pointer"
-              >
-                ✕
-              </button>
+              <span aria-hidden="true" className="shrink-0">📣</span>
+              <span className="leading-snug break-words">{eventBannerToast}</span>
             </div>
           )}
 
-          {/* Tầng giữa: Hộp 5 chỉ số tài chính (Responsive tự xuống dòng gọn trên <640px, nằm ngay trên tên công trình) */}
-          {showFinancialPreviewBar && activeFinancialPreview && (
+          {showTooltipStack && (
             <div
-              data-testid="build-financial-preview-bar"
-              className="w-fit max-w-[94vw] rounded-xl border border-amber-400/60 bg-[#09131e]/96 px-2.5 py-1.5 sm:px-3 shadow-2xl flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 sm:gap-x-3 sm:gap-y-1 text-[11px] leading-tight sm:text-[10px] font-mono"
+              data-testid="bottom-hud-tooltip-stack"
+              className="pointer-events-none flex flex-col items-center gap-1.5 w-full max-w-[min(760px,calc(100vw-24px))]"
             >
+              {/* Thanh Chú Thích Bản Đồ Nhiệt Giá Đất */}
+              {heatmapMode === 'land_value' && (
+                <div
+                  data-testid="land-value-heatmap-legend"
+                  onMouseMove={stopHudPropagation}
+                  onMouseOver={stopHudPropagation}
+                  onClick={stopHudPropagation}
+                  className="hud-container pointer-events-auto w-fit max-w-full rounded-lg border border-orange-400/60 bg-[#0b1520]/95 px-2.5 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-2 text-xs lg:text-[10px] text-slate-100"
+                >
+                  <span className="font-extrabold text-orange-300 whitespace-nowrap">
+                    🗺 Giá đất [L]:
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 border border-slate-300/50" />
+                    &lt;1 Tỷ (Xám)
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 border border-emerald-200/60" />
+                    1–5 Tỷ (Xanh)
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-amber-400 border border-amber-100/60" />
+                    5–15 Tỷ (Vàng)
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-orange-600 border border-orange-200/60" />
+                    &gt;15 Tỷ (Đỏ cam)
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Tắt bản đồ nhiệt giá đất"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setHeatmapMode('none');
+                    }}
+                    className="ml-0.5 min-w-[32px] min-h-[32px] lg:min-w-0 lg:min-h-0 px-1.5 lg:px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs lg:text-[10px] font-bold cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Tầng giữa: Hộp 5 chỉ số tài chính (Responsive tự xuống dòng gọn trên <640px, nằm ngay trên tên công trình) */}
+              {showFinancialPreviewBar && activeFinancialPreview && (
+                <div
+                  data-testid="build-financial-preview-bar"
+                  className="w-fit max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#09131e]/96 px-2.5 py-1.5 sm:px-3 shadow-2xl flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 sm:gap-x-3 sm:gap-y-1 text-[11px] leading-tight sm:text-[10px] font-mono"
+                >
               <span className="whitespace-nowrap">
                 <strong className="text-slate-400 font-sans">1. Vốn:</strong>{' '}
                 <span className="text-amber-300 font-bold">
@@ -323,20 +341,22 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   • {activeDockPreview.meta}
                 </span>
               )}
-              {isCoarsePointer && onDismissDockPreview && (
-                <button
-                  type="button"
-                  data-testid="dismiss-dock-preview-btn"
-                  aria-label="Đóng thanh xem nhanh công trình"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    soundEngine.playClick();
-                    onDismissDockPreview();
-                  }}
-                  className="ml-1 min-w-[24px] min-h-[24px] px-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold leading-none cursor-pointer"
-                >
-                  ×
-                </button>
+                  {isCoarsePointer && onDismissDockPreview && (
+                    <button
+                      type="button"
+                      data-testid="dismiss-dock-preview-btn"
+                      aria-label="Đóng thanh xem nhanh công trình"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        soundEngine.playClick();
+                        onDismissDockPreview();
+                      }}
+                      className="ml-1 min-w-[24px] min-h-[24px] px-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold leading-none cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -555,7 +575,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               data-testid="policy-economy-btn"
               aria-label="Kinh Tế & Thuế [T]"
               onMouseEnter={() => {
-                if (!isTouchDevice) {
+                if (!isCoarsePointer) {
                   setHoveredDockTooltip({
                     title: 'Kinh Tế & Thuế',
                     shortcut: 'T',
@@ -584,7 +604,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               data-testid="policy-traffic-btn"
               aria-label="Giao Thông & Lương Thực [G]"
               onMouseEnter={() => {
-                if (!isTouchDevice) {
+                if (!isCoarsePointer) {
                   setHoveredDockTooltip({
                     title: 'Giao Thông & Lương Thực',
                     shortcut: 'G',
@@ -614,7 +634,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               aria-label="Ngân Hàng Đô Thị [K]"
               title="Ngân Hàng Đô Thị — Vay vốn & Gửi tiết kiệm [K]"
               onMouseEnter={() => {
-                if (!isTouchDevice) {
+                if (!isCoarsePointer) {
                   setHoveredDockTooltip({
                     title: 'Ngân Hàng Đô Thị',
                     shortcut: 'K',
@@ -656,7 +676,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               data-testid="open-settlement-dock-btn"
               aria-label="Báo Cáo Quyết Toán & Sổ Cái [B]"
               onMouseEnter={() => {
-                if (!isTouchDevice) {
+                if (!isCoarsePointer) {
                   setHoveredDockTooltip({
                     title: 'Quyết Toán Cuối Tháng & Sổ Cái',
                     shortcut: 'B',
@@ -694,7 +714,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               data-testid="dock-advisor-btn"
               aria-label="Trợ Lý Cố Vấn Kinh Tế [C]"
               onMouseEnter={() => {
-                if (!isTouchDevice) {
+                if (!isCoarsePointer) {
                   setHoveredDockTooltip({
                     title: 'Trợ Lý Cố Vấn Kinh Tế',
                     shortcut: 'C',
@@ -728,7 +748,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               data-testid="release-tool-btn"
               aria-label="Khảo Sát / Hủy Ghost [ESC · Shift]"
               onMouseEnter={() => {
-                if (!isTouchDevice) {
+                if (!isCoarsePointer) {
                   setHoveredDockTooltip({
                     title: 'Khảo Sát / Hủy Ghost',
                     shortcut: 'ESC · Shift',
@@ -754,7 +774,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               data-testid="dock-collapse-btn"
               aria-label="Thu Gọn HUD [H]"
               onMouseEnter={() => {
-                if (!isTouchDevice) {
+                if (!isCoarsePointer) {
                   setHoveredDockTooltip({
                     title: 'Thu Gọn Thanh HUD',
                     shortcut: 'H',

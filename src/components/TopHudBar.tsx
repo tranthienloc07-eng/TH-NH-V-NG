@@ -3,6 +3,7 @@ import { soundEngine } from '../game/audio';
 import {
   formatVnd,
   getPolicyUnlockRequirementLabel,
+  MAX_REGIONS,
 } from '../game/rules';
 import {
   AdvisorBriefing,
@@ -95,6 +96,18 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
     'min-h-[40px] lg:min-h-0 px-2.5 lg:px-1.5 py-1.5 lg:py-0.5 rounded-md font-bold text-xs lg:text-[11px] whitespace-nowrap shrink-0 flex items-center justify-center transition-colors';
   const menuItemBase =
     'w-full text-left px-2.5 py-2 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center justify-between gap-2';
+
+  const [mobileMenuTop, setMobileMenuTop] = React.useState<number>(196);
+
+  const updateMobileMenuTop = React.useCallback((targetEl?: HTMLElement | null) => {
+    if (typeof window === 'undefined' || window.innerWidth >= 1024) return;
+    const rightBar = document.querySelector('[data-hud-menu-root="right"]');
+    const anchorRect =
+      rightBar?.getBoundingClientRect() || targetEl?.getBoundingClientRect();
+    if (anchorRect) {
+      setMobileMenuTop(Math.min(Math.round(anchorRect.bottom + 6), window.innerHeight - 240));
+    }
+  }, []);
 
   const stopHandlers = {
     onMouseMove: stopHudPropagation,
@@ -226,6 +239,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
             onClick={(e) => {
               e.stopPropagation();
               e.currentTarget.blur();
+              updateMobileMenuTop(e.currentTarget);
               onToggleMacroPopover();
             }}
             className="flex flex-col items-start cursor-pointer group"
@@ -254,7 +268,8 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
               data-testid="hud-macro-popover"
               role="dialog"
               aria-label="Tổng quan Vĩ mô"
-              className="absolute left-0 top-full mt-1 z-[1300] w-[248px] max-w-[calc(100vw-16px)] rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-2.5 text-slate-100 shadow-2xl toast-fade-in"
+              style={{ '--mobile-menu-top': `${mobileMenuTop}px` } as React.CSSProperties}
+              className="fixed left-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-0 lg:top-full lg:mt-1 z-[1300] w-[248px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-2.5 text-slate-100 shadow-2xl toast-fade-in"
             >
               <div className="flex items-center justify-between border-b border-slate-700/80 pb-1.5 mb-1.5">
                 <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
@@ -426,6 +441,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
               onClick={(e) => {
                 e.stopPropagation();
                 e.currentTarget.blur();
+                updateMobileMenuTop(e.currentTarget);
                 onToggleTimeMenu();
               }}
               className={`${toolbarBtnBase} bg-slate-900/90 hover:bg-slate-800 border border-amber-400/50 font-mono text-amber-300 cursor-pointer`}
@@ -438,7 +454,8 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                 data-testid="hud-time-menu"
                 role="menu"
                 aria-label="Điều khiển thời gian"
-                className="absolute right-0 top-full mt-1 z-[1300] w-[190px] rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
+                style={{ '--mobile-menu-top': `${mobileMenuTop}px` } as React.CSSProperties}
+                className="fixed left-3 sm:left-auto sm:right-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-auto lg:right-0 lg:top-full lg:mt-1 z-[1300] w-[190px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
               >
                 <button
                   type="button"
@@ -597,6 +614,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
               onClick={(e) => {
                 e.stopPropagation();
                 e.currentTarget.blur();
+                updateMobileMenuTop(e.currentTarget);
                 onToggleToolsMenu();
               }}
               className={`${toolbarBtnBase} border cursor-pointer gap-1 ${
@@ -613,7 +631,8 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                 data-testid="hud-tools-menu"
                 role="menu"
                 aria-label="Tiện ích"
-                className="absolute right-0 top-full mt-1 z-[1300] w-[236px] rounded-xl border border-cyan-400/50 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
+                style={{ '--mobile-menu-top': `${mobileMenuTop}px` } as React.CSSProperties}
+                className="fixed left-3 sm:left-auto sm:right-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-auto lg:right-0 lg:top-full lg:mt-1 z-[1300] w-[240px] max-w-[calc(100vw-24px)] rounded-xl border border-cyan-400/50 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
               >
                 <button
                   type="button"
@@ -622,7 +641,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   data-locked={!region9x9Unlocked ? 'true' : 'false'}
                   title={
                     region9x9Unlocked
-                      ? 'Bản đồ Mở rộng Vùng Đô thị 9×9 [E]'
+                      ? 'Bản đồ Vùng Đô thị (5 Vùng) & Giao Thương Liên Vùng [E]'
                       : `🔒 ${getPolicyUnlockRequirementLabel('region_9x9')}`
                   }
                   onClick={(e) => {
@@ -645,9 +664,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                       : 'bg-slate-900/70 hover:bg-slate-800 text-amber-200'
                   }`}
                 >
-                  <span>🗺 9×9</span>
+                  <span>🗺 Vùng &amp; Giao thương</span>
                   <span className="text-[10px] font-mono opacity-80">
-                    {gameState.unlockedRegions.length}/81
+                    {gameState.unlockedRegions.length}/{MAX_REGIONS}
                   </span>
                 </button>
 

@@ -20,7 +20,7 @@ import {
   isToolUnlockedAtLevel,
   TILE_LABELS,
 } from './constants';
-import { calculateMacroEconomy, GlobalLedger } from './economy';
+import { calculateMacroEconomy, calculateRegionalTradeSummary, GlobalLedger } from './economy';
 import {
   BankLoan,
   CityGameState,
@@ -30,6 +30,7 @@ import {
   LedgerEntry,
   MacroMetrics,
   PlacementRiskEvaluation,
+  RegionBiome,
   RoadConnections,
   TileData,
   TileType,
@@ -219,7 +220,7 @@ export function recalculateGridLandValues(grid: TileData[][]): void {
       }
 
       const basePrice =
-        tile.elevation === 0 ? BASE_MARSH_LAND_PRICE : BASE_EMPTY_LAND_PRICE;
+        tile.elevation <= 0 ? BASE_MARSH_LAND_PRICE : BASE_EMPTY_LAND_PRICE;
       const spec = BUILDING_SPECS[tile.type];
       const selfBuildingValue =
         isBuiltStructure(tile.type) && spec
@@ -255,61 +256,131 @@ export function recalculateGridLandValues(grid: TileData[][]): void {
   }
 }
 
-export function createInitialGrid(seedOffset = 0): TileData[][] {
+function makeEmptyTile(
+  x: number,
+  z: number,
+  type: TileType,
+  elevation: number
+): TileData {
+  const landValue =
+    type === 'river_water'
+      ? 0
+      : elevation <= 0
+      ? BASE_MARSH_LAND_PRICE
+      : BASE_EMPTY_LAND_PRICE;
+
+  return {
+    x,
+    z,
+    type,
+    elevation,
+    landValue,
+    hasDrainage: false,
+    drainageRemainingDays: 0,
+    isFlooded: false,
+    sidewalkVendors: false,
+    disputeTurns: 0,
+    supplyRatio: 1.0,
+    level: 1,
+    isUpgraded: false,
+    constructionTotalDays: 0,
+    constructionRemainingDays: 0,
+    maxCapacity: 0,
+    currentOccupants: 0,
+    occupantsByTier: { unskilled: 0, skilled: 0, educated: 0 },
+    minimumWealthLevel: 'low',
+    requiredWorkers: { unskilled: 0, skilled: 0, educated: 0 },
+    assignedWorkers: { unskilled: 0, skilled: 0, educated: 0 },
+    lowEfficiencyMonths: 0,
+    localSupplyIndex: 100,
+  };
+}
+
+export function createBiomeGrid(
+  biome: RegionBiome = 'river_delta',
+  seedOffset = 0
+): TileData[][] {
   const grid: TileData[][] = [];
 
   for (let z = 0; z < GRID_SIZE; z++) {
     const row: TileData[] = [];
     for (let x = 0; x < GRID_SIZE; x++) {
-      const riverCenter =
-        13 +
-        ((seedOffset % 3) - 1) +
-        Math.round(Math.sin((z + seedOffset) * 0.38));
-      const isRiver = x === riverCenter || x === riverCenter + 1;
-      const isNearRiver = Math.abs(x - riverCenter) <= 2 && !isRiver;
+      let type: TileType = 'empty_land';
+      let elevation = 1;
 
-      const type: TileType = isRiver
-        ? 'river_water'
-        : isNearRiver
-        ? 'lowland_marsh'
-        : 'empty_land';
+      if (biome === 'archipelago') {
+        // Quần đảo & vịnh biển: 3 cụm đảo nổi xen kẽ mặt nước rộng để nuôi thủy sản & bắc cầu
+        const island1 = Math.hypot((x - 4) * 0.9, z - 4) <= 3.6;
+        const island2 = Math.hypot(x - 13, (z - 5) * 0.95) <= 3.3;
+        const island3 = Math.hypot((x - 9) * 0.8, z - 13) <= 3.9;
+        const isLand = island1 || island2 || island3;
+        if (!isLand) {
+          type = 'river_water';
+          elevation = -1;
+        } else {
+          const isCore =
+            Math.hypot((x - 4) * 0.9, z - 4) <= 2.3 ||
+            Math.hypot(x - 13, (z - 5) * 0.95) <= 2.0 ||
+            Math.hypot((x - 9) * 0.8, z - 13) <= 2.5;
+          type = isCore ? 'empty_land' : 'lowland_marsh';
+          elevation = isCore ? (x < 5 ? 2 : 1) : 0;
+        }
+      } else if (biome === 'lowland_valley') {
+        // Thung lũng trũng phù sa: đất trũng màu mỡ, suối hẹp uốn lượn & 2 dải gò cao ven biên
+        const streamCenter =
+          9 + Math.round(Math.sin((z + seedOffset) * 0.45) * 1.4);
+        const isRiver = x === streamCenter;
+        const isRidge = x <= 2 || x >= GRID_SIZE - 3;
+        if (isRiver) {
+          type = 'river_water';
+          elevation = -1;
+        } else if (isRidge) {
+          type = 'empty_land';
+          elevation = 1;
+        } else {
+          type = 'lowland_marsh';
+          elevation = 0;
+        }
+      } else if (biome === 'rocky_highland') {
+        // Cao nguyên đá cao: nền gò cao elevation = 2 miễn nhiễm ngập lụt + khe suối nhỏ ở rìa
+        const gorgeCenter = 14 + Math.round(Math.cos((z + seedOffset) * 0.35));
+        const isRiver = x === gorgeCenter;
+        const isTerrace = Math.abs(x - gorgeCenter) === 1;
+        if (isRiver) {
+          type = 'river_water';
+          elevation = -1;
+        } else if (isTerrace) {
+          type = 'empty_land';
+          elevation = 1;
+        } else {
+          type = 'empty_land';
+          elevation = 2;
+        }
+      } else {
+        // 'river_delta' (mặc định): Đồng bằng sông nước cân bằng (Sông trục Đông-Tây tại z = 11..12)
+        const riverRow = 11 + (Math.abs(seedOffset) % 2 === 1 ? 0 : 0);
+        const isRiver = z === riverRow || z === riverRow + 1;
+        const isNearRiver =
+          (z === riverRow - 1 || z === riverRow + 2) && !isRiver;
 
-      const elevation = isRiver ? -1 : isNearRiver ? 0 : x < 5 ? 2 : 1;
-      const landValue = isRiver
-        ? 0
-        : isNearRiver
-        ? BASE_MARSH_LAND_PRICE
-        : BASE_EMPTY_LAND_PRICE;
+        type = isRiver
+          ? 'river_water'
+          : isNearRiver
+          ? 'lowland_marsh'
+          : 'empty_land';
+        elevation = isRiver ? -1 : isNearRiver ? 0 : z <= 2 || x < 4 ? 2 : 1;
+      }
 
-      row.push({
-        x,
-        z,
-        type,
-        elevation,
-        landValue,
-        hasDrainage: false,
-        drainageRemainingDays: 0,
-        isFlooded: false,
-        sidewalkVendors: false,
-        disputeTurns: 0,
-        supplyRatio: 1.0,
-        level: 1,
-        constructionTotalDays: 0,
-        constructionRemainingDays: 0,
-        maxCapacity: 0,
-        currentOccupants: 0,
-        occupantsByTier: { unskilled: 0, skilled: 0, educated: 0 },
-        minimumWealthLevel: 'low',
-        requiredWorkers: { unskilled: 0, skilled: 0, educated: 0 },
-        assignedWorkers: { unskilled: 0, skilled: 0, educated: 0 },
-        lowEfficiencyMonths: 0,
-        localSupplyIndex: 100,
-      });
+      row.push(makeEmptyTile(x, z, type, elevation));
     }
     grid.push(row);
   }
 
   return grid;
+}
+
+export function createInitialGrid(seedOffset = 0): TileData[][] {
+  return createBiomeGrid('river_delta', seedOffset);
 }
 
 /**
@@ -580,13 +651,14 @@ export function canPlaceToolAtTile(
 
   if (
     tile.type === 'river_water' &&
-    !isRoadTile(targetType)
+    !isRoadTile(targetType) &&
+    targetType !== 'agr_farm'
   ) {
     return {
       allowed: false,
       isGhostBuilding: true,
       isColliding: false,
-      reason: 'Chỉ có thể xây cầu đường bộ qua sông.',
+      reason: 'Trên sông chỉ có thể xây cầu đường bộ hoặc Trang trại Thủy sản.',
     };
   }
 
@@ -607,7 +679,7 @@ export function canPlaceToolAtTile(
   }
 
   const bridgeSurcharge =
-    tile.type === 'river_water'
+    tile.type === 'river_water' && isRoadTile(targetType)
       ? targetType === 'road_alley'
         ? 0.12
         : 0.35
@@ -888,7 +960,12 @@ function initializeTileWithSpec(
   );
   tile.type = targetType;
   tile.instanceId = instanceId;
-  tile.customName = customName;
+  tile.customName =
+    targetType === 'agr_farm' && tile.elevation === -1
+      ? `Nuôi Trồng Thủy Sản #${Math.max(1, instanceSeq)}`
+      : customName;
+  tile.isUpgraded = false;
+  tile.level = 1;
   tile.constructionTotalDays = spec.constructionDays;
   tile.constructionRemainingDays = spec.constructionDays;
   tile.maxCapacity = spec.maxCapacity;
@@ -1251,6 +1328,8 @@ export function applyToolToTile(
     tile.localSupplyIndex = 100;
     tile.isReservedPublicLand = false;
     tile.reservedCostPaid = undefined;
+    tile.isUpgraded = false;
+    tile.level = 1;
     tile.landValue =
       tile.elevation === -1
         ? 0
@@ -1313,17 +1392,18 @@ export function applyToolToTile(
 
   if (
     tile.type === 'river_water' &&
-    !isRoadTile(activeTool as TileType)
+    !isRoadTile(activeTool as TileType) &&
+    activeTool !== 'agr_farm'
   ) {
     return {
       nextState: {
         ...state,
         selectedTile: { x, z },
         lastEventBanner:
-          'Trên sông Thịnh Vượng chỉ có thể quy hoạch cầu Đường (Hẻm [1], Đường Nhựa [2], Vành Đai [K] hoặc Cao Tốc [3]).',
+          'Trên mặt nước sông chỉ có thể quy hoạch cầu Đường (Hẻm [1], Nhựa [2], Vành Đai [K], Cao Tốc [3]) hoặc Nông-Thủy sản [7].',
       },
       success: false,
-      message: 'Chỉ có thể xây cầu đường bộ qua sông.',
+      message: 'Chỉ có thể xây cầu đường bộ hoặc thủy sản trên mặt nước.',
       costDelta: 0,
       effectType: 'error',
     };
@@ -1355,7 +1435,7 @@ export function applyToolToTile(
     };
   }
   const bridgeSurcharge =
-    tile.type === 'river_water'
+    tile.type === 'river_water' && isRoadTile(targetType)
       ? targetType === 'road_alley'
         ? 0.12
         : 0.35
@@ -1850,6 +1930,243 @@ export function mortgageReservedLand(
     success: true,
     message: `Giải ngân vay thế chấp +${formatVnd(principal, true)}`,
     costDelta: principal,
+    effectType: 'build',
+  };
+}
+
+export interface TileUpgradeInfo {
+  canUpgrade: boolean;
+  alreadyUpgraded: boolean;
+  costBillion: number;
+  buttonLabel: string;
+  upgradedTitle: string;
+  effectSummary: string;
+}
+
+/**
+ * Tính chi phí & thông tin nâng cấp tại chỗ cho:
+ * - IE01 (`util_power_water` -> Nhà máy Điện Nước): 45% * giá xây gốc + 10% * landValue + (100 - pci) * 0.01 Tỷ
+ * - IE02 (`agr_farm` -> Nông trường / Trang trại Thủy sản): 60% * giá xây gốc + 10% * landValue
+ */
+export function getTileUpgradeInfo(
+  tile: TileData,
+  pci: number
+): TileUpgradeInfo {
+  if (tile.type !== 'util_power_water' && tile.type !== 'agr_farm') {
+    return {
+      canUpgrade: false,
+      alreadyUpgraded: false,
+      costBillion: 0,
+      buttonLabel: '',
+      upgradedTitle: '',
+      effectSummary: '',
+    };
+  }
+
+  const alreadyUpgraded = Boolean(tile.isUpgraded);
+  if (tile.type === 'util_power_water') {
+    const baseCost = BUILDING_SPECS.util_power_water.costBillion;
+    const pciSurcharge = Math.max(0, 100 - pci) * 0.01;
+    const costBillion = Number(
+      (0.45 * baseCost + 0.1 * tile.landValue + pciSurcharge).toFixed(4)
+    );
+    return {
+      canUpgrade: !alreadyUpgraded && tile.constructionRemainingDays === 0,
+      alreadyUpgraded,
+      costBillion,
+      buttonLabel: 'Nâng cấp Nhà máy (1.000 hộ)',
+      upgradedTitle: 'Nhà máy Điện Nước',
+      effectSummary:
+        'Công suất 1.000 hộ dân & 60 công trình (gấp 4 lần trạm gốc)',
+    };
+  }
+
+  const baseCost = BUILDING_SPECS.agr_farm.costBillion;
+  const costBillion = Number(
+    (0.6 * baseCost + 0.1 * tile.landValue).toFixed(4)
+  );
+  const isWater = tile.elevation === -1;
+  return {
+    canUpgrade: !alreadyUpgraded && tile.constructionRemainingDays === 0,
+    alreadyUpgraded,
+    costBillion,
+    buttonLabel: isWater
+      ? 'Nâng cấp Trại Thủy sản'
+      : 'Nâng cấp Nông trường',
+    upgradedTitle: isWater ? 'Trang trại Thủy sản' : 'Nông trường',
+    effectSummary:
+      '+70% sản lượng cơ bản, nuôi 306 dân & tăng lên 35 nhân sự',
+  };
+}
+
+export function upgradeTileInPlace(
+  state: CityGameState,
+  x: number,
+  z: number
+): ToolActionResult {
+  if (z < 0 || z >= state.grid.length || x < 0 || x >= state.grid[0].length) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Tọa độ không hợp lệ.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const sourceTile = state.grid[z][x];
+  if (
+    sourceTile.type !== 'util_power_water' &&
+    sourceTile.type !== 'agr_farm'
+  ) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Công trình này chưa hỗ trợ nâng cấp tại chỗ.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  if (sourceTile.constructionRemainingDays > 0) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Cần chờ công trình hoàn thiện thi công trước khi nâng cấp!',
+      },
+      success: false,
+      message: 'Công trình đang thi công.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  if (sourceTile.isUpgraded) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Công trình này đã được nâng cấp lên cấp tối đa.',
+      },
+      success: false,
+      message: 'Công trình đã nâng cấp trước đó.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const info = getTileUpgradeInfo(sourceTile, state.metrics.pci);
+  if (state.treasury < info.costBillion) {
+    return {
+      nextState: {
+        ...state,
+        selectedTile: { x, z },
+        lastEventBanner: `Ngân sách không đủ! Cần ${formatVnd(info.costBillion, true)} để ${info.buttonLabel} tại (${x + 1}, ${z + 1}).`,
+      },
+      success: false,
+      message: 'Ngân sách không đủ',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const nextGrid = state.grid.map((row) =>
+    row.map((cell) => ({
+      ...cell,
+      occupantsByTier: { ...cell.occupantsByTier },
+      requiredWorkers: { ...cell.requiredWorkers },
+      assignedWorkers: { ...cell.assignedWorkers },
+      citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+    }))
+  );
+  const tile = nextGrid[z][x];
+  tile.isUpgraded = true;
+  tile.level = 2;
+  const seqSuffix = tile.customName?.match(/#\d+/)?.[0] ?? '';
+  tile.customName = `${info.upgradedTitle}${seqSuffix ? ` ${seqSuffix}` : ''}`;
+
+  if (tile.type === 'agr_farm') {
+    tile.requiredWorkers = { unskilled: 26, skilled: 7, educated: 2 };
+  }
+
+  tile.landValue = Number(
+    Math.min(180, tile.landValue + Math.max(0.05, info.costBillion * 0.45)).toFixed(3)
+  );
+  recalculateGridLandValues(nextGrid);
+
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
+  const nextTreasury = Number((state.treasury - info.costBillion).toFixed(4));
+
+  const tradeSummary =
+    state.unlockedRegions.length >= 2 && (state.tradeRoutes?.length ?? 0) > 0
+      ? calculateRegionalTradeSummary(
+          nextRegionGrids,
+          state.unlockedRegions,
+          state.tradeRoutes,
+          state.policies,
+          state.season,
+          state.activeConcertMonths,
+          nextTreasury,
+          state.crisisMonthsElapsed,
+          state.difficulty
+        )
+      : null;
+
+  const nextMetrics = calculateMacroEconomy(
+    nextGrid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    nextTreasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    tradeSummary?.perRegionBonuses[regKey]
+  );
+
+  const ledgerEntry: LedgerEntry = {
+    id: `UPG-Y${state.year}-M${state.month}-D${state.day}-${x + 1}x${z + 1}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: `Nâng cấp ${info.upgradedTitle} tại (${x + 1}, ${z + 1}): -${formatVnd(info.costBillion, true)} · ${info.effectSummary}`,
+    totalRevenue: 0,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: info.costBillion,
+    buildingMaintenanceCost: info.costBillion,
+    infraMaintenanceCost: 0,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: 0,
+    monthlyBankNet: 0,
+    netIncome: Number((-info.costBillion).toFixed(4)),
+    treasuryAfter: nextTreasury,
+    roadAndDrainageTileCount: 0,
+    activeEntityCount: 1,
+    entityBreakdown: [],
+  };
+  const nextGlobalLedger = [...(state.globalLedger ?? []), ledgerEntry].slice(-60);
+  GlobalLedger.length = 0;
+  GlobalLedger.push(...nextGlobalLedger);
+
+  return {
+    nextState: {
+      ...state,
+      treasury: nextTreasury,
+      bestPci: Math.max(state.bestPci, nextMetrics.pci),
+      selectedTile: { x, z },
+      grid: nextGrid,
+      regionGrids: nextRegionGrids,
+      metrics: nextMetrics,
+      globalLedger: nextGlobalLedger,
+      lastEventBanner: `Đã nâng cấp thành công ${tile.customName} tại (${x + 1}, ${z + 1}) (-${formatVnd(info.costBillion, true)}) · ${info.effectSummary}.`,
+    },
+    success: true,
+    message: `Đã nâng cấp ${info.upgradedTitle}`,
+    costDelta: -info.costBillion,
     effectType: 'build',
   };
 }

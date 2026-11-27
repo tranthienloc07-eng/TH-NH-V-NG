@@ -7,17 +7,20 @@ import {
   getRicePaddySeasonPalette,
 } from './productionVisuals';
 import {
+  addInterRegionTradeRoute,
   applyToolToTile,
   BUILDING_SPECS,
   calculateLandClearanceCost,
   calculateLocalSupplyIndex,
   calculateMacroEconomy,
+  calculateRegionalTradeSummary,
   canPlaceToolAtTile,
   canRoadsConnect,
   computeCityLevel,
   computeTileEconomics,
   continueEndlessAfterVictory,
   createBankDeposit,
+  createBiomeGrid,
   createInitialGameState,
   detectGhostCollision,
   DEFAULT_DAY_TICK_MS,
@@ -29,12 +32,14 @@ import {
   getLoanInterestRateByPci,
   getRoadConnections,
   getTileDetailedReport,
+  getTileUpgradeInfo,
   GlobalLedger,
   hasPlayerActuallyPlayed,
   isPolicyUnlockedAtLevel,
   isToolUnlockedAtLevel,
   markSettlementReportRead,
   MAX_DAY_TICK_MS,
+  MAX_REGIONS,
   MIN_DAY_TICK_MS,
   mortgageReservedLand,
   ONBOARDING_QUESTS,
@@ -51,6 +56,7 @@ import {
   TOOLS,
   triggerShowbizConcert,
   unreservePublicLand,
+  upgradeTileInPlace,
   withdrawDepositEarly,
 } from './rules';
 import { computeCameraAmbienceProfile, soundEngine } from './audio';
@@ -2090,6 +2096,197 @@ test('27. GV-05 river cable-stayed/civic bridges, vehicle ramp elevation & pitch
     soundEngine.playFloodWarning();
     soundEngine.playOverloadBuzz();
   });
+});
+
+test('28. IE01/IE02 Upgrades & Water Aquaculture, Happiness Penalty Cap <= 25, EA01 Advisor Precision, CE01/CE03 5-Region Biomes, CE02 Trade & GV08 Priority Routes', () => {
+  let state = createInitialGameState(true, 'easy');
+  state.treasury = 500;
+
+  for (let x = 2; x <= 14; x++) {
+    state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+    state.grid[5][x].constructionRemainingDays = 0;
+  }
+  for (let z = 6; z <= 10; z++) {
+    state = applyToolToTile(state, 5, z, 'road_urban').nextState;
+    state.grid[z][5].constructionRemainingDays = 0;
+  }
+
+  // Populate residential tile first so util_power_water & agr_farm have active workers
+  state = applyToolToTile(state, 4, 4, 'res_mid').nextState;
+  state.grid[4][4].constructionRemainingDays = 0;
+  state.grid[4][4].currentOccupants = 120;
+  state.grid[4][4].occupantsByTier = { unskilled: 80, skilled: 30, educated: 10 };
+
+  // 1) IE01: Upgrade util_power_water -> 1,000 pop / 60 buildings
+  state = applyToolToTile(state, 6, 4, 'util_power_water').nextState;
+  state.grid[4][6].constructionRemainingDays = 0;
+  state.metrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0, state.difficulty);
+  assert.equal(state.metrics.utilityCapacityPop, 250);
+  assert.equal(state.metrics.utilityCapacityBuildings, 20);
+
+  const utilUpgradeInfo = getTileUpgradeInfo(state.grid[4][6], state.metrics.pci);
+  assert.equal(utilUpgradeInfo.canUpgrade, true);
+  assert.equal(utilUpgradeInfo.buttonLabel, 'Nâng cấp Nhà máy (1.000 hộ)');
+  const expectedUtilCost = Number(
+    (
+      BUILDING_SPECS.util_power_water.costBillion * 0.45 +
+      state.grid[4][6].landValue * 0.1 +
+      Math.max(0, 100 - state.metrics.pci) * 0.01
+    ).toFixed(4)
+  );
+  assert.equal(utilUpgradeInfo.costBillion, expectedUtilCost);
+
+  const utilUpgradeRes = upgradeTileInPlace(state, 6, 4);
+  assert.equal(utilUpgradeRes.success, true);
+  state = utilUpgradeRes.nextState;
+  assert.equal(state.grid[4][6].isUpgraded, true);
+  assert.equal(state.metrics.utilityCapacityPop, 1000);
+  assert.equal(state.metrics.utilityCapacityBuildings, 60);
+
+  // 2) IE02: agr_farm on river_water (elevation === -1) & upgrade (+70% output, 35 workers, 306 food)
+  assert.equal(state.grid[11][6].type, 'river_water');
+  assert.equal(state.grid[11][6].elevation, -1);
+  const waterFarmCheck = canPlaceToolAtTile(state, 6, 11, 'agr_farm');
+  assert.equal(waterFarmCheck.allowed, true);
+  const waterFarmBuild = applyToolToTile(state, 6, 11, 'agr_farm');
+  assert.equal(waterFarmBuild.success, true);
+  state = waterFarmBuild.nextState;
+  assert.equal(state.grid[11][6].type, 'agr_farm');
+  assert.equal(state.grid[11][6].elevation, -1);
+  state.grid[11][6].constructionRemainingDays = 0;
+
+  state.metrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0, state.difficulty);
+  assert.equal(state.metrics.foodCapacityPop, 180);
+
+  const farmUpgradeInfo = getTileUpgradeInfo(state.grid[11][6], state.metrics.pci);
+  assert.equal(farmUpgradeInfo.canUpgrade, true);
+  assert.equal(farmUpgradeInfo.buttonLabel, 'Nâng cấp Trại Thủy sản');
+  const farmUpgradeRes = upgradeTileInPlace(state, 6, 11);
+  assert.equal(farmUpgradeRes.success, true);
+  state = farmUpgradeRes.nextState;
+  assert.equal(state.grid[11][6].isUpgraded, true);
+  const upgradedReq = state.grid[11][6].requiredWorkers;
+  assert.equal(upgradedReq.unskilled + upgradedReq.skilled + upgradedReq.educated, 35);
+  assert.equal(state.metrics.foodCapacityPop, 306);
+
+  // 3) Happiness Penalty Cap <= 25 for staff shortages + EA01 Diagnostics
+  let capState = createInitialGameState(true, 'easy');
+  capState.treasury = 500;
+  capState.policies.welfareLevel = 90;
+  for (let x = 1; x <= 16; x++) {
+    capState = applyToolToTile(capState, x, 5, 'road_urban').nextState;
+    capState.grid[5][x].constructionRemainingDays = 0;
+  }
+  capState = applyToolToTile(capState, 1, 4, 'util_power_water').nextState;
+  capState.grid[4][1].constructionRemainingDays = 0;
+  for (let x = 2; x <= 16; x++) {
+    capState = applyToolToTile(capState, x, 4, 'ind_food').nextState;
+    capState.grid[4][x].constructionRemainingDays = 0;
+  }
+  capState.metrics = calculateMacroEconomy(capState.grid, capState.policies, 'dry', 0, capState.treasury, 0, capState.difficulty);
+  assert.ok(capState.metrics.staffShortageBuildings >= 15);
+  assert.ok(capState.metrics.happiness > 45, `Expected happiness > 45 thanks to <=25 cap + high welfare, got ${capState.metrics.happiness}`);
+
+  // EA01: Force utility overload (with active un-upgraded IE01 station) & low happiness with welfareLevel = 80
+  capState = applyToolToTile(capState, 2, 6, 'res_mid').nextState;
+  capState.grid[6][2].constructionRemainingDays = 0;
+  capState.grid[6][2].currentOccupants = 300;
+  capState.grid[6][2].occupantsByTier = { unskilled: 200, skilled: 70, educated: 30 };
+  capState.metrics = calculateMacroEconomy(capState.grid, { ...capState.policies, welfareLevel: 80 }, 'high_tide', 0, capState.treasury, 0, capState.difficulty);
+  capState.metrics.happiness = 32;
+  const eaBriefing = generateCityAdvisorBriefing({
+    ...capState,
+    policies: { ...capState.policies, welfareLevel: 80 },
+    cityLevel: 1,
+  });
+  assert.ok(
+    eaBriefing.diagnostics.some((d) => d.includes('Quá tải Điện/Nước') && d.includes('IE01')),
+    'Expected exact IE01 upgrade & shortfall diagnostic during utility overload'
+  );
+  assert.equal(
+    eaBriefing.recommendations.some((r) => r.policyKey === 'welfareLevel'),
+    false,
+    'Advisor must NEVER recommend raising welfare when welfareLevel >= 75'
+  );
+
+  // 4) CE01 + CE03: Max 5 Regions & Biome Terrain Generation
+  const archGrid = createBiomeGrid('archipelago', 1);
+  const rockyGrid = createBiomeGrid('rocky_highland', 2);
+  let archWaterCount = 0;
+  let rockyElev2Count = 0;
+  for (let z = 0; z < archGrid.length; z++) {
+    for (let x = 0; x < archGrid[z].length; x++) {
+      if (archGrid[z][x].type === 'river_water') archWaterCount += 1;
+      if (rockyGrid[z][x].elevation === 2) rockyElev2Count += 1;
+    }
+  }
+  assert.ok(archWaterCount > 60, `Expected archipelago biome to have abundant water tiles, got ${archWaterCount}`);
+  assert.ok(rockyElev2Count > 60, `Expected rocky_highland biome to have elevated highland tiles, got ${rockyElev2Count}`);
+
+  let multiState = createInitialGameState(true, 'easy');
+  multiState.treasury = 900;
+  multiState.endlessMode = true;
+  for (let i = 0; i < 3; i++) {
+    multiState.grid[4][2 + i].type = 'res_high';
+    multiState.grid[4][2 + i].constructionRemainingDays = 0;
+    multiState.grid[4][2 + i].currentOccupants = 500;
+    multiState.grid[4][2 + i].occupantsByTier = { unskilled: 0, skilled: 200, educated: 300 };
+  }
+  multiState.regionGrids['4,4'] = multiState.grid;
+  multiState.metrics = calculateMacroEconomy(multiState.grid, multiState.policies, multiState.season, 0, multiState.treasury, 0, multiState.difficulty);
+  multiState = selectOrUnlockRegion(multiState, 5, 4, 'archipelago').nextState;
+  multiState = selectOrUnlockRegion(multiState, 3, 4, 'lowland_valley').nextState;
+  multiState = selectOrUnlockRegion(multiState, 6, 4, 'rocky_highland').nextState;
+  multiState = selectOrUnlockRegion(multiState, 2, 4, 'river_delta').nextState;
+  assert.equal(multiState.unlockedRegions.length, MAX_REGIONS);
+  const sixthRes = selectOrUnlockRegion(multiState, 7, 4, 'river_delta');
+  assert.ok(sixthRes.error?.includes('5'));
+  assert.equal(sixthRes.nextState.unlockedRegions.length, MAX_REGIONS);
+
+  // 5) CE02: Surplus-safe Inter-Regional Trade
+  multiState = selectOrUnlockRegion(multiState, 5, 4).nextState;
+  multiState = applyToolToTile(multiState, 5, 5, 'road_urban').nextState;
+  multiState.grid[5][5].constructionRemainingDays = 0;
+  multiState = applyToolToTile(multiState, 5, 4, 'util_power_water').nextState;
+  multiState.grid[4][5].constructionRemainingDays = 0;
+  multiState = upgradeTileInPlace(multiState, 5, 4).nextState;
+  multiState = applyToolToTile(multiState, 5, 6, 'res_mid').nextState;
+  multiState.grid[6][5].constructionRemainingDays = 0;
+  multiState.grid[6][5].currentOccupants = 100;
+  multiState.grid[6][5].occupantsByTier = { unskilled: 50, skilled: 30, educated: 20 };
+  multiState = selectOrUnlockRegion(multiState, 4, 4).nextState;
+
+  const tradeAdd = addInterRegionTradeRoute(multiState, '5,4', '4,4', 'power_water');
+  assert.equal(tradeAdd.success, true);
+  multiState = tradeAdd.nextState;
+  const tradeSummary = calculateRegionalTradeSummary(
+    multiState.regionGrids,
+    multiState.unlockedRegions,
+    multiState.tradeRoutes ?? [],
+    multiState.policies,
+    multiState.season,
+    multiState.activeConcertMonths,
+    multiState.treasury,
+    multiState.crisisMonthsElapsed,
+    multiState.difficulty
+  );
+  assert.equal(tradeSummary.perRegionBonuses['4,4'].importedPowerPop, 400);
+  assert.equal(tradeSummary.perRegionBonuses['4,4'].importedPowerBuildings, 25);
+  assert.ok(tradeSummary.totalTradeImportFee > 0);
+
+  // 6) GV08: Distinct priority routes (bus -> res<->com, truck -> agr/ind<->com_market/gateway)
+  let trafficState = createInitialGameState(true, 'easy');
+  trafficState.treasury = 500;
+  for (let x = 2; x <= 10; x++) {
+    trafficState = applyToolToTile(trafficState, x, 5, 'road_urban').nextState;
+  }
+  trafficState = applyToolToTile(trafficState, 2, 4, 'res_mid').nextState;
+  trafficState = applyToolToTile(trafficState, 6, 4, 'com_mall').nextState;
+  trafficState = applyToolToTile(trafficState, 9, 4, 'agr_farm').nextState;
+  trafficState = applyToolToTile(trafficState, 10, 6, 'com_market').nextState;
+  const gv08Routes = generateVehicleRoutesFromGrid(trafficState.grid);
+  assert.ok(gv08Routes.some((r) => r.kind === 'bus'));
+  assert.ok(gv08Routes.some((r) => r.kind === 'truck'));
 });
 
 

@@ -188,6 +188,7 @@ export interface TileData {
   disputeTurns: number;     // Số tháng chậm tiến độ do khiếu kiện đền bù thấp
   supplyRatio: number;      // Tỷ lệ nhận đủ hàng từ chuỗi cung ứng (0.0 - 1.0)
   level: number;
+  isUpgraded?: boolean;     // Đã nâng cấp tại chỗ (IE01: Nhà máy Điện Nước 1.000 hộ | IE02: Nông trường / Trang trại Thủy sản +70%)
 
   // --- Định danh Thực thể & Thuộc tính Tài chính (Entity Identity & Accounting) ---
   instanceId?: string;      // InstanceID duy nhất (ví dụ: "BLD-001")
@@ -333,12 +334,13 @@ export interface MacroMetrics {
   utilityActiveStations?: number;       // Số trạm Điện/Nước hoàn thiện và có nhân sự
   utilityCapacityPop?: number;          // Công suất cấp điện/nước tối đa cho dân cư (250 dân / trạm)
   utilityCapacityBuildings?: number;    // Công suất cấp điện/nước tối đa cho công trình (20 công trình / trạm)
+  utilityDemandPop?: number;            // Tổng dân số đang tiêu thụ điện/nước
   utilityDemandBuildings?: number;      // Số công trình đang tiêu thụ điện/nước
   utilityLoadPercent?: number;          // Tỷ lệ tải hệ thống Điện/Nước (%)
   isUtilityOverloaded?: boolean;        // Đang quá tải Điện/Nước (utilityLoadPercent > 100%)
   hasActivePublicAdmin?: boolean;       // Thành phố có UBND hoạt động đủ nhân sự hay không
   taxCollectionEfficiencyPercent?: number; // Hiệu lực thu thuế (100% khi có UBND đủ nhân sự, 88% khi thất thoát 12%)
-  foodSupplyPercent?: number;           // Tỷ lệ tự chủ lương thực từ agr_farm (180 dân / nông trại)
+  foodSupplyPercent?: number;           // Tỷ lệ tự chủ lương thực từ agr_farm (180 dân / nông trại, 306 nếu nâng cấp)
   foodCapacityPop?: number;             // Sức nuôi tối đa của các agr_farm đang hoạt động
   tollboothRevenue?: number;            // Doanh thu trạm thu phí BOT bù đắp phí bảo trì đường (Tỷ/tháng)
   transitUpkeep?: number;               // Chi phí trợ giá Bus / BRT (Tỷ/tháng)
@@ -350,6 +352,11 @@ export interface MacroMetrics {
   monthlyLandUseRevenue?: number;       // Tiền sử dụng đất 1 lần thu trong tháng (Tỷ/tháng)
   monthlyBankNet?: number;              // Dòng tiền ngân hàng dự kiến trong tháng (Tỷ/tháng)
   highLandValueResLowWithoutTransit?: number; // Số ô res_low tại vùng giá đất > 8 Tỷ nhưng chưa bật Bus/BRT
+  tradePowerPopBonus?: number;          // Công suất Điện/Nước dân cư nhận qua giao thương liên vùng (CE02)
+  tradePowerBuildingsBonus?: number;    // Công suất Điện/Nước công trình nhận qua giao thương liên vùng (CE02)
+  tradeSupplyChainBonus?: number;       // Điểm cộng Chuỗi cung ứng từ giao thương Nông/CN liên vùng (CE02)
+  tradeExportRevenue?: number;          // Doanh thu xuất khẩu liên vùng đã tính thuế (Tỷ/tháng)
+  tradeImportFee?: number;              // Phí vận chuyển giao thương liên vùng (Tỷ/tháng)
 }
 
 export interface BuildingFinancialPreview {
@@ -405,10 +412,27 @@ export interface RunSnapshot {
   socialStability: number;
 }
 
+export type RegionBiome =
+  | 'river_delta'
+  | 'archipelago'
+  | 'lowland_valley'
+  | 'rocky_highland';
+
+export type TradeResourceType = 'power_water' | 'agri' | 'industry';
+
+export interface InterRegionTradeRoute {
+  id: string;
+  fromRegionKey: string;
+  toRegionKey: string;
+  resourceType: TradeResourceType;
+  active: boolean;
+}
+
 export interface RegionSector {
-  rx: number; // 0..8 trên lưới 9x9
-  rz: number; // 0..8 trên lưới 9x9
+  rx: number; // Tọa độ vùng trên bản đồ
+  rz: number;
   name: string;
+  biome?: RegionBiome;
   unlocked: boolean;
   population: number;
   grid: TileData[][];
@@ -447,9 +471,11 @@ export interface CityGameState {
   activeConcertMonths: number;
   selectedTool: ToolId;
   selectedTile: { x: number; z: number } | null;
-  activeRegion: { rx: number; rz: number }; // Tọa độ trên bản đồ vùng 9x9
-  unlockedRegions: string[];                // Danh sách khóa "rx,rz" đã mở
+  activeRegion: { rx: number; rz: number }; // Tọa độ vùng đang điều hành (mặc định 4,4)
+  unlockedRegions: string[];                // Danh sách khóa "rx,rz" đã mở (tối đa MAX_REGIONS = 5)
+  regionBiomes?: Record<string, RegionBiome>; // Quần xã địa hình của từng vùng đã mở
   regionGrids: Record<string, TileData[][]>;
+  tradeRoutes?: InterRegionTradeRoute[];  // Các tuyến giao thương liên vùng (CE02)
   grid: TileData[][];
   policies: MacroPolicies;
   metrics: MacroMetrics;
@@ -512,6 +538,8 @@ export interface AdvisorRecommendation {
   policyKey?: keyof MacroPolicies;
   policyValue?: number | boolean | CompensationLevel | TransitLevel | SidewalkPolicy;
   drawerTab?: 'economy' | 'traffic';
+  locked?: boolean;
+  requiredUnlockLabel?: string;
 }
 
 export interface AdvisorBriefing {

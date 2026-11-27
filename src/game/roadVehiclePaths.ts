@@ -838,31 +838,85 @@ export function generateVehicleRoutesFromGrid(
         (t) => t.type === 'road_highway' || t.type === 'road_ring'
       );
       const maxRoutesForComponent =
-        component.length >= 10 ? 3 : component.length >= 5 ? 2 : 1;
+        component.length >= 16
+          ? 4
+          : component.length >= 10
+          ? 3
+          : component.length >= 5
+          ? 2
+          : 1;
+
+      const isRoadAdjacentTo = (
+        roadTile: TileData,
+        types: TileData['type'][]
+      ): boolean => {
+        for (const d of CARDINAL_DIRS) {
+          const nb = grid[roadTile.z + d.dz]?.[roadTile.x + d.dx];
+          if (nb && types.includes(nb.type)) return true;
+        }
+        return false;
+      };
+
+      const resAdjRoads = component.filter((t) =>
+        isRoadAdjacentTo(t, ['res_low', 'res_mid', 'res_high'])
+      );
+      const comAdjRoads = component.filter((t) =>
+        isRoadAdjacentTo(t, [
+          'com_street',
+          'com_market',
+          'com_mall',
+          'com_office',
+        ])
+      );
+      const cargoOriginRoads = component.filter((t) =>
+        isRoadAdjacentTo(t, [
+          'agr_farm',
+          'ind_food',
+          'ind_factory',
+          'ind_fdi',
+        ])
+      );
+      const cargoDestRoads = component.filter((t) =>
+        isRoadAdjacentTo(t, [
+          'com_market',
+          'com_mall',
+          'gateway_port',
+          'gateway_station',
+        ])
+      );
 
       const usedPairKeys = new Set<string>();
       const primaryInteriorPenalty = new Set<string>();
 
       for (let rIdx = 0; rIdx < maxRoutesForComponent; rIdx++) {
-        // Xác định loại xe ưu tiên theo chính sách transitLevel và banTrucksInResidential
-        let desiredKind: 'motorbike' | 'bus' | 'truck' = hasHighwayOrRing
-          ? rIdx === 0
+        // GV08: Xác định loại xe ưu tiên theo tuyến thực tế (Bus: dân cư <-> thương mại; Truck: nông/CN <-> chợ/mall/cảng)
+        const hasBusDemand = resAdjRoads.length > 0 && comAdjRoads.length > 0;
+        const hasTruckDemand =
+          cargoOriginRoads.length > 0 && cargoDestRoads.length > 0;
+
+        let desiredKind: 'motorbike' | 'bus' | 'truck' =
+          hasTruckDemand && rIdx === 0
             ? 'truck'
-            : 'bus'
-          : transitLevel >= 2
-          ? 'bus'
-          : transitLevel === 1
-          ? rIdx === 0 || component.length >= 4
+            : hasBusDemand && rIdx <= 1
             ? 'bus'
-            : 'motorbike'
-          : component.length >= 5 && rIdx === 1
-          ? 'bus'
-          : 'motorbike';
+            : hasHighwayOrRing
+            ? rIdx === 0
+              ? 'truck'
+              : 'bus'
+            : transitLevel >= 2
+            ? 'bus'
+            : transitLevel === 1
+            ? rIdx === 0 || component.length >= 4
+              ? 'bus'
+              : 'motorbike'
+            : component.length >= 5 && rIdx === 1
+            ? 'bus'
+            : 'motorbike';
 
         const startAnchor =
           candidateAnchors[rIdx % candidateAnchors.length] ?? component[0];
 
-        // Chọn điểm đích (goal) trong cùng component có khoảng cách xa nhất từ startAnchor
+        // Chọn điểm đích (goal) trong cùng component có khoảng cách xa nhất & khớp ngữ nghĩa Bus/Truck
         let bestPath: RoadNodeCoord[] | null = null;
         let bestScore = -1;
 
@@ -872,15 +926,45 @@ export function generateVehicleRoutesFromGrid(
           let chosenPath: RoadNodeCoord[] | null = null;
           let chosenScore = -1;
 
-          const startCandidates =
-            banTrucksInResidential && vehKind === 'truck'
-              ? component.filter(
+          let startPool: TileData[] = [startAnchor];
+          if (vehKind === 'bus' && resAdjRoads.length > 0) {
+            startPool = [resAdjRoads[rIdx % resAdjRoads.length], startAnchor];
+          } else if (vehKind === 'truck' && cargoOriginRoads.length > 0) {
+            const validOrigins = banTrucksInResidential
+              ? cargoOriginRoads.filter(
                   (t) => !isRoadRestrictedForTruck(grid, t.x, t.z)
                 )
-              : [startAnchor];
+              : cargoOriginRoads;
+            if (validOrigins.length > 0) {
+              startPool = [validOrigins[rIdx % validOrigins.length]];
+            }
+          }
 
-          const effectiveStart = startCandidates[0];
+          const startCandidates =
+            banTrucksInResidential && vehKind === 'truck'
+              ? startPool.filter(
+                  (t) => !isRoadRestrictedForTruck(grid, t.x, t.z)
+                )
+              : startPool;
+
+          const fallbackStart =
+            banTrucksInResidential && vehKind === 'truck'
+              ? component.find(
+                  (t) => !isRoadRestrictedForTruck(grid, t.x, t.z)
+                )
+              : startAnchor;
+
+          const effectiveStart = startCandidates[0] ?? fallbackStart;
           if (!effectiveStart) return null;
+
+          const preferredGoalSet = new Set<string>(
+            (vehKind === 'bus'
+              ? comAdjRoads
+              : vehKind === 'truck'
+              ? cargoDestRoads
+              : []
+            ).map((g) => nodeKey(g.x, g.z))
+          );
 
           for (const goalCandidate of component) {
             if (
@@ -924,7 +1008,13 @@ export function generateVehicleRoutesFromGrid(
               const isEndpointGoal = endpoints.some(
                 (e) => e.x === goalCandidate.x && e.z === goalCandidate.z
               );
-              const score = path.length + (isEndpointGoal ? 1.5 : 0);
+              const isSemanticGoal = preferredGoalSet.has(
+                nodeKey(goalCandidate.x, goalCandidate.z)
+              );
+              const score =
+                path.length +
+                (isEndpointGoal ? 1.5 : 0) +
+                (isSemanticGoal ? 8 : 0);
               if (score > chosenScore) {
                 chosenScore = score;
                 chosenPath = path;

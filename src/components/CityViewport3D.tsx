@@ -187,6 +187,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     gameState.grid,
     gameState.season,
     gameState.metrics.utilityLoadPercent,
+    Math.floor((gameState.metrics.population || 0) / 250),
     gameState.policies.transitLevel,
     gameState.policies.banTrucksInResidential,
     heatmapMode,
@@ -784,6 +785,47 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       polygonOffsetUnits: -1,
     });
 
+    const floodBeaconGroups: THREE.Group[][] = [];
+    interface ActiveFloodBeacon {
+      diamond: THREE.Mesh;
+      halo: THREE.Mesh;
+      baseY: number;
+      phase: number;
+    }
+    const floodBeaconEntries: (ActiveFloodBeacon | null)[][] = [];
+    let activeFloodBeacons: ActiveFloodBeacon[] = [];
+    const floodBeaconFrameGeo = new THREE.RingGeometry(
+      TILE_WORLD_SIZE * 0.43,
+      TILE_WORLD_SIZE * 0.485,
+      4
+    );
+    floodBeaconFrameGeo.rotateX(-Math.PI / 2);
+    floodBeaconFrameGeo.rotateY(Math.PI / 4);
+    const floodBeaconDiamondGeo = new THREE.OctahedronGeometry(0.28, 0);
+    const floodBeaconHaloGeo = new THREE.RingGeometry(0.24, 0.36, 16);
+    floodBeaconHaloGeo.rotateX(-Math.PI / 2);
+    const floodBeaconFrameMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const floodBeaconDiamondMat = new THREE.MeshStandardMaterial({
+      color: 0xf43f5e,
+      emissive: 0xef4444,
+      emissiveIntensity: 1.45,
+      roughness: 0.2,
+      metalness: 0.25,
+    });
+    const floodBeaconHaloMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
     // Khung viền & cọc mốc màu xanh ngọc (0x06b6d4) cho các ô đã khoanh Quỹ Đất Công
     const reservedBorderGeo = new THREE.RingGeometry(
       TILE_WORLD_SIZE * 0.42,
@@ -883,6 +925,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     for (let z = 0; z < GRID_SIZE; z++) {
       tileBaseMeshes[z] = [];
       floodWaterMeshes[z] = [];
+      floodBeaconGroups[z] = [];
+      floodBeaconEntries[z] = [];
       reservedMarkerGroups[z] = [];
       for (let x = 0; x < GRID_SIZE; x++) {
         const wx = x * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
@@ -901,6 +945,27 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         floodMesh.visible = false;
         boardGroup.add(floodMesh);
         floodWaterMeshes[z][x] = floodMesh;
+
+        // GV09: Đèn hiệu ngập nổi (khung viền cyan + kim cương đỏ-cyan lơ lửng phía trên nóc công trình)
+        const fBeaconGroup = new THREE.Group();
+        const fFrame = new THREE.Mesh(floodBeaconFrameGeo, floodBeaconFrameMat);
+        fFrame.position.y = 0.03;
+        fBeaconGroup.add(fFrame);
+        const fDiamond = new THREE.Mesh(
+          floodBeaconDiamondGeo,
+          floodBeaconDiamondMat
+        );
+        fDiamond.position.y = 0.85;
+        fBeaconGroup.add(fDiamond);
+        const fHalo = new THREE.Mesh(floodBeaconHaloGeo, floodBeaconHaloMat);
+        fHalo.position.y = 0.57;
+        fBeaconGroup.add(fHalo);
+        fBeaconGroup.position.set(wx, 0, wz);
+        fBeaconGroup.visible = false;
+        fBeaconGroup.userData = { frame: fFrame, diamond: fDiamond, halo: fHalo };
+        boardGroup.add(fBeaconGroup);
+        floodBeaconGroups[z][x] = fBeaconGroup;
+        floodBeaconEntries[z][x] = null;
 
         const markerGroup = new THREE.Group();
         const borderMesh = new THREE.Mesh(reservedBorderGeo, reservedCyanMat);
@@ -936,6 +1001,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       reflectiveWater.visible = isHigh;
       renderer.shadowMap.enabled = !isSoftwareGl && isHigh;
       keyLight.castShadow = !isSoftwareGl && isHigh;
+      if (sceneRebuildRef.current) {
+        sceneRebuildRef.current(stateRef.current.grid, stateRef.current.season);
+      }
     };
 
     const reticleGeo = new THREE.RingGeometry(
@@ -1607,10 +1675,37 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     };
 
     let lastRoadNetworkSignature = '';
+    const countEconomicAndCommercialTiles = (grid: TileData[][]): number => {
+      let count = 0;
+      for (let z = 0; z < GRID_SIZE; z++) {
+        for (let x = 0; x < GRID_SIZE; x++) {
+          const t = grid[z][x].type;
+          if (
+            t === 'com_market' ||
+            t === 'com_mall' ||
+            t === 'com_office' ||
+            t === 'ind_food' ||
+            t === 'ind_factory' ||
+            t === 'ind_fdi' ||
+            t === 'agr_farm'
+          ) {
+            count += 1;
+          }
+        }
+      }
+      return count;
+    };
+
     const computeRoadNetworkSignature = (grid: TileData[][]): string => {
       const pol = stateRef.current.policies;
+      const popBucket = Math.floor(
+        (stateRef.current.metrics.population || 0) / 250
+      );
+      const econCount = countEconomicAndCommercialTiles(grid);
+      const qualityCapMode =
+        isTouch || graphicQualityRef.current === 'medium' ? 1 : 0;
       const parts: string[] = [
-        `tr:${pol.transitLevel ?? 0}|bt:${pol.banTrucksInResidential ? 1 : 0}`,
+        `tr:${pol.transitLevel ?? 0}|bt:${pol.banTrucksInResidential ? 1 : 0}|pb:${popBucket}|ec:${econCount}|qm:${qualityCapMode}`,
       ];
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
@@ -1641,13 +1736,42 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         banTrucksInResidential: pol.banTrucksInResidential,
         transitLevel: pol.transitLevel,
       });
-      for (const route of routes) {
-        const vehicleCountOnRoute = route.totalLength >= 28 ? 2 : 1;
-        for (let vIdx = 0; vIdx < vehicleCountOnRoute; vIdx++) {
-          let initialDist = vIdx === 0 ? 0 : route.totalLength * 0.36;
+      if (routes.length === 0) {
+        container.dataset.activeVehicleCount = '0';
+        return;
+      }
+
+      const population = stateRef.current.metrics.population || 0;
+      const econCount = countEconomicAndCommercialTiles(grid);
+      const isMediumOrTouch =
+        isTouch || graphicQualityRef.current === 'medium';
+      const maxVehiclesCap = isMediumOrTouch ? 18 : 34;
+      const desiredTotalVehicles = Math.min(
+        maxVehiclesCap,
+        Math.max(
+          routes.length,
+          Math.round(routes.length + population / 320 + econCount * 0.45)
+        )
+      );
+
+      // Phân bổ tỷ lệ theo dân số & công trình kinh tế vòng tròn qua các tuyến
+      let spawnedCount = 0;
+      let pass = 0;
+      while (spawnedCount < desiredTotalVehicles && pass < 3) {
+        let addedInPass = false;
+        for (let rIdx = 0; rIdx < routes.length; rIdx++) {
+          if (spawnedCount >= desiredTotalVehicles) break;
+          const route = routes[rIdx];
+          const maxPerRoute = route.totalLength >= 28 ? 3 : route.totalLength >= 16 ? 2 : 1;
+          if (pass >= maxPerRoute) continue;
+
+          let initialDist =
+            pass === 0
+              ? 0
+              : (route.totalLength * (pass * 0.34 + 0.08)) % route.totalLength;
           const agentRoute = {
             ...route,
-            id: `${route.id}_veh_${vIdx}`,
+            id: `${route.id}_veh_${pass}`,
           };
 
           for (let attempt = 0; attempt < 4; attempt++) {
@@ -1684,7 +1808,11 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             mesh,
             navAgent,
           });
+          spawnedCount += 1;
+          addedInPass = true;
         }
+        if (!addedInPass) break;
+        pass += 1;
       }
       container.dataset.activeVehicleCount = String(vehicles.length);
     };
@@ -1857,12 +1985,12 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             : '';
           const tileKey = `${x},${z}`;
           const tileSig = `${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
-            tile.isFlooded ? 1 : 0
-          }|${tile.hasDrainage ? 1 : 0}|${tile.isReservedPublicLand ? 1 : 0}|${
-            activeHeatmap === 'land_value' ? tile.landValue.toFixed(1) : ''
-          }|${tile.constructionRemainingDays}|${
-            tile.constructionTotalDays
-          }|${tile.sidewalkVendors ? 1 : 0}|${
+            tile.isUpgraded ? 1 : 0
+          }|${tile.isFlooded ? 1 : 0}|${tile.hasDrainage ? 1 : 0}|${
+            tile.isReservedPublicLand ? 1 : 0
+          }|${activeHeatmap === 'land_value' ? tile.landValue.toFixed(1) : ''}|${
+            tile.constructionRemainingDays
+          }|${tile.constructionTotalDays}|${tile.sidewalkVendors ? 1 : 0}|${
             tile.disputeTurns > 0 ? 1 : 0
           }|${roadConn.north ? 1 : 0}${roadConn.south ? 1 : 0}${
             roadConn.west ? 1 : 0
@@ -1946,11 +2074,11 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             bridgeCtx
           );
           if (structGroup.children.length > 0) {
-            // Ô cầu sông dùng structBaseY = 0 để cao độ mặt cầu y = 1.35 / 0.95 khớp tuyệt đối với xe cộ & tàu thuyền
+            // Ô cầu sông dùng structBaseY = 0; ô trên mặt nước sông (agr_farm thủy sản) nổi khớp mặt nước
             const structBaseY = isBridgeTile
               ? 0
-              : tile.type === 'river_water'
-              ? -0.145
+              : tile.type === 'river_water' || tile.elevation === -1
+              ? targetWaterY
               : baseMesh.position.y + 0.175;
             structGroup.position.set(wx, structBaseY, wz);
             structGroup.userData = {
@@ -1961,6 +2089,37 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             };
             structuresGroup.add(structGroup);
             tileStructGroupMap.set(tileKey, structGroup);
+          }
+
+          // GV09: Đèn hiệu ngập nổi — khung viền phát sáng & kim cương cyan-đỏ lơ lửng tại y = buildingTop + 0.7
+          const fBeaconGroup = floodBeaconGroups[z][x];
+          fBeaconGroup.visible = isTileFlooded;
+          if (isTileFlooded) {
+            let buildingTop = baseMesh.position.y + 0.35;
+            if (structGroup.children.length > 0) {
+              structGroup.updateMatrixWorld(true);
+              _scratchStructBox.setFromObject(structGroup);
+              if (!_scratchStructBox.isEmpty()) {
+                buildingTop = Math.max(buildingTop, _scratchStructBox.max.y);
+              }
+            }
+            const beaconBaseY = buildingTop + 0.7;
+            const ud = fBeaconGroup.userData as {
+              frame: THREE.Mesh;
+              diamond: THREE.Mesh;
+              halo: THREE.Mesh;
+            };
+            ud.frame.position.y = baseMesh.position.y + 0.195;
+            ud.diamond.position.y = beaconBaseY;
+            ud.halo.position.y = beaconBaseY - 0.28;
+            floodBeaconEntries[z][x] = {
+              diamond: ud.diamond,
+              halo: ud.halo,
+              baseY: beaconBaseY,
+              phase: (x * 0.73 + z * 1.17) % (Math.PI * 2),
+            };
+          } else {
+            floodBeaconEntries[z][x] = null;
           }
         }
       }
@@ -2009,6 +2168,16 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         container.dataset.activeSmokeEmitterCount = String(
           factorySmokeAnchors.length
         );
+
+        const nextActiveBeacons: ActiveFloodBeacon[] = [];
+        for (let bz = 0; bz < GRID_SIZE; bz++) {
+          for (let bx = 0; bx < GRID_SIZE; bx++) {
+            const entry = floodBeaconEntries[bz][bx];
+            if (entry) nextActiveBeacons.push(entry);
+          }
+        }
+        activeFloodBeacons = nextActiveBeacons;
+        container.dataset.floodBeaconCount = String(activeFloodBeacons.length);
       }
       container.dataset.lastDirtyTileCount = String(dirtyTileCount);
 
@@ -2755,8 +2924,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       }
 
       if (currentState.mode === 'title' || currentState.mode === 'playing') {
-        const speedFactor =
-          (currentState.metrics.trafficSpeedIndex / 100) * 0.85 + 0.2;
+        const speedFactor = Math.max(
+          0.15,
+          (currentState.metrics.trafficSpeedIndex ?? 100) / 100
+        );
 
         // Cập nhật phương tiện đường bộ
         for (let i = vehicles.length - 1; i >= 0; i--) {
@@ -2968,6 +3139,19 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         }
       }
 
+      // GV09: Nhấp nhô nhẹ đèn hiệu ngập nổi phía trên nóc các ô bị ngập
+      if (activeFloodBeacons.length > 0) {
+        for (let i = 0; i < activeFloodBeacons.length; i++) {
+          const b = activeFloodBeacons[i];
+          const bob = Math.sin(weatherAnimClock * 3.2 + b.phase) * 0.14;
+          b.diamond.position.y = b.baseY + bob;
+          b.diamond.rotation.y += dt * 1.8;
+          b.halo.position.y = b.baseY - 0.28 + bob * 0.5;
+          const haloPulse = 0.9 + Math.sin(weatherAnimClock * 4.2 + b.phase) * 0.18;
+          b.halo.scale.set(haloPulse, haloPulse, 1);
+        }
+      }
+
       // Nhả khói công nghiệp nhẹ từ ống khói các nhà máy `ind_factory` đang vận hành
       if (
         currentState.mode === 'playing' &&
@@ -3117,6 +3301,12 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       Object.values(sharedTileMaterials).forEach((m) => m.dispose());
       floodGeo.dispose();
       floodMat.dispose();
+      floodBeaconFrameGeo.dispose();
+      floodBeaconDiamondGeo.dispose();
+      floodBeaconHaloGeo.dispose();
+      floodBeaconFrameMat.dispose();
+      floodBeaconDiamondMat.dispose();
+      floodBeaconHaloMat.dispose();
       reservedBorderGeo.dispose();
       reservedPostGeo.dispose();
       reservedCyanMat.dispose();

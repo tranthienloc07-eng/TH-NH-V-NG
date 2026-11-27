@@ -6,17 +6,20 @@ import {
   LaborTierCounts,
   MacroPolicies,
   OnboardingQuestSpec,
+  RegionBiome,
   RoadJunctionType,
   TileData,
   TileType,
   ToolId,
   ToolMetadata,
+  TradeResourceType,
   WealthLevel,
 } from './types';
 
-// Bản đồ chi tiết 18x18 ô cho mỗi thành phố, nằm trong Đại Vùng Đô Thị 9x9 thành phố
+// Bản đồ chi tiết 18x18 ô cho mỗi thành phố, tối đa 5 vùng đô thị liên kết
 export const GRID_SIZE = 18;
 export const REGION_GRID_SIZE = 9;
+export const MAX_REGIONS = 5;
 
 // Scale Ngân sách & Nhân khẩu học thực tế theo GDD mới:
 // - Ngân sách khởi điểm: 50 Tỷ VNĐ (tương đương vốn doanh nghiệp tầm trung bắt đầu dự án)
@@ -547,10 +550,10 @@ export const TOOLS: ToolMetadata[] = [
     cost: BUILDING_SPECS.agr_farm.costBillion,
     constructionDays: BUILDING_SPECS.agr_farm.constructionDays,
     keyHint: '7',
-    roleClue: 'Nuôi 180 dân · Cấp nguyên liệu Xưởng Thực Phẩm · 1 ngày',
-    prerequisiteLabel: 'Đặt tự do trên đất trống / đất trũng',
+    roleClue: 'Nuôi 180 dân (Nông trường: 306 dân) · Đất hoặc mặt sông · 1 ngày',
+    prerequisiteLabel: 'Đặt trên đất trống, đất trũng hoặc mặt sông nuôi thủy sản',
     description:
-      'Mỗi vùng canh tác nông thủy sản hoạt động đảm bảo nguồn cung lương thực cho 180 người dân và cung cấp nguyên liệu cho Xưởng Chế biến Thực phẩm.',
+      'Mỗi vùng canh tác nông thủy sản nuôi 180 dân (nâng cấp Nông trường / Trang trại Thủy sản lên +70% sản lượng & 306 dân) và cung cấp nguyên liệu cho Xưởng Thực phẩm.',
   },
   {
     id: 'ind_food',
@@ -677,10 +680,10 @@ export const TOOLS: ToolMetadata[] = [
     cost: BUILDING_SPECS.util_power_water.costBillion,
     constructionDays: BUILDING_SPECS.util_power_water.constructionDays,
     keyHint: '7',
-    roleClue: 'Cấp điện/nước 250 dân & 20 công trình · Mở khóa công trình lớn',
+    roleClue: 'Cấp 250 dân & 20 CT (Nâng cấp Nhà máy: 1.000 dân & 60 CT)',
     prerequisiteLabel: 'Đặt tự do trên đất quy hoạch',
     description:
-      'Mỗi trạm hoàn thiện và có nhân sự cấp công suất cho tối đa 250 dân và 20 công trình. Nếu quá tải (>100%), sản lượng kinh tế giảm 35% và -8 Hạnh phúc.',
+      'Mỗi trạm hoàn thiện cấp công suất 250 dân và 20 công trình (có thể nâng cấp tại chỗ thành Nhà máy Điện Nước: 1.000 hộ dân & 60 công trình). Nếu quá tải (>100%), sản lượng kinh tế giảm 35% và -8 Hạnh phúc.',
   },
   {
     id: 'showbiz_stadium',
@@ -1191,7 +1194,77 @@ export function hasNeighborOfType(
   return false;
 }
 
-export function getRegionName(rx: number, rz: number): string {
+export interface RegionBiomeSpec {
+  id: RegionBiome;
+  name: string;
+  shortBadge: string;
+  description: string;
+  strengthNote: string;
+}
+
+export const REGION_BIOME_SPECS: Record<RegionBiome, RegionBiomeSpec> = {
+  river_delta: {
+    id: 'river_delta',
+    name: 'Đồng Bằng Sông Nước',
+    shortBadge: 'Đồng Bằng Sông',
+    description: 'Địa hình cân bằng giữa đất cao và dải sông trục + đất trũng phù sa ven bờ.',
+    strengthNote: 'Phát triển đô thị đa ngành & cảng sông cân bằng.',
+  },
+  archipelago: {
+    id: 'archipelago',
+    name: 'Quần Đảo & Vịnh Biển',
+    shortBadge: 'Quần Đảo Biển',
+    description: 'Nhiều mặt nước sông biển xen kẽ các cụm đảo nổi.',
+    strengthNote: 'Lý tưởng đặt Trang trại Thủy sản IE02 trên mặt nước & cầu dây văng.',
+  },
+  lowland_valley: {
+    id: 'lowland_valley',
+    name: 'Thung Lũng Trũng Phù Sa',
+    shortBadge: 'Thung Lũng Trũng',
+    description: 'Phần lớn là đất trũng màu mỡ giá rẻ xen suối nhỏ, dễ ngập khi triều cường.',
+    strengthNote: 'Giải tỏa rẻ, lợi thế nông nghiệp nhưng cần lắp cống ngầm sớm.',
+  },
+  rocky_highland: {
+    id: 'rocky_highland',
+    name: 'Cao Nguyên Đá Cao',
+    shortBadge: 'Cao Nguyên Đá',
+    description: 'Nền địa chất gò cao (elevation = 2) miễn nhiễm ngập lụt tự nhiên.',
+    strengthNote: 'An toàn tuyệt đối trước mưa bão & triều cường cho Nhà máy & FDI.',
+  },
+};
+
+export const TRADE_RESOURCE_LABELS: Record<TradeResourceType, string> = {
+  power_water: 'Điện & Nước Sạch',
+  agri: 'Lương Thực & Thủy Sản',
+  industry: 'Hàng Công Nghiệp & Nguyên Liệu',
+};
+
+export const HORIZONTAL_REGION_SLOTS: {
+  rx: number;
+  rz: number;
+  defaultName: string;
+  suggestedBiome: RegionBiome;
+}[] = [
+  { rx: 4, rz: 4, defaultName: 'TP. Thịnh Vượng (Trung Tâm)', suggestedBiome: 'river_delta' },
+  { rx: 5, rz: 4, defaultName: 'Đặc Khu Vịnh Biển Đông', suggestedBiome: 'archipelago' },
+  { rx: 3, rz: 4, defaultName: 'Thung Lũng Phù Sa Tây', suggestedBiome: 'lowland_valley' },
+  { rx: 4, rz: 3, defaultName: 'Cao Nguyên Công Nghệ Bắc', suggestedBiome: 'rocky_highland' },
+  { rx: 4, rz: 5, defaultName: 'Đô Thị Ven Sông Nam', suggestedBiome: 'river_delta' },
+];
+
+export function getRegionName(
+  rx: number,
+  rz: number,
+  biome?: RegionBiome
+): string {
+  const slot = HORIZONTAL_REGION_SLOTS.find((s) => s.rx === rx && s.rz === rz);
+  if (slot) {
+    if (rx === 4 && rz === 4) return slot.defaultName;
+    if (biome && REGION_BIOME_SPECS[biome]) {
+      return `${slot.defaultName}`;
+    }
+    return slot.defaultName;
+  }
   const names = [
     'Thị Tứ Khởi Nguyên',
     'Quận Cảng Đông Nam',
@@ -1203,8 +1276,8 @@ export function getRegionName(rx: number, rz: number): string {
     'Bán Đảo Du Lịch Showbiz',
     'Trung Tâm Tài Chính Mới',
   ];
-  if (rx === 4 && rz === 4) return 'TP. Thịnh Vượng (Trung Tâm 5,5)';
-  const idx = (rx * 7 + rz * 13) % names.length;
+  if (rx === 4 && rz === 4) return 'TP. Thịnh Vượng (Trung Tâm)';
+  const idx = Math.abs(rx * 7 + rz * 13) % names.length;
   return `${names[idx]} (${rx + 1},${rz + 1})`;
 }
 
@@ -1259,7 +1332,7 @@ export const CITY_LEVEL_SPECS: Record<CityLevel, CityLevelSpec> = {
     minPopulation: 1200,
     minTreasury: 10,
     unlockSummary:
-      'Mở khóa Tổ Hợp Showbiz & Đại Nhạc Hội, cùng Bản Đồ Mở Rộng Đại Vùng 9×9 [E].',
+      'Mở khóa Tổ Hợp Showbiz & Đại Nhạc Hội, cùng Bản Đồ Mở Rộng 5 Vùng Đô Thị & Giao Thương [E].',
   },
 };
 

@@ -27,6 +27,7 @@ import {
   CityGameState,
   DifficultyLevel,
   EntityLedgerRecord,
+  InterRegionTradeRoute,
   LaborTierCounts,
   LedgerEntry,
   MacroMetrics,
@@ -441,6 +442,7 @@ export function runJobPathfindingSystem(
 
 export interface PublicInfraAndAdminStatus {
   utilityActiveStations: number;
+  utilityUpgradedStations: number;
   utilityCapacityPop: number;
   utilityCapacityBuildings: number;
   utilityDemandPop: number;
@@ -454,13 +456,20 @@ export interface PublicInfraAndAdminStatus {
 }
 
 /**
- * Đánh giá Công suất Nhà máy Thủy lợi & Điện (util_power_water: 250 dân & 20 công trình / trạm)
+ * Đánh giá Công suất Nhà máy Thủy lợi & Điện:
+ * - Trạm chưa nâng cấp: 250 dân & 20 công trình / trạm
+ * - Nhà máy Điện Nước đã nâng cấp (IE01, isUpgraded === true): 1.000 hộ dân & 60 công trình / trạm
+ * - Cộng thêm công suất nhập khẩu từ giao thương liên vùng (CE02) nếu có
  * và Hiệu lực thu thuế của UBND (pub_admin: chống thất thoát hành chính 12% CIT/PIT).
  */
 export function evaluatePublicInfraAndAdminStatus(
-  grid: TileData[][]
+  grid: TileData[][],
+  importedPowerPop = 0,
+  importedPowerBuildings = 0
 ): PublicInfraAndAdminStatus {
   let utilityActiveStations = 0;
+  let utilityBaseStations = 0;
+  let utilityUpgradedStations = 0;
   let utilityDemandPop = 0;
   let utilityDemandBuildings = 0;
   let hasActivePublicAdmin = false;
@@ -492,6 +501,11 @@ export function evaluatePublicInfraAndAdminStatus(
           t.assignedWorkers.educated;
         if (assigned > 0) {
           utilityActiveStations += 1;
+          if (t.isUpgraded) {
+            utilityUpgradedStations += 1;
+          } else {
+            utilityBaseStations += 1;
+          }
         }
       }
 
@@ -511,8 +525,14 @@ export function evaluatePublicInfraAndAdminStatus(
     }
   }
 
-  const utilityCapacityPop = utilityActiveStations * 250;
-  const utilityCapacityBuildings = utilityActiveStations * 20;
+  const utilityCapacityPop =
+    utilityBaseStations * 250 +
+    utilityUpgradedStations * 1000 +
+    Math.max(0, importedPowerPop);
+  const utilityCapacityBuildings =
+    utilityBaseStations * 20 +
+    utilityUpgradedStations * 60 +
+    Math.max(0, importedPowerBuildings);
 
   let utilityLoadPercent = 0;
   let isUtilityOverloaded = false;
@@ -520,7 +540,7 @@ export function evaluatePublicInfraAndAdminStatus(
   if (utilityDemandPop === 0 && utilityDemandBuildings === 0) {
     utilityLoadPercent = 0;
     isUtilityOverloaded = false;
-  } else if (utilityActiveStations === 0) {
+  } else if (utilityCapacityPop === 0 && utilityCapacityBuildings === 0) {
     const rawUnpoweredLoad = Math.round(
       Math.max(
         (utilityDemandPop / 250) * 100,
@@ -530,8 +550,18 @@ export function evaluatePublicInfraAndAdminStatus(
     utilityLoadPercent = Math.max(105, rawUnpoweredLoad);
     isUtilityOverloaded = true;
   } else {
-    const popLoad = (utilityDemandPop / utilityCapacityPop) * 100;
-    const bldgLoad = (utilityDemandBuildings / utilityCapacityBuildings) * 100;
+    const popLoad =
+      utilityCapacityPop > 0
+        ? (utilityDemandPop / utilityCapacityPop) * 100
+        : utilityDemandPop > 0
+        ? 105
+        : 0;
+    const bldgLoad =
+      utilityCapacityBuildings > 0
+        ? (utilityDemandBuildings / utilityCapacityBuildings) * 100
+        : utilityDemandBuildings > 0
+        ? 105
+        : 0;
     utilityLoadPercent = Math.round(Math.max(popLoad, bldgLoad));
     isUtilityOverloaded =
       utilityLoadPercent > 100 ||
@@ -548,6 +578,7 @@ export function evaluatePublicInfraAndAdminStatus(
 
   return {
     utilityActiveStations,
+    utilityUpgradedStations,
     utilityCapacityPop,
     utilityCapacityBuildings,
     utilityDemandPop,
@@ -678,6 +709,8 @@ export function computeTileEconomics(
 
   if (tile.type === 'agr_farm') {
     citRate = policies.citAgri;
+    // IE02: Nông trường / Trang trại Thủy sản nâng cấp tăng +70% sản lượng cơ bản
+    extraMultiplier = tile.isUpgraded ? 1.7 : 1.0;
   } else if (tile.type === 'ind_food') {
     citRate = policies.citIndustry;
     // Nhận bonus sản lượng +25% từ agr_farm trong bán kính 5 ô (không cộng dồn)
@@ -778,9 +811,15 @@ export function computeTileEconomics(
 
   const diffUpkeepMult = getDifficultySpec(difficulty).upkeepMultiplier;
   const standaloneDrainUpkeep = !built && tile.hasDrainage ? 0.002 : 0;
+  const upgradeMaintMult =
+    tile.isUpgraded && tile.type === 'agr_farm'
+      ? 1.7
+      : tile.isUpgraded && tile.type === 'util_power_water'
+      ? 1.5
+      : 1.0;
   const maintenanceCostBillion = Number(
     (
-      ((built && isComplete ? spec.maintenanceBillion : 0) +
+      ((built && isComplete ? spec.maintenanceBillion * upgradeMaintMult : 0) +
         standaloneDrainUpkeep) *
       diffUpkeepMult
     ).toFixed(4)
@@ -941,8 +980,14 @@ export function getTileDetailedReport(
         corporateTaxRate = policies.citMarket;
         break;
       case 'agr_farm':
-        categoryLabel = 'Nông Lâm & Thủy Hải Sản (Nuôi 180 dân/trại)';
-        dominantLaborLabel = 'Cần Nông dân & Lao động phổ thông';
+        categoryLabel = tile.isUpgraded
+          ? tile.elevation === -1
+            ? 'Trang Trại Thủy Sản [Đã nâng cấp] (Nuôi 306 dân · +70% sản lượng)'
+            : 'Nông Trường Tập Trung [Đã nâng cấp] (Nuôi 306 dân · +70% sản lượng)'
+          : 'Nông Lâm & Thủy Hải Sản (Nuôi 180 dân/trại)';
+        dominantLaborLabel = tile.isUpgraded
+          ? 'Quy mô Nông trường / Thủy sản nâng cấp (+70% sản lượng & nhân lực)'
+          : 'Cần Nông dân & Lao động phổ thông';
         corporateTaxKey = 'citAgri';
         corporateTaxLabel = 'Thuế TNDN Nông lâm thủy sản';
         corporateTaxRate = policies.citAgri;
@@ -1063,9 +1108,9 @@ export function getTileDetailedReport(
   if (tile.type === 'util_power_water') {
     publicServiceBadgeLabel = `Tải ${infraStatus.utilityLoadPercent}%`;
     publicServiceSummaryLabel = `Phục vụ: ${infraStatus.utilityDemandBuildings}/${infraStatus.utilityCapacityBuildings} công trình · Tải ${infraStatus.utilityLoadPercent}%`;
-    publicServiceDetailLabel = `Công suất dân cư: ${infraStatus.utilityDemandPop}/${infraStatus.utilityCapacityPop} dân (${infraStatus.utilityActiveStations} trạm vận hành)`;
+    publicServiceDetailLabel = `Công suất dân cư: ${infraStatus.utilityDemandPop}/${infraStatus.utilityCapacityPop} dân (${infraStatus.utilityActiveStations} trạm · ${infraStatus.utilityUpgradedStations} Nhà máy 1.000 hộ)`;
     if (!missingWorkersWarning && !isUnderConstruction && infraStatus.isUtilityOverloaded) {
-      missingWorkersWarning = `Cảnh báo Quá tải Điện/Nước (${infraStatus.utilityLoadPercent}%): Đang giảm 35% sản lượng Nông nghiệp/Công nghiệp/Thương mại và -8 Hạnh phúc. Hãy xây thêm Nhà Máy Điện/Nước!`;
+      missingWorkersWarning = `Cảnh báo Quá tải Điện/Nước (${infraStatus.utilityLoadPercent}%): Đang giảm 35% sản lượng Nông nghiệp/Công nghiệp/Thương mại và -8 Hạnh phúc. Hãy nâng cấp Nhà máy Điện Nước (1.000 hộ) hoặc xây thêm trạm mới!`;
     }
   } else if (tile.type === 'pub_admin') {
     publicServiceBadgeLabel = infraStatus.hasActivePublicAdmin
@@ -1364,6 +1409,13 @@ export function calculatePCI(
   };
 }
 
+export interface RegionTradeBonusInput {
+  importedPowerPop?: number;
+  importedPowerBuildings?: number;
+  supplyChainBonus?: number;
+  foodBonusPop?: number;
+}
+
 export function calculateMacroEconomy(
   grid: TileData[][],
   policies: MacroPolicies,
@@ -1371,7 +1423,8 @@ export function calculateMacroEconomy(
   activeConcertMonths: number,
   treasury = STARTING_TREASURY,
   crisisMonthsElapsed = 0,
-  difficulty: DifficultyLevel = 'hard'
+  difficulty: DifficultyLevel = 'hard',
+  tradeBonuses?: RegionTradeBonusInput
 ): MacroMetrics {
   for (let z = 0; z < grid.length; z++) {
     for (let x = 0; x < grid[z].length; x++) {
@@ -1385,7 +1438,11 @@ export function calculateMacroEconomy(
   }
 
   const jobResult = runJobPathfindingSystem(grid, policies);
-  const infraStatus = evaluatePublicInfraAndAdminStatus(grid);
+  const infraStatus = evaluatePublicInfraAndAdminStatus(
+    grid,
+    tradeBonuses?.importedPowerPop ?? 0,
+    tradeBonuses?.importedPowerBuildings ?? 0
+  );
 
   // Đồng bộ chính sách giao thông mới (Tab [G]) và giữ tương thích ngược
   const transitLevel: TransitLevel =
@@ -1407,6 +1464,7 @@ export function calculateMacroEconomy(
   let officeCount = 0;
   let agriCount = 0;
   let activeAgriCount = 0;
+  let activeAgriFoodCapacity = 0;
   let foodFactoryCount = 0;
   let factoryCount = 0;
   let fdiCount = 0;
@@ -1516,6 +1574,7 @@ export function calculateMacroEconomy(
               tile.assignedWorkers.educated;
             if (farmWorkers > 0 || !tile.isFlooded) {
               activeAgriCount++;
+              activeAgriFoodCapacity += tile.isUpgraded ? 306 : 180;
             }
             break;
           }
@@ -1593,8 +1652,8 @@ export function calculateMacroEconomy(
   const educated = jobResult.totalSupply.educated;
   const population = unskilled + skilled + educated;
 
-  // An ninh Lương thực (`agr_farm`): mỗi nông trại nuôi tối đa 180 dân
-  const foodCapacityPop = activeAgriCount * 180;
+  // An ninh Lương thực (`agr_farm`): mỗi nông trại nuôi 180 dân (Nông trường nâng cấp nuôi 306 dân)
+  const foodCapacityPop = activeAgriFoodCapacity + (tradeBonuses?.foodBonusPop ?? 0);
   const foodSupplyPercent =
     population <= 0
       ? 100
@@ -1678,7 +1737,7 @@ export function calculateMacroEconomy(
 
   const supplyChainIndex = Math.max(
     20,
-    Math.min(100, Math.round(rawSupplyChain))
+    Math.min(100, Math.round(rawSupplyChain + (tradeBonuses?.supplyChainBonus ?? 0)))
   );
 
   for (let z = 0; z < grid.length; z++) {
@@ -1918,7 +1977,7 @@ export function calculateMacroEconomy(
         gentrificationPenalty -
         floodedTileCount * 5 -
         disputeTiles * 8 -
-        jobResult.staffShortageBuildings * 3 -
+        Math.min(25, jobResult.staffShortageBuildings * 2.5) -
         (100 - trafficSpeedIndex) * 0.15 -
         (brainDrainActive ? 9 : 0) -
         (infraStatus.isUtilityOverloaded ? 8 : 0) -
@@ -1994,6 +2053,7 @@ export function calculateMacroEconomy(
     utilityActiveStations: infraStatus.utilityActiveStations,
     utilityCapacityPop: infraStatus.utilityCapacityPop,
     utilityCapacityBuildings: infraStatus.utilityCapacityBuildings,
+    utilityDemandPop: infraStatus.utilityDemandPop,
     utilityDemandBuildings: infraStatus.utilityDemandBuildings,
     utilityLoadPercent: infraStatus.utilityLoadPercent,
     isUtilityOverloaded: infraStatus.isUtilityOverloaded,
@@ -2602,5 +2662,304 @@ export function withdrawDepositEarly(
     },
     success: true,
     message: `Rút tiết kiệm thành công (+${formatVnd(totalPayout, true)})`,
+  };
+}
+
+// ============================================================================
+// CE02: GIAO THƯƠNG LIÊN VÙNG (INTER-REGIONAL TRADE ROUTES)
+// ============================================================================
+
+export interface EvaluatedTradeRouteStatus {
+  routeId: string;
+  isFlowing: boolean;
+  reason: string;
+  exportedAmountLabel: string;
+  exportRevenueBillion: number;
+  transportFeeBillion: number;
+}
+
+export interface RegionalTradeSummary {
+  routeStatuses: Record<string, EvaluatedTradeRouteStatus>;
+  perRegionBonuses: Record<
+    string,
+    RegionTradeBonusInput & {
+      exportRevenueBillion: number;
+      transportFeeBillion: number;
+    }
+  >;
+  totalTradeExportRevenue: number;
+  totalTradeImportFee: number;
+  netTradeBalance: number;
+}
+
+export function calculateRegionalTradeSummary(
+  regionGrids: Record<string, TileData[][]>,
+  unlockedRegions: string[],
+  tradeRoutes: InterRegionTradeRoute[] = [],
+  policies: MacroPolicies,
+  season: SeasonType,
+  activeConcertMonths: number,
+  treasury: number,
+  crisisMonthsElapsed: number,
+  difficulty: DifficultyLevel = 'hard'
+): RegionalTradeSummary {
+  const perRegionBonuses: RegionalTradeSummary['perRegionBonuses'] = {};
+  for (const key of unlockedRegions) {
+    perRegionBonuses[key] = {
+      importedPowerPop: 0,
+      importedPowerBuildings: 0,
+      supplyChainBonus: 0,
+      foodBonusPop: 0,
+      exportRevenueBillion: 0,
+      transportFeeBillion: 0,
+    };
+  }
+
+  const routeStatuses: Record<string, EvaluatedTradeRouteStatus> = {};
+  if (!tradeRoutes || tradeRoutes.length === 0 || unlockedRegions.length < 2) {
+    return {
+      routeStatuses,
+      perRegionBonuses,
+      totalTradeExportRevenue: 0,
+      totalTradeImportFee: 0,
+      netTradeBalance: 0,
+    };
+  }
+
+  // Tính thặng dư an toàn của từng vùng trước khi phân phối xuất khẩu
+  const regionPools: Record<
+    string,
+    {
+      safePopSurplus: number;
+      safeBldgSurplus: number;
+      safeFoodSurplus: number;
+      hasIndustrySurplus: boolean;
+      industryExportPotential: number;
+    }
+  > = {};
+
+  for (const key of unlockedRegions) {
+    const grid = regionGrids[key];
+    if (!grid) continue;
+    const baseMetrics = calculateMacroEconomy(
+      grid,
+      policies,
+      season,
+      activeConcertMonths,
+      treasury,
+      crisisMonthsElapsed,
+      difficulty
+    );
+
+    // Giữ lại tối thiểu 15% biên an toàn để vùng xuất khẩu KHÔNG BAO GIỜ bị đẩy vào quá tải/thiếu hụt
+    const safePopSurplus = Math.max(
+      0,
+      (baseMetrics.utilityCapacityPop ?? 0) -
+        Math.ceil((baseMetrics.utilityDemandPop ?? 0) * 1.15)
+    );
+    const safeBldgSurplus = Math.max(
+      0,
+      (baseMetrics.utilityCapacityBuildings ?? 0) -
+        Math.ceil((baseMetrics.utilityDemandBuildings ?? 0) * 1.15)
+    );
+    const safeFoodSurplus = Math.max(
+      0,
+      (baseMetrics.foodCapacityPop ?? 0) - Math.ceil(baseMetrics.population * 1.1)
+    );
+
+    let activeIndustryOutput = 0;
+    for (let z = 0; z < grid.length; z++) {
+      for (let x = 0; x < grid[z].length; x++) {
+        const t = grid[z][x];
+        if (
+          (t.type === 'ind_food' || t.type === 'ind_factory' || t.type === 'ind_fdi') &&
+          t.constructionRemainingDays === 0 &&
+          !t.isFlooded
+        ) {
+          const req =
+            t.requiredWorkers.unskilled +
+            t.requiredWorkers.skilled +
+            t.requiredWorkers.educated;
+          const ass =
+            t.assignedWorkers.unskilled +
+            t.assignedWorkers.skilled +
+            t.assignedWorkers.educated;
+          if (req === 0 || ass / req >= 0.5) {
+            activeIndustryOutput += t.revenue ?? 0;
+          }
+        }
+      }
+    }
+
+    regionPools[key] = {
+      safePopSurplus,
+      safeBldgSurplus,
+      safeFoodSurplus,
+      hasIndustrySurplus:
+        activeIndustryOutput > 0 && !baseMetrics.isUtilityOverloaded,
+      industryExportPotential: activeIndustryOutput,
+    };
+  }
+
+  let totalTradeExportRevenue = 0;
+  let totalTradeImportFee = 0;
+
+  for (const route of tradeRoutes) {
+    if (!route.active) {
+      routeStatuses[route.id] = {
+        routeId: route.id,
+        isFlowing: false,
+        reason: 'Tuyến đang tạm dừng',
+        exportedAmountLabel: '0',
+        exportRevenueBillion: 0,
+        transportFeeBillion: 0,
+      };
+      continue;
+    }
+
+    if (
+      route.fromRegionKey === route.toRegionKey ||
+      !unlockedRegions.includes(route.fromRegionKey) ||
+      !unlockedRegions.includes(route.toRegionKey) ||
+      !regionPools[route.fromRegionKey]
+    ) {
+      routeStatuses[route.id] = {
+        routeId: route.id,
+        isFlowing: false,
+        reason: 'Vùng nguồn hoặc đích chưa hợp lệ',
+        exportedAmountLabel: '0',
+        exportRevenueBillion: 0,
+        transportFeeBillion: 0,
+      };
+      continue;
+    }
+
+    const pool = regionPools[route.fromRegionKey];
+    const fromBonus = perRegionBonuses[route.fromRegionKey];
+    const toBonus = perRegionBonuses[route.toRegionKey];
+
+    if (route.resourceType === 'power_water') {
+      const xferPop = Math.min(400, pool.safePopSurplus);
+      const xferBldg = Math.min(25, pool.safeBldgSurplus);
+      if (xferPop < 50 && xferBldg < 5) {
+        routeStatuses[route.id] = {
+          routeId: route.id,
+          isFlowing: false,
+          reason: 'Vùng xuất chưa đủ thặng dư Điện/Nước an toàn',
+          exportedAmountLabel: '0',
+          exportRevenueBillion: 0,
+          transportFeeBillion: 0,
+        };
+        continue;
+      }
+
+      pool.safePopSurplus -= xferPop;
+      pool.safeBldgSurplus -= xferBldg;
+      toBonus.importedPowerPop = (toBonus.importedPowerPop ?? 0) + xferPop;
+      toBonus.importedPowerBuildings =
+        (toBonus.importedPowerBuildings ?? 0) + xferBldg;
+
+      const exportRev = 0.16;
+      const transportFee = 0.04;
+      fromBonus.exportRevenueBillion += exportRev;
+      toBonus.transportFeeBillion += transportFee;
+      totalTradeExportRevenue += exportRev;
+      totalTradeImportFee += transportFee;
+
+      routeStatuses[route.id] = {
+        routeId: route.id,
+        isFlowing: true,
+        reason: 'Đang truyền tải Điện/Nước thặng dư',
+        exportedAmountLabel: `+${xferPop} dân / +${xferBldg} CT`,
+        exportRevenueBillion: exportRev,
+        transportFeeBillion: transportFee,
+      };
+    } else if (route.resourceType === 'agri') {
+      const xferFood = Math.min(180, pool.safeFoodSurplus);
+      if (xferFood < 60) {
+        routeStatuses[route.id] = {
+          routeId: route.id,
+          isFlowing: false,
+          reason: 'Vùng xuất chưa đủ thặng dư Nông/Thủy sản',
+          exportedAmountLabel: '0',
+          exportRevenueBillion: 0,
+          transportFeeBillion: 0,
+        };
+        continue;
+      }
+
+      pool.safeFoodSurplus -= xferFood;
+      toBonus.foodBonusPop = (toBonus.foodBonusPop ?? 0) + xferFood;
+      toBonus.supplyChainBonus = Math.min(
+        25,
+        (toBonus.supplyChainBonus ?? 0) + 10
+      );
+
+      const exportRev = Number(
+        (0.14 + 0.8 * (policies.citAgri / 100)).toFixed(3)
+      );
+      const transportFee = 0.03;
+      fromBonus.exportRevenueBillion += exportRev;
+      toBonus.transportFeeBillion += transportFee;
+      totalTradeExportRevenue += exportRev;
+      totalTradeImportFee += transportFee;
+
+      routeStatuses[route.id] = {
+        routeId: route.id,
+        isFlowing: true,
+        reason: 'Đang xuất khẩu Nông/Thủy sản',
+        exportedAmountLabel: `+${xferFood} suất ăn · +10% Chuỗi cung`,
+        exportRevenueBillion: exportRev,
+        transportFeeBillion: transportFee,
+      };
+    } else if (route.resourceType === 'industry') {
+      if (!pool.hasIndustrySurplus) {
+        routeStatuses[route.id] = {
+          routeId: route.id,
+          isFlowing: false,
+          reason: 'Vùng xuất chưa có nhà máy CN đủ nhân sự & điện',
+          exportedAmountLabel: '0',
+          exportRevenueBillion: 0,
+          transportFeeBillion: 0,
+        };
+        continue;
+      }
+
+      toBonus.supplyChainBonus = Math.min(
+        25,
+        (toBonus.supplyChainBonus ?? 0) + 12
+      );
+      const exportRev = Number(
+        (
+          0.18 +
+          Math.min(1.5, pool.industryExportPotential * 0.04) *
+            (policies.citIndustry / 100)
+        ).toFixed(3)
+      );
+      const transportFee = 0.05;
+      fromBonus.exportRevenueBillion += exportRev;
+      toBonus.transportFeeBillion += transportFee;
+      totalTradeExportRevenue += exportRev;
+      totalTradeImportFee += transportFee;
+
+      routeStatuses[route.id] = {
+        routeId: route.id,
+        isFlowing: true,
+        reason: 'Đang cung ứng Hàng Công Nghiệp',
+        exportedAmountLabel: '+12% Chuỗi cung ứng',
+        exportRevenueBillion: exportRev,
+        transportFeeBillion: transportFee,
+      };
+    }
+  }
+
+  const roundedRev = Number(totalTradeExportRevenue.toFixed(3));
+  const roundedFee = Number(totalTradeImportFee.toFixed(3));
+  return {
+    routeStatuses,
+    perRegionBonuses,
+    totalTradeExportRevenue: roundedRev,
+    totalTradeImportFee: roundedFee,
+    netTradeBalance: Number((roundedRev - roundedFee).toFixed(3)),
   };
 }

@@ -10,26 +10,37 @@ import {
   EXPANSION_TREASURY_TARGET,
   formatVnd,
   getDifficultySpec,
+  getPolicyUnlockRequirementLabel,
   getRegionName,
+  getToolUnlockRequirementLabel,
   hasNeighborOfType,
+  HORIZONTAL_REGION_SLOTS,
   isBuiltStructure,
+  isPolicyUnlockedAtLevel,
   isResidentialTile,
   isRoadTile,
+  isToolUnlockedAtLevel,
   isWorkplaceTile,
   MAX_DAY_TICK_MS,
+  MAX_REGIONS,
   MIN_DAY_TICK_MS,
+  PolicyLockKey,
+  REGION_BIOME_SPECS,
   REGION_GRID_SIZE,
   TILE_LABELS,
+  TRADE_RESOURCE_LABELS,
 } from './constants';
 import {
   calculateMacroEconomy,
+  calculateRegionalTradeSummary,
   evaluateConcertEligibility,
+  evaluatePublicInfraAndAdminStatus,
   getTileDetailedReport,
   GlobalLedger,
   runEndOfMonthSettlement,
 } from './economy';
 import {
-  createInitialGrid,
+  createBiomeGrid,
   recalculateGridLandValues,
 } from './gridSnapping';
 import {
@@ -38,14 +49,18 @@ import {
   BankDeposit,
   BankLoan,
   CityGameState,
+  CityLevel,
   DifficultyLevel,
   GameStateMode,
+  InterRegionTradeRoute,
   MacroMetrics,
   MacroPolicies,
   MonthlyCitEntry,
+  RegionBiome,
   RunSnapshot,
   SeasonType,
   TileData,
+  TradeResourceType,
 } from './types';
 
 export const VICTORY_POP_TARGET = 1200;
@@ -65,20 +80,52 @@ export function aggregateUnlockedRegionsMetrics(
   activeConcertMonths: number,
   treasury: number,
   crisisMonthsElapsed: number,
-  difficulty: DifficultyLevel = 'hard'
+  difficulty: DifficultyLevel = 'hard',
+  tradeRoutes: InterRegionTradeRoute[] = []
 ): MacroMetrics {
   if (!unlockedRegions || unlockedRegions.length <= 1) {
     return activeMetrics;
   }
 
-  let totalPop = activeMetrics.population;
-  let totalHousing = activeMetrics.housingCapacity;
-  let totalRevenue = activeMetrics.monthlyRevenue;
-  let totalExpense = activeMetrics.monthlyExpense;
-  let totalNet = activeMetrics.netBalance;
-  let bestRegionalPci = activeMetrics.pci;
+  const tradeSummary =
+    tradeRoutes && tradeRoutes.length > 0
+      ? calculateRegionalTradeSummary(
+          regionGrids,
+          unlockedRegions,
+          tradeRoutes,
+          policies,
+          season,
+          activeConcertMonths,
+          treasury,
+          crisisMonthsElapsed,
+          difficulty
+        )
+      : null;
 
-  const labor = { ...activeMetrics.labor };
+  const activeGrid = regionGrids[activeRegionKey];
+  const activeTradeBonus = tradeSummary?.perRegionBonuses[activeRegionKey];
+  const syncedActiveMetrics =
+    tradeSummary && activeGrid
+      ? calculateMacroEconomy(
+          activeGrid,
+          policies,
+          season,
+          activeConcertMonths,
+          treasury,
+          crisisMonthsElapsed,
+          difficulty,
+          activeTradeBonus
+        )
+      : activeMetrics;
+
+  let totalPop = syncedActiveMetrics.population;
+  let totalHousing = syncedActiveMetrics.housingCapacity;
+  let totalRevenue = syncedActiveMetrics.monthlyRevenue;
+  let totalExpense = syncedActiveMetrics.monthlyExpense;
+  let totalNet = syncedActiveMetrics.netBalance;
+  let bestRegionalPci = syncedActiveMetrics.pci;
+
+  const labor = { ...syncedActiveMetrics.labor };
 
   for (const regKey of unlockedRegions) {
     if (regKey === activeRegionKey) continue;
@@ -91,7 +138,8 @@ export function aggregateUnlockedRegionsMetrics(
       activeConcertMonths,
       treasury,
       crisisMonthsElapsed,
-      difficulty
+      difficulty,
+      tradeSummary?.perRegionBonuses[regKey]
     );
     totalPop += m.population;
     totalHousing += m.housingCapacity;
@@ -111,8 +159,16 @@ export function aggregateUnlockedRegionsMetrics(
     labor.housingCapacity += m.labor.housingCapacity;
   }
 
+  const tradeRev = tradeSummary?.totalTradeExportRevenue ?? 0;
+  const tradeFee = tradeSummary?.totalTradeImportFee ?? 0;
+  if (tradeRev > 0 || tradeFee > 0) {
+    totalRevenue = Number((totalRevenue + tradeRev).toFixed(2));
+    totalExpense = Number((totalExpense + tradeFee).toFixed(2));
+    totalNet = Number((totalRevenue - totalExpense).toFixed(2));
+  }
+
   return {
-    ...activeMetrics,
+    ...syncedActiveMetrics,
     pci: bestRegionalPci,
     population: totalPop,
     housingCapacity: totalHousing,
@@ -123,6 +179,11 @@ export function aggregateUnlockedRegionsMetrics(
     totalRegionalJobs: labor.totalEmployed,
     canExpandRegion:
       totalPop >= EXPANSION_POP_TARGET && treasury >= EXPANSION_TREASURY_TARGET,
+    tradePowerPopBonus: activeTradeBonus?.importedPowerPop ?? 0,
+    tradePowerBuildingsBonus: activeTradeBonus?.importedPowerBuildings ?? 0,
+    tradeSupplyChainBonus: activeTradeBonus?.supplyChainBonus ?? 0,
+    tradeExportRevenue: tradeRev,
+    tradeImportFee: tradeFee,
     labor,
   };
 }
@@ -174,7 +235,7 @@ export function continueEndlessAfterVictory(
     snapshot: null,
     endlessMode: true,
     lastEventBanner:
-      'Chế độ Endless đã kích hoạt! Hãy tiếp tục mở rộng toàn bộ 81 vùng đô thị 9x9.',
+      'Chế độ Endless đã kích hoạt! Hãy tiếp tục mở rộng tối đa 5 vùng đô thị & mạng lưới giao thương liên vùng.',
   };
 }
 
@@ -241,7 +302,8 @@ export function triggerShowbizConcert(state: CityGameState): {
     3,
     nextTreasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    state.tradeRoutes ?? []
   );
 
   return {
@@ -487,7 +549,7 @@ export function createInitialGameState(
   difficulty: DifficultyLevel = 'hard'
 ): CityGameState {
   const startKey = '4,4';
-  const grid = createInitialGrid(0);
+  const grid = createBiomeGrid('river_delta', 0);
   const policies = createDefaultPolicies();
   const season: SeasonType = 'dry';
   const diffSpec = getDifficultySpec(difficulty);
@@ -519,7 +581,9 @@ export function createInitialGameState(
     selectedTile: null,
     activeRegion: { rx: 4, rz: 4 },
     unlockedRegions: [startKey],
+    regionBiomes: { [startKey]: 'river_delta' },
     regionGrids: { [startKey]: grid },
+    tradeRoutes: [],
     grid,
     policies,
     metrics,
@@ -605,6 +669,24 @@ export function saveGameStateToLocalStorage(
   return savedAt;
 }
 
+function normalizeGridTilesCompat(grid: TileData[][]): TileData[][] {
+  return grid.map((row) =>
+    row.map((cell) => ({
+      ...cell,
+      isUpgraded: Boolean(cell.isUpgraded),
+      occupantsByTier: cell.occupantsByTier
+        ? { ...cell.occupantsByTier }
+        : { unskilled: 0, skilled: 0, educated: 0 },
+      requiredWorkers: cell.requiredWorkers
+        ? { ...cell.requiredWorkers }
+        : { unskilled: 0, skilled: 0, educated: 0 },
+      assignedWorkers: cell.assignedWorkers
+        ? { ...cell.assignedWorkers }
+        : { unskilled: 0, skilled: 0, educated: 0 },
+    }))
+  );
+}
+
 export function loadGameStateFromLocalStorage(): CityGameState | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
@@ -622,15 +704,96 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
       return null;
     }
     const base = createInitialGameState(true, parsed.difficulty ?? 'hard');
+    const activeReg = parsed.activeRegion ?? { rx: 4, rz: 4 };
+    const activeKey = `${activeReg.rx},${activeReg.rz}`;
+
+    // Di trú an toàn save cũ 9x9 sang giới hạn tối đa MAX_REGIONS = 5
+    const rawUnlocked =
+      Array.isArray(parsed.unlockedRegions) && parsed.unlockedRegions.length > 0
+        ? parsed.unlockedRegions
+        : ['4,4'];
+    const prioritized = Array.from(
+      new Set(['4,4', activeKey, ...rawUnlocked])
+    ).filter((k) => parsed.regionGrids?.[k] || k === activeKey || k === '4,4');
+    const normalizedUnlocked = prioritized.slice(0, MAX_REGIONS);
+    if (!normalizedUnlocked.includes(activeKey)) {
+      normalizedUnlocked[normalizedUnlocked.length - 1] = activeKey;
+    }
+
+    const normalizedGrid = normalizeGridTilesCompat(parsed.grid);
+    const normalizedRegionGrids: Record<string, TileData[][]> = {};
+    const normalizedBiomes: Record<string, RegionBiome> = {};
+
+    for (const key of normalizedUnlocked) {
+      const sourceGrid =
+        key === activeKey
+          ? normalizedGrid
+          : parsed.regionGrids?.[key]
+          ? normalizeGridTilesCompat(parsed.regionGrids[key])
+          : createBiomeGrid('river_delta', 0);
+      normalizedRegionGrids[key] = sourceGrid;
+
+      const [rxStr, rzStr] = key.split(',');
+      const slot = HORIZONTAL_REGION_SLOTS.find(
+        (s) => s.rx === Number(rxStr) && s.rz === Number(rzStr)
+      );
+      normalizedBiomes[key] =
+        parsed.regionBiomes?.[key] ?? slot?.suggestedBiome ?? 'river_delta';
+    }
+
+    const normalizedTradeRoutes: InterRegionTradeRoute[] = Array.isArray(
+      parsed.tradeRoutes
+    )
+      ? parsed.tradeRoutes.filter(
+          (r) =>
+            r &&
+            r.fromRegionKey !== r.toRegionKey &&
+            normalizedUnlocked.includes(r.fromRegionKey) &&
+            normalizedUnlocked.includes(r.toRegionKey)
+        )
+      : [];
+
+    const mergedPolicies = {
+      ...base.policies,
+      ...parsed.policies,
+    };
+    const season = parsed.season ?? 'dry';
+    const rawMetrics = calculateMacroEconomy(
+      normalizedGrid,
+      mergedPolicies,
+      season,
+      parsed.activeConcertMonths ?? 0,
+      parsed.treasury,
+      parsed.crisisMonthsElapsed ?? 0,
+      parsed.difficulty ?? 'hard'
+    );
+    const syncedMetrics = aggregateUnlockedRegionsMetrics(
+      normalizedRegionGrids,
+      normalizedUnlocked,
+      activeKey,
+      rawMetrics,
+      mergedPolicies,
+      season,
+      parsed.activeConcertMonths ?? 0,
+      parsed.treasury,
+      parsed.crisisMonthsElapsed ?? 0,
+      parsed.difficulty ?? 'hard',
+      normalizedTradeRoutes
+    );
+
     return {
       ...base,
       ...parsed,
       difficulty: parsed.difficulty ?? 'hard',
       endlessMode: parsed.endlessMode ?? false,
-      policies: {
-        ...base.policies,
-        ...parsed.policies,
-      },
+      activeRegion: activeReg,
+      unlockedRegions: normalizedUnlocked,
+      regionBiomes: normalizedBiomes,
+      regionGrids: normalizedRegionGrids,
+      tradeRoutes: normalizedTradeRoutes,
+      grid: normalizedGrid,
+      policies: mergedPolicies,
+      metrics: syncedMetrics,
       cityLevel: parsed.cityLevel ?? 1,
       onboardingStep: parsed.onboardingStep ?? 1,
       onboardingCompleted: parsed.onboardingCompleted ?? false,
@@ -673,13 +836,14 @@ export function setDayTickInterval(
 export function selectOrUnlockRegion(
   state: CityGameState,
   rx: number,
-  rz: number
+  rz: number,
+  biome?: RegionBiome
 ): { nextState: CityGameState; unlockedNew: boolean; error?: string } {
   if (rx < 0 || rx >= REGION_GRID_SIZE || rz < 0 || rz >= REGION_GRID_SIZE) {
     return {
       nextState: state,
       unlockedNew: false,
-      error: 'Tọa độ vùng ngoài lưới 9x9.',
+      error: 'Tọa độ vùng không hợp lệ.',
     };
   }
 
@@ -687,8 +851,19 @@ export function selectOrUnlockRegion(
   const syncedRegionGrids = { ...state.regionGrids, [currentKey]: state.grid };
   const targetKey = `${rx},${rz}`;
   const isAlreadyUnlocked = state.unlockedRegions.includes(targetKey);
+  const existingBiomes: Record<string, RegionBiome> = {
+    '4,4': 'river_delta',
+    ...(state.regionBiomes ?? {}),
+  };
 
   if (!isAlreadyUnlocked) {
+    if (state.unlockedRegions.length >= MAX_REGIONS) {
+      return {
+        nextState: state,
+        unlockedNew: false,
+        error: `Đã mở khóa tối đa ${MAX_REGIONS}/${MAX_REGIONS} vùng đô thị liên kết!`,
+      };
+    }
     if (
       state.metrics.population < EXPANSION_POP_TARGET ||
       state.treasury < EXPANSION_TREASURY_TARGET
@@ -700,12 +875,16 @@ export function selectOrUnlockRegion(
       };
     }
 
-    const newGrid = createInitialGrid(rx * 11 + rz * 7);
+    const slot = HORIZONTAL_REGION_SLOTS.find((s) => s.rx === rx && s.rz === rz);
+    const chosenBiome: RegionBiome =
+      biome ?? existingBiomes[targetKey] ?? slot?.suggestedBiome ?? 'river_delta';
+    const newGrid = createBiomeGrid(chosenBiome, rx * 11 + rz * 7);
     const nextTreasury = Number(
       (state.treasury - EXPANSION_TREASURY_TARGET).toFixed(4)
     );
     const nextUnlocked = [...state.unlockedRegions, targetKey];
     const nextRegionGrids = { ...syncedRegionGrids, [targetKey]: newGrid };
+    const nextRegionBiomes = { ...existingBiomes, [targetKey]: chosenBiome };
 
     const rawMetrics = calculateMacroEconomy(
       newGrid,
@@ -726,7 +905,8 @@ export function selectOrUnlockRegion(
       state.activeConcertMonths,
       nextTreasury,
       state.crisisMonthsElapsed,
-      state.difficulty
+      state.difficulty,
+      state.tradeRoutes ?? []
     );
 
     const victorySnap = evaluateVictoryOutcome(
@@ -746,20 +926,22 @@ export function selectOrUnlockRegion(
         treasury: nextTreasury,
         activeRegion: { rx, rz },
         unlockedRegions: nextUnlocked,
+        regionBiomes: nextRegionBiomes,
         regionGrids: nextRegionGrids,
         grid: newGrid,
         selectedTile: null,
         metrics: nextMetrics,
         lastEventBanner: victorySnap
           ? victorySnap.reason
-          : `Đã mở khóa vùng đô thị mới: ${getRegionName(rx, rz)} (-${EXPANSION_TREASURY_TARGET} Tỷ VNĐ)!`,
+          : `Đã mở khóa vùng mới (${nextUnlocked.length}/${MAX_REGIONS}): ${getRegionName(rx, rz, chosenBiome)} · Địa hình ${REGION_BIOME_SPECS[chosenBiome].name} (-${EXPANSION_TREASURY_TARGET} Tỷ VNĐ)!`,
       },
       unlockedNew: true,
     };
   }
 
+  const targetBiome: RegionBiome = existingBiomes[targetKey] ?? 'river_delta';
   const existingGrid =
-    syncedRegionGrids[targetKey] ?? createInitialGrid(rx * 11 + rz * 7);
+    syncedRegionGrids[targetKey] ?? createBiomeGrid(targetBiome, rx * 11 + rz * 7);
   const rawMetrics = calculateMacroEconomy(
     existingGrid,
     state.policies,
@@ -779,21 +961,134 @@ export function selectOrUnlockRegion(
     state.activeConcertMonths,
     state.treasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    state.tradeRoutes ?? []
   );
 
   return {
     nextState: {
       ...state,
       activeRegion: { rx, rz },
+      regionBiomes: existingBiomes,
       regionGrids: syncedRegionGrids,
       grid: existingGrid,
       selectedTile: null,
       metrics: nextMetrics,
-      lastEventBanner: `Đã chuyển sang điều hành vùng: ${getRegionName(rx, rz)}.`,
+      lastEventBanner: `Đã chuyển sang điều hành vùng: ${getRegionName(rx, rz, targetBiome)} (${REGION_BIOME_SPECS[targetBiome].shortBadge}).`,
     },
     unlockedNew: false,
   };
+}
+
+export function refreshStateWithTradeMetrics(
+  state: CityGameState,
+  tradeRoutes: InterRegionTradeRoute[]
+): CityGameState {
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const syncedRegionGrids = { ...state.regionGrids, [regKey]: state.grid };
+  const rawMetrics = calculateMacroEconomy(
+    state.grid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    state.crisisMonthsElapsed,
+    state.difficulty
+  );
+  const nextMetrics = aggregateUnlockedRegionsMetrics(
+    syncedRegionGrids,
+    state.unlockedRegions,
+    regKey,
+    rawMetrics,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    tradeRoutes
+  );
+  return {
+    ...state,
+    regionGrids: syncedRegionGrids,
+    tradeRoutes,
+    metrics: nextMetrics,
+  };
+}
+
+export function addInterRegionTradeRoute(
+  state: CityGameState,
+  fromRegionKey: string,
+  toRegionKey: string,
+  resourceType: TradeResourceType
+): { nextState: CityGameState; success: boolean; message: string } {
+  if (fromRegionKey === toRegionKey) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Vùng xuất khẩu và vùng nhập khẩu phải khác nhau.',
+    };
+  }
+  if (
+    !state.unlockedRegions.includes(fromRegionKey) ||
+    !state.unlockedRegions.includes(toRegionKey)
+  ) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Cả hai vùng phải được mở khóa trước khi lập tuyến giao thương.',
+    };
+  }
+  const existing = state.tradeRoutes ?? [];
+  const duplicate = existing.some(
+    (r) =>
+      r.fromRegionKey === fromRegionKey &&
+      r.toRegionKey === toRegionKey &&
+      r.resourceType === resourceType
+  );
+  if (duplicate) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Tuyến giao thương này đã tồn tại.',
+    };
+  }
+
+  const newRoute: InterRegionTradeRoute = {
+    id: `TR-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    fromRegionKey,
+    toRegionKey,
+    resourceType,
+    active: true,
+  };
+  const nextRoutes = [...existing, newRoute];
+  const updated = refreshStateWithTradeMetrics(state, nextRoutes);
+  return {
+    nextState: {
+      ...updated,
+      lastEventBanner: `Đã thiết lập tuyến giao thương ${TRADE_RESOURCE_LABELS[resourceType]} liên vùng.`,
+    },
+    success: true,
+    message: 'Đã thiết lập tuyến giao thương.',
+  };
+}
+
+export function toggleInterRegionTradeRoute(
+  state: CityGameState,
+  routeId: string
+): CityGameState {
+  const nextRoutes = (state.tradeRoutes ?? []).map((r) =>
+    r.id === routeId ? { ...r, active: !r.active } : r
+  );
+  return refreshStateWithTradeMetrics(state, nextRoutes);
+}
+
+export function removeInterRegionTradeRoute(
+  state: CityGameState,
+  routeId: string
+): CityGameState {
+  const nextRoutes = (state.tradeRoutes ?? []).filter((r) => r.id !== routeId);
+  return refreshStateWithTradeMetrics(state, nextRoutes);
 }
 
 export function stepSimulationDay(state: CityGameState): CityGameState {
@@ -850,7 +1145,8 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     state.activeConcertMonths,
     state.treasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    state.tradeRoutes ?? []
   );
 
   const prevLevel = state.cityLevel ?? 1;
@@ -993,7 +1289,8 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     nextConcertMonths,
     state.treasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    state.tradeRoutes ?? []
   );
 
   const fdiBonus =
@@ -1112,6 +1409,21 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     );
     settlementEntry.summary += ` · Ngân hàng ${roundedBankNet >= 0 ? '+' : ''}${formatVnd(roundedBankNet)}`;
   }
+  const tradeNet = Number(
+    ((preMetrics.tradeExportRevenue ?? 0) - (preMetrics.tradeImportFee ?? 0)).toFixed(3)
+  );
+  if (tradeNet !== 0) {
+    settlementEntry.totalRevenue = Number(
+      (settlementEntry.totalRevenue + (preMetrics.tradeExportRevenue ?? 0)).toFixed(2)
+    );
+    settlementEntry.totalMaintenanceCost = Number(
+      (settlementEntry.totalMaintenanceCost + (preMetrics.tradeImportFee ?? 0)).toFixed(2)
+    );
+    settlementEntry.netIncome = Number(
+      (settlementEntry.netIncome + tradeNet).toFixed(2)
+    );
+    settlementEntry.summary += ` · Giao thương ${tradeNet >= 0 ? '+' : ''}${formatVnd(tradeNet)}`;
+  }
   const existingLedger = (state.globalLedger ?? []).filter(
     (e) => e.id !== settlementEntry.id
   );
@@ -1139,7 +1451,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     banner =
       'CẢNH BÁO CHẢY MÁU CHẤT XÁM: Thuế TNCN lao động có bằng cấp > 25% khiến Bác sĩ & Kỹ sư rời bỏ thành phố!';
   } else if (preMetrics.canExpandRegion && state.unlockedRegions.length === 1) {
-    banner = `ĐỦ ĐIỀU KIỆN MỞ RỘNG ĐÔ THỊ: Dân số đạt ${preMetrics.population.toLocaleString('vi-VN')} người & Ngân sách ${formatVnd(nextTreasury)}! Hãy mở Bản Đồ Vùng 9x9 [E].`;
+    banner = `ĐỦ ĐIỀU KIỆN MỞ RỘNG ĐÔ THỊ: Dân số đạt ${preMetrics.population.toLocaleString('vi-VN')} người & Ngân sách ${formatVnd(nextTreasury)}! Hãy mở Bản Đồ 5 Vùng & Giao Thương [E].`;
   }
 
   // --- CHU KỲ KIỂM TRA CUỐI THÁNG (END OF MONTH CHECK — NGÀY 30) ---
@@ -1205,7 +1517,8 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     nextConcertMonths,
     nextTreasury,
     nextCrisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    state.tradeRoutes ?? []
   );
   nextMetrics.monthlyBankNet = roundedBankNet;
 
@@ -1339,14 +1652,41 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
   return nextState;
 }
 
+function applyLevelGateToRecommendation(
+  rec: AdvisorRecommendation,
+  cityLevel: CityLevel
+): AdvisorRecommendation {
+  if (rec.actionType === 'select_tool' && rec.toolId) {
+    if (!isToolUnlockedAtLevel(rec.toolId, cityLevel)) {
+      return {
+        ...rec,
+        locked: true,
+        requiredUnlockLabel: getToolUnlockRequirementLabel(rec.toolId),
+      };
+    }
+  }
+  if (rec.actionType === 'adjust_policy' && rec.policyKey) {
+    const policyKey = rec.policyKey as PolicyLockKey;
+    if (!isPolicyUnlockedAtLevel(policyKey, cityLevel)) {
+      return {
+        ...rec,
+        locked: true,
+        requiredUnlockLabel: getPolicyUnlockRequirementLabel(policyKey),
+      };
+    }
+  }
+  return rec;
+}
+
 /**
- * Hệ thống Trợ Lý Cố Vấn Kinh Tế Vĩ Mô (City Economic Advisor)
+ * Hệ thống Trợ Lý Cố Vấn Kinh Tế Vĩ Mô (City Economic Advisor) — EA01
  */
 export function generateCityAdvisorBriefing(
   state: CityGameState
 ): AdvisorBriefing {
   const report = state.latestSettlementReport;
   const { metrics, policies, grid, treasury } = state;
+  const cityLevel: CityLevel = state.cityLevel ?? 1;
 
   const reportMonth = report ? report.month : state.month;
   const reportYear = report ? report.year : state.year;
@@ -1395,6 +1735,7 @@ export function generateCityAdvisorBriefing(
   let indCount = 0;
   let pubWelfareCount = 0;
   let privServiceCount = 0;
+  let unUpgradedUtilCount = 0;
   const chronicLowEfficiencyBuildings: string[] = [];
 
   for (let z = 0; z < grid.length; z++) {
@@ -1427,6 +1768,14 @@ export function generateCityAdvisorBriefing(
         pubWelfareCount++;
       } else if (t === 'priv_hospital' || t === 'priv_school') {
         privServiceCount++;
+      }
+
+      if (
+        t === 'util_power_water' &&
+        tile.constructionRemainingDays === 0 &&
+        !tile.isUpgraded
+      ) {
+        unUpgradedUtilCount++;
       }
 
       const spec = BUILDING_SPECS[t];
@@ -1493,11 +1842,70 @@ export function generateCityAdvisorBriefing(
     );
   }
 
+  // EA01 — 1. Chẩn đoán chính xác Quá tải Điện/Nước & định mức IE01 / trạm mới
+  const infra = evaluatePublicInfraAndAdminStatus(
+    grid,
+    metrics.tradePowerPopBonus ?? 0,
+    metrics.tradePowerBuildingsBonus ?? 0
+  );
+  const utilityLoad = metrics.utilityLoadPercent ?? infra.utilityLoadPercent;
+  if (utilityLoad > 100 || metrics.isUtilityOverloaded) {
+    const popShortfall = Math.max(
+      0,
+      (metrics.utilityDemandPop ?? infra.utilityDemandPop) -
+        (metrics.utilityCapacityPop ?? infra.utilityCapacityPop)
+    );
+    const bldgShortfall = Math.max(
+      0,
+      (metrics.utilityDemandBuildings ?? infra.utilityDemandBuildings) -
+        (metrics.utilityCapacityBuildings ?? infra.utilityCapacityBuildings)
+    );
+    const upgradesNeeded = Math.max(
+      1,
+      Math.ceil(popShortfall / 750),
+      Math.ceil(bldgShortfall / 40)
+    );
+    const newStationsNeeded = Math.max(
+      1,
+      Math.ceil(popShortfall / 250),
+      Math.ceil(bldgShortfall / 20)
+    );
+    const planText =
+      unUpgradedUtilCount > 0
+        ? `Nâng cấp ${Math.min(
+            unUpgradedUtilCount,
+            upgradesNeeded
+          )} Nhà máy Điện Nước IE01 (+750 hộ/+40 CT mỗi trạm) hoặc xây thêm ${newStationsNeeded} trạm mới.`
+        : `Xây thêm ${newStationsNeeded} Trạm Thủy Lợi & Điện [I] (+250 hộ/+20 CT mỗi trạm).`;
+
+    diagnostics.push(
+      `Quá tải Điện/Nước (${utilityLoad}%): Thiếu công suất cho ${popShortfall} dân và ${bldgShortfall} công trình. ${planText}`
+    );
+    recommendations.push({
+      id: 'rec_utility_overload_ie01',
+      priority: 'urgent',
+      title:
+        unUpgradedUtilCount > 0
+          ? `Xử Lý Quá Tải Điện/Nước (${utilityLoad}%): Nâng Cấp ${Math.min(
+              unUpgradedUtilCount,
+              upgradesNeeded
+            )} Trạm IE01`
+          : `Xử Lý Quá Tải Điện/Nước (${utilityLoad}%): Xây ${newStationsNeeded} Trạm Mới`,
+      analysis: `Hiện thiếu ${popShortfall} suất dân cư và ${bldgShortfall} suất công trình. ${planText}`,
+      actionLabel:
+        unUpgradedUtilCount > 0
+          ? 'Chọn Trạm Điện Nước Để Nâng Cấp'
+          : 'Xây Trạm Điện Nước [I]',
+      actionType: 'select_tool',
+      toolId: unUpgradedUtilCount > 0 ? 'inspect' : 'util_power_water',
+    });
+  }
+
   const activeTransitLevel =
     policies.transitLevel ?? (policies.subsidizeBusTransit ? 1 : 0);
   const highValueResLowCount = metrics.highLandValueResLowWithoutTransit ?? 0;
   if (
-    (state.cityLevel ?? 1) >= 3 &&
+    cityLevel >= 3 &&
     highValueResLowCount > 0 &&
     activeTransitLevel === 0
   ) {
@@ -1517,27 +1925,169 @@ export function generateCityAdvisorBriefing(
     });
   }
 
+  // EA01 — 2. Chẩn đoán chính xác nguyên nhân Hạnh phúc < 40% & KHÔNG khuyên tăng An sinh khi welfareLevel >= 75
   if (state.isCrisis || metrics.happiness < 40 || metrics.socialStability < 30) {
+    const driverPenalties: {
+      key:
+        | 'flood'
+        | 'welfare'
+        | 'staff'
+        | 'pollution'
+        | 'utility'
+        | 'gentrification'
+        | 'pit'
+        | 'compensation';
+      label: string;
+      penalty: number;
+    }[] = [
+      {
+        key: 'flood',
+        label: `Ngập lụt tại ${metrics.floodedTileCount} phân khu`,
+        penalty: metrics.floodedTileCount * 5,
+      },
+      {
+        key: 'welfare',
+        label: `An sinh xã hội đang thấp (${policies.welfareLevel}%)`,
+        penalty: policies.welfareLevel < 40 ? (40 - policies.welfareLevel) * 0.35 : 0,
+      },
+      {
+        key: 'staff',
+        label: `Thiếu nhân sự tại ${metrics.staffShortageBuildings} công trình`,
+        penalty: Math.min(25, metrics.staffShortageBuildings * 2.5),
+      },
+      {
+        key: 'pollution',
+        label: 'Ô nhiễm công nghiệp gần khu dân cư',
+        penalty: metrics.pollutionPenaltyHappiness ?? 0,
+      },
+      {
+        key: 'utility',
+        label: `Quá tải Điện/Nước (${utilityLoad}%)`,
+        penalty: metrics.isUtilityOverloaded ? 8 : 0,
+      },
+      {
+        key: 'gentrification',
+        label: `Giãn dân thiếu Bus/BRT (${highValueResLowCount} khu)`,
+        penalty: Math.min(12, highValueResLowCount * 2),
+      },
+      {
+        key: 'pit',
+        label: `Thuế PIT cao (${policies.pitLow}%/${policies.pitMid}%/${policies.pitEducated}%)`,
+        penalty:
+          Math.max(0, (policies.pitLow - 10) * 0.8) +
+          Math.max(0, (policies.pitMid - 12) * 0.6) +
+          Math.max(0, (policies.pitEducated - 18) * 0.5),
+      },
+      {
+        key: 'compensation',
+        label: 'Mức đền bù giải tỏa Thấp (65%)',
+        penalty: policies.compensationLevel === 'low' ? 8 : 0,
+      },
+    ];
+
+    driverPenalties.sort((a, b) => b.penalty - a.penalty);
+    const topDriver = driverPenalties[0];
+
     diagnostics.push(
-      `Báo động Đỏ: Hạnh phúc (${Math.round(
+      `Báo động Hạnh phúc (${Math.round(
         metrics.happiness
-      )}%) hoặc An sinh (${Math.round(
+      )}%) / An sinh (${Math.round(
         metrics.socialStability
-      )}%) đang dưới ngưỡng an toàn, nguy cơ di cư ${
-        metrics.emigrationRatePercent
-      }%/tháng.`
+      )}%): Tác nhân kéo giảm lớn nhất là ${
+        topDriver.penalty > 0
+          ? `${topDriver.label} (-${Math.round(topDriver.penalty)} điểm)`
+          : 'áp lực khủng hoảng kéo dài'
+      }, nguy cơ di cư ${metrics.emigrationRatePercent}%/tháng.`
     );
-    recommendations.push({
-      id: 'rec_crisis_welfare',
-      priority: 'urgent',
-      title: 'Tăng Trợ Cấp An Sinh & Giảm Thuế Dân Sinh Khẩn Cấp',
-      analysis:
-        'Cần nâng ngay mức Trợ cấp An sinh lên 75% để kéo Hạnh phúc vượt mốc > 40% và dập tắt khủng hoảng.',
-      actionLabel: 'Nâng An Sinh Lên 75%',
-      actionType: 'adjust_policy',
-      policyKey: 'welfareLevel',
-      policyValue: Math.max(75, policies.welfareLevel),
-    });
+
+    if (policies.welfareLevel < 75) {
+      if (isPolicyUnlockedAtLevel('welfareLevel', cityLevel)) {
+        recommendations.push({
+          id: 'rec_crisis_welfare',
+          priority: 'urgent',
+          title: 'Tăng Trợ Cấp An Sinh Lên 75% Kéo Hạnh Phúc Vượt Ngưỡng',
+          analysis: `Mức trợ cấp hiện tại (${policies.welfareLevel}%) chưa đủ bù đắp áp lực dân sinh. Đưa lên 75% để phục hồi Hạnh phúc > 40%.`,
+          actionLabel: 'Nâng An Sinh Lên 75%',
+          actionType: 'adjust_policy',
+          policyKey: 'welfareLevel',
+          policyValue: 75,
+        });
+      } else {
+        recommendations.push({
+          id: 'rec_crisis_market_relief',
+          priority: 'urgent',
+          title: 'Xây Chợ / Lắp Cống Thoát Nước Kéo Hạnh Phúc Cư Dân',
+          analysis: `${topDriver.label} đang kéo tụt Hạnh phúc trong khi Trợ cấp An sinh chưa mở khóa ở cấp độ hiện tại.`,
+          actionLabel:
+            metrics.floodedTileCount > 0
+              ? 'Lắp Cống Thoát Nước [V]'
+              : 'Xây Chợ Truyền Thống [7]',
+          actionType: 'select_tool',
+          toolId: metrics.floodedTileCount > 0 ? 'sub_drainage' : 'com_market',
+        });
+      }
+    } else {
+      // Tuyệt đối KHÔNG khuyên tăng An sinh khi welfareLevel >= 75 — xử lý đúng tác nhân gốc rễ
+      if (topDriver.key === 'flood') {
+        recommendations.push({
+          id: 'rec_happiness_fix_flood',
+          priority: 'urgent',
+          title: 'Xử Lý Ngập Lụt Đang Kéo Tụt Hạnh Phúc Cư Dân',
+          analysis: `An sinh đã ở mức cao (${policies.welfareLevel}%), nguyên nhân chính khiến Hạnh phúc thấp là ${topDriver.label}. Hãy lắp Cống Ngầm ngay.`,
+          actionLabel: 'Lắp Cống Thoát Nước [V]',
+          actionType: 'select_tool',
+          toolId: 'sub_drainage',
+        });
+      } else if (topDriver.key === 'staff') {
+        const housingTool = isToolUnlockedAtLevel('res_mid', cityLevel)
+          ? 'res_mid'
+          : 'res_low';
+        recommendations.push({
+          id: 'rec_happiness_fix_staff',
+          priority: 'urgent',
+          title: 'Bổ Sung Nhà Ở Thu Hút Nhân Lực Cho Công Trình Thiếu Người',
+          analysis: `An sinh đã đạt ${policies.welfareLevel}%. Nguyên nhân chính kéo tụt Hạnh phúc là ${topDriver.label}.`,
+          actionLabel:
+            housingTool === 'res_mid'
+              ? 'Xây Chung Cư Mini [5]'
+              : 'Xây Nhà Ống [4]',
+          actionType: 'select_tool',
+          toolId: housingTool,
+        });
+      } else if (topDriver.key === 'pit') {
+        recommendations.push({
+          id: 'rec_happiness_lower_pit',
+          priority: 'urgent',
+          title: 'Giảm Thuế TNCN (PIT) Phổ Thông Xuống 6% Để Cứu Hạnh Phúc',
+          analysis: `Trợ cấp An sinh đã đạt ${policies.welfareLevel}%, cần giảm gánh nặng thuế PIT trực tiếp lên người lao động.`,
+          actionLabel: 'Hạ PIT Phổ Thông Còn 6%',
+          actionType: 'adjust_policy',
+          policyKey: 'pitLow',
+          policyValue: 6,
+        });
+      } else if (topDriver.key === 'compensation') {
+        recommendations.push({
+          id: 'rec_happiness_fair_comp',
+          priority: 'urgent',
+          title: 'Nâng Mức Đền Bù Giải Tỏa Lên Hợp Lý (100%)',
+          analysis: `Trợ cấp An sinh đã đạt ${policies.welfareLevel}%, chính sách đền bù Thấp (65%) đang gây bất mãn xã hội.`,
+          actionLabel: 'Đặt Đền Bù Hợp Lý',
+          actionType: 'adjust_policy',
+          policyKey: 'compensationLevel',
+          policyValue: 'fair',
+        });
+      } else {
+        recommendations.push({
+          id: 'rec_happiness_civic_boost',
+          priority: 'urgent',
+          title: 'Mở Chợ / Dịch Vụ Cộng Đồng Cải Thiện Đời Sống Đô Thị',
+          analysis: `An sinh đã ở mức cao (${policies.welfareLevel}%), cần giải quyết nút thắt "${topDriver.label}" và tăng tiện ích dân sinh.`,
+          actionLabel: 'Chọn Chợ Truyền Thống [7]',
+          actionType: 'select_tool',
+          toolId: 'com_market',
+        });
+      }
+    }
   }
 
   if (chronicLowEfficiencyBuildings.length > 0) {
@@ -1546,6 +2096,14 @@ export function generateCityAdvisorBriefing(
         .slice(0, 2)
         .join(', ')}. Đang gây thất thu CIT và gánh nặng phí duy trì!`
     );
+    const unlockedHousing = isToolUnlockedAtLevel('res_mid', cityLevel)
+      ? 'res_mid'
+      : 'res_low';
+    const unlockedRoad = isToolUnlockedAtLevel('road_ring', cityLevel)
+      ? 'road_ring'
+      : 'road_urban';
+    const chooseHousing = resHighCount === 0;
+    const chosenTool = chooseHousing ? unlockedHousing : unlockedRoad;
     recommendations.push({
       id: 'rec_low_efficiency_alert',
       priority: 'urgent',
@@ -1554,10 +2112,17 @@ export function generateCityAdvisorBriefing(
         .slice(0, 2)
         .join(
           ', '
-        )}) thiếu nhân sự hoặc kẹt chuỗi cung ứng ≥ 2 tháng. Hãy bổ sung nhà ở phù hợp hoặc nâng cấp giao thông Vành đai.`,
-      actionLabel: resHighCount === 0 ? 'Xây Chung Cư [5]' : 'Mở Vành Đai [K]',
+        )}) thiếu nhân sự hoặc kẹt chuỗi cung ứng ≥ 2 tháng. Hãy bổ sung nhà ở phù hợp hoặc nâng cấp giao thông.`,
+      actionLabel:
+        chosenTool === 'res_mid'
+          ? 'Xây Chung Cư Mini [5]'
+          : chosenTool === 'res_low'
+          ? 'Xây Nhà Ống [4]'
+          : chosenTool === 'road_ring'
+          ? 'Mở Vành Đai [K]'
+          : 'Mở Đường Đô Thị [2]',
       actionType: 'select_tool',
-      toolId: resHighCount === 0 ? 'res_mid' : 'road_ring',
+      toolId: chosenTool,
     });
   }
 
@@ -1571,7 +2136,7 @@ export function generateCityAdvisorBriefing(
       title:
         roadCount === 0
           ? 'Mở Trục Đường Nhựa Đô Thị Đầu Tiên'
-          : 'Phân Lô Nhà Ống / Chung Cư Mini Sát Đường',
+          : 'Phân Lô Nhà Ống Sát Đường',
       analysis:
         roadCount === 0
           ? 'Mọi công trình dân cư và thương mại đều yêu cầu đặt sát đường giao thông để hoạt động.'
@@ -1638,15 +2203,32 @@ export function generateCityAdvisorBriefing(
     diagnostics.push(
       `Có ${metrics.staffShortageBuildings} công trình thiếu hụt nhân sự chuyên môn (Bác sĩ, Kỹ sư, Giáo viên).`
     );
+    const unlockedRes = isToolUnlockedAtLevel('res_high', cityLevel)
+      ? 'res_high'
+      : isToolUnlockedAtLevel('res_mid', cityLevel)
+      ? 'res_mid'
+      : 'res_low';
     recommendations.push({
       id: 'rec_build_high_res',
       priority: 'high',
-      title: 'Xây Chung Cư Cao Cấp Thu Hút Tầng Lớp Trí Thức',
+      title:
+        unlockedRes === 'res_high'
+          ? 'Xây Chung Cư Cao Cấp Thu Hút Tầng Lớp Trí Thức'
+          : unlockedRes === 'res_mid'
+          ? 'Xây Chung Cư Mini Bổ Sung Nguồn Nhân Lực'
+          : 'Mở Rộng Khu Nhà Ống Bổ Sung Lao Động Phổ Thông',
       analysis:
-        'Chung cư cao cấp (sát Đường Nhựa/Cao Tốc) cung cấp chỗ ở cho lao động có bằng cấp để lấp đầy vị trí Bác sĩ & Kỹ sư.',
-      actionLabel: 'Chọn Chung Cư Cao Cấp [6]',
+        unlockedRes === 'res_high'
+          ? 'Chung cư cao cấp (sát Đường Nhựa/Cao Tốc) cung cấp chỗ ở cho lao động có bằng cấp để lấp đầy vị trí Bác sĩ & Kỹ sư.'
+          : 'Bổ sung nhà ở đã mở khóa để kéo thêm dân nhập cư, chuẩn bị nhân sự và tiến tới mở khóa Chung cư cao tầng.',
+      actionLabel:
+        unlockedRes === 'res_high'
+          ? 'Chọn Chung Cư Cao Cấp [6]'
+          : unlockedRes === 'res_mid'
+          ? 'Chọn Chung Cư Mini [5]'
+          : 'Chọn Nhà Ống [4]',
       actionType: 'select_tool',
-      toolId: 'res_high',
+      toolId: unlockedRes,
     });
   }
 
@@ -1674,7 +2256,7 @@ export function generateCityAdvisorBriefing(
         metrics.trafficSpeedIndex
       )}%.`
     );
-    if (policies.citFdi > 10) {
+    if (policies.citFdi > 10 && isPolicyUnlockedAtLevel('citFdi', cityLevel)) {
       recommendations.push({
         id: 'rec_optimize_fdi_tax',
         priority: 'opportunity',
@@ -1686,7 +2268,7 @@ export function generateCityAdvisorBriefing(
         policyKey: 'citFdi',
         policyValue: 10,
       });
-    } else {
+    } else if (isToolUnlockedAtLevel('ind_fdi', cityLevel)) {
       recommendations.push({
         id: 'rec_expand_fdi_zone',
         priority: 'opportunity',
@@ -1697,8 +2279,38 @@ export function generateCityAdvisorBriefing(
         actionType: 'select_tool',
         toolId: 'ind_fdi',
       });
+    } else {
+      const unlockedGrowthTool = isToolUnlockedAtLevel('ind_factory', cityLevel)
+        ? 'ind_factory'
+        : isToolUnlockedAtLevel('ind_food', cityLevel)
+        ? 'ind_food'
+        : 'com_market';
+      recommendations.push({
+        id: 'rec_expand_unlocked_growth',
+        priority: 'opportunity',
+        title:
+          unlockedGrowthTool === 'ind_factory'
+            ? 'Mở Rộng Nhà Máy Sản Xuất Tăng Thuế CIT'
+            : unlockedGrowthTool === 'ind_food'
+            ? 'Xây Xưởng Chế Biến Thực Phẩm Liên Kết Nông Trại'
+            : 'Mở Rộng Chợ & Nông-Thủy Sản Tăng Tích Lũy Ngân Sách',
+        analysis:
+          'Tăng cường sản xuất & thương mại phù hợp cấp độ đô thị hiện tại để đẩy dân số lên mốc thăng cấp tiếp theo.',
+        actionLabel:
+          unlockedGrowthTool === 'ind_factory'
+            ? 'Chọn Nhà Máy SX [8]'
+            : unlockedGrowthTool === 'ind_food'
+            ? 'Chọn Xưởng Thực Phẩm'
+            : 'Chọn Chợ Truyền Thống [7]',
+        actionType: 'select_tool',
+        toolId: unlockedGrowthTool,
+      });
     }
   }
+
+  const gatedRecommendations = recommendations
+    .slice(0, 3)
+    .map((rec) => applyLevelGateToRecommendation(rec, cityLevel));
 
   const headline =
     healthGrade === 'Crisis'
@@ -1719,6 +2331,6 @@ export function generateCityAdvisorBriefing(
     topTaxContributor,
     heaviestUpkeepEntity,
     diagnostics: diagnostics.slice(0, 5),
-    recommendations: recommendations.slice(0, 3),
+    recommendations: gatedRecommendations,
   };
 }

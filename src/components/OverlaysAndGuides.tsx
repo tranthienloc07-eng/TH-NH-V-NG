@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   calculateLandClearanceCost,
+  calculateMacroEconomy,
+  calculateRegionalTradeSummary,
   detectGhostCollision,
   detectRoadProximitySnap,
   EXPANSION_POP_TARGET,
@@ -8,12 +10,15 @@ import {
   formatVnd,
   getRegionName,
   getTileDetailedReport,
+  getTileUpgradeInfo,
+  HORIZONTAL_REGION_SLOTS,
   isBuiltStructure,
   isPolicyUnlockedAtLevel,
   isResidentialTile,
   isRoadTile,
   isWorkplaceTile,
-  REGION_GRID_SIZE,
+  MAX_REGIONS,
+  REGION_BIOME_SPECS,
   runEndOfMonthSettlement,
   TILE_LABELS,
 } from '../game/rules';
@@ -21,9 +26,11 @@ import {
   CityGameState,
   LedgerEntry,
   MacroPolicies,
+  RegionBiome,
   TileData,
   TileType,
   ToolId,
+  TradeResourceType,
 } from '../game/types';
 import { HoverTileInfo } from './CityViewport3D';
 
@@ -71,7 +78,8 @@ export const BuildingHoverTooltip: React.FC<{
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
-  const tx = Math.max(8, Math.min(vw - 252, hoverInfo.clientX + 14));
+  const maxTooltipW = Math.min(248, Math.max(180, vw - 24));
+  const tx = Math.max(12, Math.min(vw - maxTooltipW - 12, hoverInfo.clientX + 14));
   const ty = Math.max(52, Math.min(vh - 150, hoverInfo.clientY - 42));
 
   return (
@@ -81,7 +89,7 @@ export const BuildingHoverTooltip: React.FC<{
       style={{
         transform: `translate3d(${tx}px, ${ty}px, 0)`,
       }}
-      className={`fixed top-0 left-0 z-[1005] pointer-events-none rounded-lg border px-3 py-1.5 shadow-xl max-w-[244px] ${
+      className={`fixed top-0 left-0 z-[1005] pointer-events-none rounded-lg border px-3 py-1.5 shadow-xl w-fit max-w-[min(248px,calc(100vw-24px))] break-words ${
         collisionInfo.isColliding
           ? 'border-rose-500 bg-rose-950/96 shadow-rose-950/60'
           : 'border-amber-400/50 bg-[#0b141e]/95'
@@ -90,7 +98,7 @@ export const BuildingHoverTooltip: React.FC<{
       {collisionInfo.isColliding && (
         <div
           data-testid="ghost-collision-badge"
-          className="text-[10px] font-extrabold uppercase tracking-wider text-rose-300 mb-0.5 whitespace-nowrap"
+          className="text-[10px] font-extrabold uppercase tracking-wider text-rose-300 mb-0.5 break-words"
         >
           ⛔ Va chạm công trình · Không thể đặt tại đây
         </div>
@@ -100,6 +108,11 @@ export const BuildingHoverTooltip: React.FC<{
         <div className="text-xs font-bold text-amber-300 truncate">
           {built && tile.customName ? tile.customName : TILE_LABELS[tile.type]}
         </div>
+        {built && tile.isUpgraded && (
+          <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 shrink-0">
+            [Đã nâng cấp]
+          </span>
+        )}
         {built && tile.instanceId && (
           <span className="text-[9px] font-mono text-cyan-300 shrink-0">
             #{tile.instanceId}
@@ -114,38 +127,38 @@ export const BuildingHoverTooltip: React.FC<{
       )}
 
       {tile.constructionRemainingDays > 0 && (
-        <div className="text-[10px] font-semibold text-cyan-300 whitespace-nowrap">
+        <div className="text-[10px] font-semibold text-cyan-300 break-words">
           Đang xây dựng: Còn {tile.constructionRemainingDays}/
           {tile.constructionTotalDays} ngày
         </div>
       )}
 
       {isResidentialTile(tile.type) && (
-        <div className="text-[10px] font-mono text-emerald-300 whitespace-nowrap">
+        <div className="text-[10px] font-mono text-emerald-300 break-words">
           Cư dân: {tile.currentOccupants} / {tile.maxCapacity} người
         </div>
       )}
 
       {isWorkplaceTile(tile.type) && (
-        <div className="text-[10px] font-mono text-sky-300 whitespace-nowrap">
+        <div className="text-[10px] font-mono text-sky-300 break-words">
           Nhân sự: {assWorkers} / {reqWorkers} người
         </div>
       )}
 
       {roadSnap && (
-        <div className="text-[10px] font-semibold text-amber-200 whitespace-nowrap">
+        <div className="text-[10px] font-semibold text-amber-200 break-words">
           Khớp nối: {roadSnap.junctionLabel}
         </div>
       )}
 
       {tile.isReservedPublicLand && (
-        <div className="text-[10px] font-bold text-cyan-300 whitespace-nowrap">
+        <div className="text-[10px] font-bold text-cyan-300 break-words">
           Đã khoanh quỹ đất công · Đất: {formatVnd(tile.landValue, true)}
         </div>
       )}
 
       {built && (
-        <div className="text-[10px] text-slate-300 whitespace-nowrap">
+        <div className="text-[10px] text-slate-300 break-words">
           Chuột phải / Chạm: Xem thuế &amp; nhân sự
         </div>
       )}
@@ -167,6 +180,7 @@ interface BuildingContextMenuProps {
     value: MacroPolicies[K]
   ) => void;
   onApplyToolOnTile: (x: number, z: number, tool: ToolId) => void;
+  onUpgradeTile?: (x: number, z: number) => void;
   onUnreservePublicLand?: (x: number, z: number) => void;
   onMortgageReservedLand?: (x: number, z: number) => void;
   onRenameBuilding?: (x: number, z: number, newName: string) => void;
@@ -179,6 +193,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   gameState,
   onUpdatePolicy,
   onApplyToolOnTile,
+  onUpgradeTile,
   onUnreservePublicLand,
   onMortgageReservedLand,
   onRenameBuilding,
@@ -217,6 +232,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
     gameState.policies.compensationLevel,
     gameState.difficulty
   );
+  const upgradeInfo = getTileUpgradeInfo(tile, gameState.metrics.pci);
 
   const stopMenuEvent = (e: React.SyntheticEvent) => {
     e.stopPropagation();
@@ -237,7 +253,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
         e.preventDefault();
         e.stopPropagation();
       }}
-      className="fixed top-[58px] left-1/2 -translate-x-1/2 z-[1010] hud-container pointer-events-auto w-[min(920px,calc(100vw-20px))] rounded-xl border border-amber-400/60 bg-[#0d1824]/98 px-3 py-2 text-slate-100 shadow-2xl"
+      className="fixed top-[58px] left-1/2 -translate-x-1/2 z-[1010] hud-container pointer-events-auto w-[min(920px,calc(100vw-20px))] max-h-[78vh] overflow-y-auto md:overflow-visible custom-scrollbar rounded-xl border border-amber-400/60 bg-[#0d1824]/98 px-3 py-2 text-slate-100 shadow-2xl"
     >
       {/* Thanh Tiêu Đề Ngang: Định danh + 5 chỉ số tài chính rút gọn + Nút Thả Chuột / Lia + Đóng */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/80 pb-1.5 mb-2">
@@ -301,6 +317,15 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
           <span className="text-[10px] text-slate-400 whitespace-nowrap">
             Ô ({tile.x + 1},{tile.z + 1}) · {report.title}
           </span>
+
+          {tile.isUpgraded && (
+            <span
+              data-testid="context-upgraded-badge"
+              className="rounded bg-emerald-500/20 border border-emerald-400/60 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-200 whitespace-nowrap"
+            >
+              [Đã nâng cấp]
+            </span>
+          )}
 
           {report.isUnderConstruction && (
             <span className="rounded bg-amber-500/20 border border-amber-400/50 px-1.5 py-0.5 text-[10px] font-mono font-bold text-amber-300 whitespace-nowrap">
@@ -759,6 +784,49 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
           </div>
 
           <div className="space-y-1.5 pt-0.5">
+            {/* IE01 / IE02: Nâng cấp tại chỗ cho Trạm Điện-Nước & Nông-Thủy Sản */}
+            {(tile.type === 'util_power_water' || tile.type === 'agr_farm') && (
+              <div className="rounded-lg bg-[#0d1824] border border-emerald-500/40 p-1.5 space-y-1">
+                {tile.isUpgraded ? (
+                  <div
+                    data-testid="context-upgrade-done"
+                    className="text-[10px] font-bold text-emerald-300 flex items-center justify-between gap-1"
+                  >
+                    <span>✓ [Đã nâng cấp] {upgradeInfo.upgradedTitle}</span>
+                  </div>
+                ) : upgradeInfo.canUpgrade && onUpgradeTile ? (
+                  <>
+                    <div className="text-[9px] text-slate-300 leading-snug">
+                      {upgradeInfo.effectSummary}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="context-upgrade-btn"
+                      disabled={gameState.treasury < upgradeInfo.costBillion}
+                      onClick={() => {
+                        onUpgradeTile(tile.x, tile.z);
+                        onClose();
+                      }}
+                      className={`w-full py-1.5 px-2 rounded-lg font-extrabold text-[10px] flex items-center justify-between gap-1 ${
+                        gameState.treasury < upgradeInfo.costBillion
+                          ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                          : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer shadow'
+                      }`}
+                    >
+                      <span className="truncate">{upgradeInfo.buttonLabel}</span>
+                      <span className="font-mono shrink-0">
+                        -{formatVnd(upgradeInfo.costBillion, true)}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <div className="text-[10px] text-amber-300">
+                    ⏳ Hoàn thành thi công để mở nâng cấp
+                  </div>
+                )}
+              </div>
+            )}
+
             {tile.isReservedPublicLand && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {onUnreservePublicLand && (
@@ -912,7 +980,7 @@ export const HowToPlayModal: React.FC<{
               • <strong>Ngân sách khởi điểm:</strong> <strong>50 Tỷ VNĐ</strong>. Thành phố khởi đầu ở <strong>Level 1 (Phường Khởi Nghiệp)</strong> với nhóm công trình nền tảng (Đường xá, Nhà ống, Chợ, Nông trại, Điện/Nước) và thuế suất cố định.
             </p>
             <p className="text-slate-300">
-              • <strong>Mở khóa theo Dân số:</strong> Đạt <strong>150 dân (Lv.2)</strong> mở Y tế/Giáo dục công &amp; Thuế PIT; <strong>450 dân (Lv.3)</strong> mở Nhà máy, Y tế/Giáo dục tư &amp; Đền bù; <strong>900 dân (Lv.4)</strong> mở Cao ốc, FDI &amp; Thuế CIT; <strong>1.200 dân (Lv.5)</strong> mở Showbiz &amp; Bản đồ vùng 9×9.
+              • <strong>Mở khóa theo Dân số:</strong> Đạt <strong>150 dân (Lv.2)</strong> mở Y tế/Giáo dục công &amp; Thuế PIT; <strong>450 dân (Lv.3)</strong> mở Nhà máy, Y tế/Giáo dục tư &amp; Đền bù; <strong>900 dân (Lv.4)</strong> mở Cao ốc, FDI &amp; Thuế CIT; <strong>1.200 dân (Lv.5)</strong> mở Showbiz &amp; 5 Vùng Đô Thị + Giao Thương Liên Vùng.
             </p>
           </div>
 
@@ -978,7 +1046,7 @@ export const HowToPlayModal: React.FC<{
               • <strong className="text-emerald-300">T / G / C / B:</strong> Thuế [T] · Giao thông [G] · Cố vấn [C] · Báo cáo [B]
             </div>
             <div>
-              • <strong className="text-sky-300">E / Q / V / J:</strong> Vùng 9×9 [E] · Nhiệm vụ [Q] · Cống ngầm [V] · Concert [J]
+              • <strong className="text-sky-300">E / Q / V / J:</strong> Vùng &amp; Giao thương [E] · Nhiệm vụ [Q] · Cống ngầm [V] · Concert [J]
             </div>
             <div>
               • <strong className="text-sky-300">H / Space·P / R / Esc:</strong> Ẩn HUD [H] · Pause [Space/P] · Reset [R] · Đóng/Thả [Esc]
@@ -991,126 +1059,598 @@ export const HowToPlayModal: React.FC<{
 };
 
 /**
- * 4. Bản Đồ Mở Rộng Đại Đô Thị 9x9 Thành Phố (RegionMap9x9Modal)
+ * 4. Bản Đồ Mở Rộng 5 Vùng Đô Thị Sinh Thái (CE01/CE03) & Giao Thương Liên Vùng (CE02)
  */
+const BIOME_LIST: RegionBiome[] = [
+  'river_delta',
+  'archipelago',
+  'lowland_valley',
+  'rocky_highland',
+];
+
+const BIOME_ICONS: Record<RegionBiome, string> = {
+  river_delta: '🌊',
+  archipelago: '🏝️',
+  lowland_valley: '🌾',
+  rocky_highland: '⛰️',
+};
+
+const COMMODITY_LABELS: Record<TradeResourceType, string> = {
+  power_water: '⚡ Điện & Nước (+400 hộ / +25 CT)',
+  agri: '🌾 Nông-Thủy Sản (+10% chuỗi cung)',
+  industry: '🏭 Vật Tư Công Nghiệp (+12% chuỗi cung)',
+};
+
 export const RegionMap9x9Modal: React.FC<{
   open: boolean;
   gameState: CityGameState;
-  onSelectRegion: (rx: number, rz: number) => void;
+  onSelectRegion: (rx: number, rz: number, biome?: RegionBiome) => void;
+  onAddTradeRoute?: (
+    fromRegionKey: string,
+    toRegionKey: string,
+    commodity: TradeResourceType
+  ) => void;
+  onToggleTradeRoute?: (routeId: string) => void;
+  onRemoveTradeRoute?: (routeId: string) => void;
   onClose: () => void;
-}> = ({ open, gameState, onSelectRegion, onClose }) => {
+}> = ({
+  open,
+  gameState,
+  onSelectRegion,
+  onAddTradeRoute,
+  onToggleTradeRoute,
+  onRemoveTradeRoute,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<'regions' | 'trade'>('regions');
+  const [selectedBiomeBySlot, setSelectedBiomeBySlot] = useState<
+    Record<string, RegionBiome>
+  >({});
+  const unlockedKeys = gameState.unlockedRegions;
+  const [fromKey, setFromKey] = useState<string>(unlockedKeys[0] ?? '4,4');
+  const [toKey, setToKey] = useState<string>(
+    unlockedKeys[1] ?? unlockedKeys[0] ?? '5,4'
+  );
+  const [commodity, setCommodity] = useState<TradeResourceType>('power_water');
+
   if (!open) return null;
 
   const popReady = gameState.metrics.population >= EXPANSION_POP_TARGET;
   const cashReady = gameState.treasury >= EXPANSION_TREASURY_TARGET;
-  const canUnlockNew = popReady && cashReady;
+  const underCap = unlockedKeys.length < MAX_REGIONS;
+  const canUnlockNew = popReady && cashReady && underCap;
+
+  // Xây dựng đúng 5 slot vùng nằm ngang (ưu tiên vùng đã mở từ save + bù đủ 5 từ HORIZONTAL_REGION_SLOTS)
+  const displayedSlots: { rx: number; rz: number; key: string; defaultBiome: RegionBiome }[] = [];
+  const seen = new Set<string>();
+  for (const key of unlockedKeys) {
+    if (displayedSlots.length >= MAX_REGIONS) break;
+    const [rxStr, rzStr] = key.split(',');
+    const rx = Number(rxStr);
+    const rz = Number(rzStr);
+    if (!Number.isNaN(rx) && !Number.isNaN(rz) && !seen.has(key)) {
+      seen.add(key);
+      const slotPreset = HORIZONTAL_REGION_SLOTS.find(
+        (s) => `${s.rx},${s.rz}` === key
+      );
+      displayedSlots.push({
+        rx,
+        rz,
+        key,
+        defaultBiome:
+          gameState.regionBiomes?.[key] ??
+          slotPreset?.suggestedBiome ??
+          'river_delta',
+      });
+    }
+  }
+  for (const preset of HORIZONTAL_REGION_SLOTS) {
+    if (displayedSlots.length >= MAX_REGIONS) break;
+    const presetKey = `${preset.rx},${preset.rz}`;
+    if (!seen.has(presetKey)) {
+      seen.add(presetKey);
+      displayedSlots.push({
+        rx: preset.rx,
+        rz: preset.rz,
+        key: presetKey,
+        defaultBiome:
+          gameState.regionBiomes?.[presetKey] ?? preset.suggestedBiome,
+      });
+    }
+  }
+
+  const activeKey = `${gameState.activeRegion.rx},${gameState.activeRegion.rz}`;
+  const fullTradeSummary = calculateRegionalTradeSummary(
+    gameState.regionGrids,
+    gameState.unlockedRegions,
+    gameState.tradeRoutes ?? [],
+    gameState.policies,
+    gameState.season,
+    gameState.activeConcertMonths,
+    gameState.treasury,
+    gameState.crisisMonthsElapsed,
+    gameState.difficulty
+  );
+  const activeBonus = fullTradeSummary.perRegionBonuses[activeKey] ?? {
+    importedPowerPop: 0,
+    importedPowerBuildings: 0,
+    supplyChainBonus: 0,
+    foodBonusPop: 0,
+    exportRevenueBillion: 0,
+    transportFeeBillion: 0,
+  };
+
+  const effectiveFrom = unlockedKeys.includes(fromKey)
+    ? fromKey
+    : unlockedKeys[0] ?? '4,4';
+  const effectiveTo =
+    unlockedKeys.includes(toKey) && toKey !== effectiveFrom
+      ? toKey
+      : unlockedKeys.find((k) => k !== effectiveFrom) ?? effectiveFrom;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Bản đồ vùng đại đô thị 9x9"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#060c13]/85 p-4"
+      data-testid="region-expansion-modal"
+      aria-label="Bản đồ 5 Vùng Đô thị và Giao thương Liên vùng"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+      className="fixed inset-0 z-[1060] flex items-center justify-center bg-[#060c13]/85 p-3 sm:p-4 pointer-events-auto"
     >
-      <div className="w-full max-w-2xl rounded-2xl border border-amber-400/50 bg-[#0e1925] p-5 text-slate-100 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-700 pb-3 mb-3">
+      <div className="w-full max-w-5xl max-h-[88vh] overflow-y-auto info-panel-scroll custom-scrollbar rounded-2xl border border-amber-400/50 bg-[#0e1925] p-4 sm:p-5 text-slate-100 shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 pb-3 mb-3">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
-              Quy Hoạch Vùng Liên Tỉnh (81 Đô Thị Vệ Tinh)
+              Quy Hoạch Đa Vùng Sinh Thái ({unlockedKeys.length}/{MAX_REGIONS} Vùng)
             </div>
-            <h2 className="text-lg font-extrabold text-white">
-              Bản Đồ Mở Rộng Vùng Đô Thị 9×9
+            <h2 className="text-base sm:text-lg font-extrabold text-white">
+              Bản Đồ 5 Vùng Đô Thị &amp; Giao Thương Liên Vùng
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 border border-slate-600 cursor-pointer"
-          >
-            Đóng Bản Đồ [Esc]
-          </button>
-        </div>
-
-        {/* Điều kiện mở khóa vùng mới */}
-        <div className="mb-4 rounded-xl bg-[#142334] p-3 border border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div>
-            <span className="font-bold text-amber-300">
-              Điều kiện mở rộng sang thành phố mới:
-            </span>{' '}
-            Đạt dân số{' '}
-            <strong className="text-white">
-              &ge; {EXPANSION_POP_TARGET.toLocaleString('vi-VN')} người
-            </strong>{' '}
-            và ngân sách nguyên dương{' '}
-            <strong className="text-white">
-              &ge; {EXPANSION_TREASURY_TARGET} Tỷ VNĐ
-            </strong>
-            .
-          </div>
-          <div className="flex items-center gap-3 font-mono tabular-nums">
-            <span
-              className={
-                popReady ? 'text-emerald-300 font-bold' : 'text-rose-300'
-              }
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="region-tab-map"
+              onClick={() => setActiveTab('regions')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                activeTab === 'regions'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
             >
-              Dân số: {gameState.metrics.population.toLocaleString('vi-VN')} /{' '}
-              {EXPANSION_POP_TARGET.toLocaleString('vi-VN')}
-            </span>
-            <span>·</span>
-            <span
-              className={
-                cashReady ? 'text-emerald-300 font-bold' : 'text-rose-300'
-              }
+              🗺 Bản Đồ 5 Vùng
+            </button>
+            <button
+              type="button"
+              data-testid="region-tab-trade"
+              onClick={() => setActiveTab('trade')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                activeTab === 'trade'
+                  ? 'bg-cyan-400 text-slate-950'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
             >
-              Ngân sách: {formatVnd(gameState.treasury)} /{' '}
-              {EXPANSION_TREASURY_TARGET} Tỷ
-            </span>
+              🚢 Giao Thương Liên Vùng ({(gameState.tradeRoutes ?? []).length})
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 border border-slate-600 cursor-pointer"
+            >
+              Đóng [Esc]
+            </button>
           </div>
         </div>
 
-        {/* Lưới 9x9 Vùng Thành Phố */}
-        <div className="grid grid-cols-9 gap-1.5 bg-[#091119] p-3 rounded-xl border border-slate-800">
-          {Array.from({ length: REGION_GRID_SIZE }).map((_, rz) =>
-            Array.from({ length: REGION_GRID_SIZE }).map((__, rx) => {
-              const key = `${rx},${rz}`;
-              const isUnlocked = gameState.unlockedRegions.includes(key);
-              const isActive =
-                gameState.activeRegion.rx === rx &&
-                gameState.activeRegion.rz === rz;
-
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  title={getRegionName(rx, rz)}
-                  onClick={() => onSelectRegion(rx, rz)}
-                  className={`h-11 rounded-lg border text-[10px] font-mono font-bold flex flex-col items-center justify-center transition-all cursor-pointer ${
-                    isActive
-                      ? 'bg-amber-400 text-slate-950 border-white shadow-lg scale-105'
-                      : isUnlocked
-                      ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 hover:bg-emerald-500/40'
-                      : canUnlockNew
-                      ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/40 hover:bg-cyan-500/30'
-                      : 'bg-slate-900/90 text-slate-500 border-slate-800 hover:border-slate-700'
-                  }`}
+        {activeTab === 'regions' ? (
+          <>
+            {/* Điều kiện mở khóa vùng mới */}
+            <div className="mb-4 rounded-xl bg-[#142334] p-3 border border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-bold text-amber-300">
+                  Điều kiện mở rộng vùng mới (tối đa {MAX_REGIONS} vùng):
+                </span>{' '}
+                Đạt dân số{' '}
+                <strong className="text-white">
+                  &ge; {EXPANSION_POP_TARGET.toLocaleString('vi-VN')} người
+                </strong>{' '}
+                và ngân sách{' '}
+                <strong className="text-white">
+                  &ge; {EXPANSION_TREASURY_TARGET} Tỷ VNĐ
+                </strong>
+                .
+              </div>
+              <div className="flex items-center gap-3 font-mono tabular-nums">
+                <span
+                  className={
+                    popReady ? 'text-emerald-300 font-bold' : 'text-rose-300'
+                  }
                 >
-                  <span>
-                    {rx + 1},{rz + 1}
-                  </span>
-                  <span className="text-[8px] font-sans">
-                    {isActive
-                      ? 'Đang ở'
-                      : isUnlocked
-                      ? 'Đã mở'
-                      : canUnlockNew
-                      ? '+Mở'
-                      : 'Khóa'}
-                  </span>
-                </button>
-              );
-            })
-          )}
-        </div>
+                  Dân số: {gameState.metrics.population.toLocaleString('vi-VN')} /{' '}
+                  {EXPANSION_POP_TARGET.toLocaleString('vi-VN')}
+                </span>
+                <span>·</span>
+                <span
+                  className={
+                    cashReady ? 'text-emerald-300 font-bold' : 'text-rose-300'
+                  }
+                >
+                  Ngân sách: {formatVnd(gameState.treasury)} /{' '}
+                  {EXPANSION_TREASURY_TARGET} Tỷ
+                </span>
+              </div>
+            </div>
+
+            {/* CE01 + CE03: Dải 5 thẻ vùng nằm ngang cuộn mượt */}
+            <div
+              data-testid="region-horizontal-strip"
+              className="flex flex-nowrap overflow-x-auto snap-x snap-mandatory gap-3 pb-2 custom-scrollbar"
+            >
+              {displayedSlots.map((slot, idx) => {
+                const isUnlocked = unlockedKeys.includes(slot.key);
+                const isActive = slot.key === activeKey;
+                const chosenBiome =
+                  selectedBiomeBySlot[slot.key] ?? slot.defaultBiome;
+                const biomeSpec = REGION_BIOME_SPECS[chosenBiome];
+
+                let regionPop = 0;
+                let regionNet = 0;
+                if (isActive) {
+                  regionPop = gameState.metrics.population;
+                  regionNet = gameState.metrics.netBalance;
+                } else if (isUnlocked && gameState.regionGrids[slot.key]) {
+                  const snapMetrics = calculateMacroEconomy(
+                    gameState.regionGrids[slot.key],
+                    gameState.policies,
+                    gameState.season,
+                    0,
+                    gameState.treasury,
+                    0,
+                    gameState.difficulty
+                  );
+                  regionPop = snapMetrics.population;
+                  regionNet = snapMetrics.netBalance;
+                }
+
+                return (
+                  <div
+                    key={slot.key}
+                    data-testid={`region-card-${slot.key}`}
+                    className={`min-w-[215px] w-[215px] snap-start shrink-0 rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-all ${
+                      isActive
+                        ? 'bg-[#172b3d] border-amber-400 shadow-lg ring-1 ring-amber-300/60'
+                        : isUnlocked
+                        ? 'bg-[#122233] border-emerald-400/50'
+                        : 'bg-[#0b141e] border-slate-800'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-[10px] font-bold text-slate-400">
+                          Vùng #{idx + 1} ({slot.rx + 1},{slot.rz + 1})
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                            isActive
+                              ? 'bg-amber-400 text-slate-950'
+                              : isUnlocked
+                              ? 'bg-emerald-500/25 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {isActive
+                            ? 'Đang ở'
+                            : isUnlocked
+                            ? 'Đã mở'
+                            : 'Chưa mở'}
+                        </span>
+                      </div>
+
+                      <div className="text-xs font-extrabold text-white truncate">
+                        {getRegionName(slot.rx, slot.rz)}
+                      </div>
+
+                      <div className="rounded-lg bg-[#091119] border border-slate-800 px-2 py-1.5 space-y-1">
+                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                          <span className="font-bold text-cyan-300">
+                            {BIOME_ICONS[chosenBiome]} {biomeSpec.name}
+                          </span>
+                        </div>
+                        <div className="text-[9px] text-slate-400 leading-snug">
+                          {biomeSpec.description}
+                        </div>
+                      </div>
+
+                      {!isUnlocked && underCap && (
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-bold uppercase text-amber-300 block">
+                            Chọn địa hình sinh thái:
+                          </label>
+                          <select
+                            aria-label={`Chọn địa hình vùng ${slot.key}`}
+                            value={chosenBiome}
+                            onChange={(e) =>
+                              setSelectedBiomeBySlot((prev) => ({
+                                ...prev,
+                                [slot.key]: e.target.value as RegionBiome,
+                              }))
+                            }
+                            className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-[10px] font-semibold text-slate-100 focus:outline-none focus:border-amber-400"
+                          >
+                            {BIOME_LIST.map((b) => (
+                              <option key={b} value={b}>
+                                {BIOME_ICONS[b]} {REGION_BIOME_SPECS[b].name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {isUnlocked && (
+                        <div className="grid grid-cols-2 gap-1 text-[10px] font-mono pt-1">
+                          <div className="rounded bg-[#091119] px-1.5 py-1 border border-slate-800">
+                            <div className="text-[8px] font-sans text-slate-400">
+                              Dân số
+                            </div>
+                            <div className="font-bold text-emerald-300">
+                              {regionPop.toLocaleString('vi-VN')}
+                            </div>
+                          </div>
+                          <div className="rounded bg-[#091119] px-1.5 py-1 border border-slate-800">
+                            <div className="text-[8px] font-sans text-slate-400">
+                              Thu ròng
+                            </div>
+                            <div
+                              className={`font-bold ${
+                                regionNet >= 0
+                                  ? 'text-amber-300'
+                                  : 'text-rose-400'
+                              }`}
+                            >
+                              {regionNet >= 0 ? '+' : ''}
+                              {regionNet.toFixed(1)}B
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid={`region-action-btn-${slot.key}`}
+                      disabled={isActive || (!isUnlocked && !canUnlockNew)}
+                      onClick={() =>
+                        onSelectRegion(
+                          slot.rx,
+                          slot.rz,
+                          !isUnlocked ? chosenBiome : undefined
+                        )
+                      }
+                      className={`w-full py-2 px-2 rounded-lg text-[11px] font-extrabold transition-colors ${
+                        isActive
+                          ? 'bg-amber-400/20 border border-amber-400/50 text-amber-200 cursor-default'
+                          : isUnlocked
+                          ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
+                          : canUnlockNew
+                          ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer shadow'
+                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      {isActive
+                        ? 'Đang điều hành'
+                        : isUnlocked
+                        ? 'Chuyển tới vùng'
+                        : !underCap
+                        ? `Đã đủ ${MAX_REGIONS} vùng`
+                        : canUnlockNew
+                        ? `+ Mở Vùng (-${EXPANSION_TREASURY_TARGET} Tỷ)`
+                        : 'Chưa đủ điều kiện'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          /* CE02: Tab Giao Thương Liên Vùng */
+          <div data-testid="region-trade-panel" className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div className="rounded-xl bg-[#122436] border border-cyan-500/40 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-cyan-300">
+                  Điện/Nước Nhập Ròng
+                </div>
+                <div className="font-mono font-extrabold text-sm text-white mt-0.5">
+                  +{activeBonus.importedPowerPop ?? 0} hộ · +
+                  {activeBonus.importedPowerBuildings ?? 0} CT
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#122436] border border-emerald-500/40 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-emerald-300">
+                  Chuỗi Cung Nhập Vùng
+                </div>
+                <div className="font-mono font-extrabold text-sm text-emerald-200 mt-0.5">
+                  +{Math.round(activeBonus.supplyChainBonus ?? 0)}% hiệu suất
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#122436] border border-amber-500/40 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-amber-300">
+                  Doanh Thu Xuất Khẩu
+                </div>
+                <div className="font-mono font-extrabold text-sm text-amber-200 mt-0.5">
+                  +{formatVnd(fullTradeSummary.totalTradeExportRevenue, true)}/th
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#122436] border border-rose-500/40 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-rose-300">
+                  Chi Phí Nhập Khẩu
+                </div>
+                <div className="font-mono font-extrabold text-sm text-rose-300 mt-0.5">
+                  -{formatVnd(fullTradeSummary.totalTradeImportFee, true)}/th
+                </div>
+              </div>
+            </div>
+
+            {unlockedKeys.length < 2 ? (
+              <div className="rounded-xl bg-[#142334] border border-amber-500/40 p-4 text-xs text-amber-200">
+                Cần mở khóa ít nhất <strong>2 vùng đô thị</strong> để thiết lập tuyến Giao Thương Liên Vùng (Điện/Nước, Nông-Thủy sản, Vật tư Công nghiệp).
+              </div>
+            ) : (
+              <div className="rounded-xl bg-[#142334] border border-slate-700/80 p-3 space-y-2.5">
+                <div className="text-xs font-extrabold text-cyan-300 uppercase tracking-wider">
+                  Thiết Lập Tuyến Giao Thương Mới (Chỉ giao thương khi vùng xuất còn thặng dư thực)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                  <div>
+                    <label className="text-[10px] text-slate-400 block mb-1">
+                      Vùng Xuất Khẩu
+                    </label>
+                    <select
+                      aria-label="Vùng xuất khẩu"
+                      value={effectiveFrom}
+                      onChange={(e) => setFromKey(e.target.value)}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                    >
+                      {unlockedKeys.map((k) => {
+                        const [rx, rz] = k.split(',').map(Number);
+                        return (
+                          <option key={k} value={k}>
+                            {getRegionName(rx, rz)} ({rx + 1},{rz + 1})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-slate-400 block mb-1">
+                      Vùng Nhập Khẩu
+                    </label>
+                    <select
+                      aria-label="Vùng nhập khẩu"
+                      value={effectiveTo}
+                      onChange={(e) => setToKey(e.target.value)}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                    >
+                      {unlockedKeys
+                        .filter((k) => k !== effectiveFrom)
+                        .map((k) => {
+                          const [rx, rz] = k.split(',').map(Number);
+                          return (
+                            <option key={k} value={k}>
+                              {getRegionName(rx, rz)} ({rx + 1},{rz + 1})
+                            </option>
+                          );
+                        })}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-slate-400 block mb-1">
+                      Mặt Hàng Giao Thương
+                    </label>
+                    <select
+                      aria-label="Mặt hàng giao thương"
+                      value={commodity}
+                      onChange={(e) =>
+                        setCommodity(e.target.value as TradeResourceType)
+                      }
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                    >
+                      <option value="power_water">⚡ Điện &amp; Nước</option>
+                      <option value="agri">🌾 Nông-Thủy Sản</option>
+                      <option value="industry">🏭 Vật Tư Công Nghiệp</option>
+                    </select>
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      data-testid="create-trade-route-btn"
+                      onClick={() =>
+                        onAddTradeRoute?.(effectiveFrom, effectiveTo, commodity)
+                      }
+                      className="w-full py-1.5 px-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-extrabold text-xs cursor-pointer shadow"
+                    >
+                      + Thiết Lập Tuyến
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5 max-h-[34vh] overflow-y-auto custom-scrollbar">
+              {(gameState.tradeRoutes ?? []).length === 0 ? (
+                <div className="rounded-xl bg-[#09121b] border border-slate-800 p-4 text-center text-xs text-slate-400">
+                  Chưa có tuyến giao thương liên vùng nào được thiết lập.
+                </div>
+              ) : (
+                (gameState.tradeRoutes ?? []).map((route) => {
+                  const [frx, frz] = route.fromRegionKey.split(',').map(Number);
+                  const [trx, trz] = route.toRegionKey.split(',').map(Number);
+                  const routeStatus = fullTradeSummary.routeStatuses[route.id];
+                  return (
+                    <div
+                      key={route.id}
+                      data-testid={`trade-route-row-${route.id}`}
+                      className="rounded-xl bg-[#09121b] border border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-bold text-white flex flex-wrap items-center gap-1.5">
+                          <span className="text-amber-300">
+                            {getRegionName(frx, frz)}
+                          </span>
+                          <span className="text-slate-400">→</span>
+                          <span className="text-cyan-300">
+                            {getRegionName(trx, trz)}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                              route.active && routeStatus?.isFlowing
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : route.active
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {!route.active
+                              ? 'Tạm ngưng'
+                              : routeStatus?.isFlowing
+                              ? 'Đang lưu thông'
+                              : 'Chờ thặng dư'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300">
+                          {COMMODITY_LABELS[route.resourceType]} ·{' '}
+                          {routeStatus
+                            ? `${routeStatus.reason} (Cước ${formatVnd(routeStatus.transportFeeBillion, true)}/tháng)`
+                            : 'Đang chờ đồng bộ'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onToggleTradeRoute && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleTradeRoute(route.id)}
+                            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold text-slate-200 cursor-pointer"
+                          >
+                            {route.active ? 'Tạm ngưng' : 'Kích hoạt'}
+                          </button>
+                        )}
+                        {onRemoveTradeRoute && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveTradeRoute(route.id)}
+                            className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/50 text-[10px] font-bold text-rose-200 cursor-pointer"
+                          >
+                            Hủy tuyến
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

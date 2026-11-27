@@ -20,6 +20,7 @@ import {
 import { TopHudBar } from './components/TopHudBar';
 import { soundEngine } from './game/audio';
 import {
+  addInterRegionTradeRoute,
   applyToolToTile,
   calculateLandClearanceCost,
   calculateMacroEconomy,
@@ -44,6 +45,8 @@ import {
   markSettlementReportRead,
   mortgageReservedLand,
   ONBOARDING_QUESTS,
+  refreshStateWithTradeMetrics,
+  removeInterRegionTradeRoute,
   renameBuildingCustomName,
   repayBankLoanEarly,
   saveGameStateToLocalStorage,
@@ -52,9 +55,11 @@ import {
   stepSimulationDay,
   stepSimulationMonth,
   takeBankLoan,
+  toggleInterRegionTradeRoute,
   TOOLS,
   triggerShowbizConcert,
   unreservePublicLand,
+  upgradeTileInPlace,
   withdrawDepositEarly,
 } from './game/rules';
 import {
@@ -64,8 +69,10 @@ import {
   DifficultyLevel,
   MacroPolicies,
   PlacementRiskEvaluation,
+  RegionBiome,
   SeasonType,
   ToolId,
+  TradeResourceType,
 } from './game/types';
 import { DockCategory, useGameHotkeys } from './hooks/useGameHotkeys';
 
@@ -744,6 +751,32 @@ export default function App() {
     []
   );
 
+  const handleUpgradeTile = useCallback(
+    (x: number, z: number) => {
+      setContextMenu(null);
+      setGameState((prev) => {
+        const res = upgradeTileInPlace(prev, x, z);
+        if (res.success) {
+          soundEngine.playBuild();
+          setPulseEventCount((c) => c + 1);
+          const savedAt = saveGameStateToLocalStorage(res.nextState);
+          return savedAt
+            ? { ...res.nextState, lastSavedAt: savedAt }
+            : res.nextState;
+        }
+        soundEngine.playError();
+        if (res.message) {
+          showEventBanner(res.message);
+        }
+        if (res.message.includes('Ngân sách') || prev.treasury < 0) {
+          triggerBudgetInsufficientFeedback();
+        }
+        return res.nextState;
+      });
+    },
+    [showEventBanner, triggerBudgetInsufficientFeedback]
+  );
+
   const handleUpdatePolicy = useCallback(
     <K extends keyof MacroPolicies>(key: K, value: MacroPolicies[K]) => {
       const isSliderPolicy =
@@ -780,13 +813,16 @@ export default function App() {
           prev.crisisMonthsElapsed,
           prev.difficulty
         );
-        return {
-          ...prev,
-          grid: nextGrid,
-          policies: nextPolicies,
-          metrics: nextMetrics,
-          bestPci: Math.max(prev.bestPci, nextMetrics.pci),
-        };
+        return refreshStateWithTradeMetrics(
+          {
+            ...prev,
+            grid: nextGrid,
+            policies: nextPolicies,
+            metrics: nextMetrics,
+            bestPci: Math.max(prev.bestPci, nextMetrics.pci),
+          },
+          prev.tradeRoutes ?? []
+        );
       });
     },
     []
@@ -794,6 +830,16 @@ export default function App() {
 
   const handleExecuteAdvisorAction = useCallback(
     (rec: AdvisorRecommendation) => {
+      if (rec.locked) {
+        soundEngine.playError();
+        const lockText = `🔒 ${rec.requiredUnlockLabel || 'Đề xuất chưa mở khóa ở cấp độ hiện tại.'}`;
+        showEventBanner(lockText);
+        setGameState((prev) => ({
+          ...prev,
+          lastEventBanner: lockText,
+        }));
+        return;
+      }
       soundEngine.playClick();
       if (rec.actionType === 'select_tool' && rec.toolId) {
         const matched = TOOLS.find((t) => t.id === rec.toolId);
@@ -820,7 +866,7 @@ export default function App() {
         setActivePolicyDrawer(rec.drawerTab);
       }
     },
-    [handleUpdatePolicy]
+    [handleUpdatePolicy, showEventBanner]
   );
 
   const handleTriggerConcert = useCallback(() => {
@@ -866,34 +912,80 @@ export default function App() {
         prev.crisisMonthsElapsed,
         prev.difficulty
       );
-      return {
-        ...prev,
-        season,
-        grid: nextGrid,
-        metrics: nextMetrics,
-        lastEventBanner:
-          season === 'high_tide'
-            ? `Đang mô phỏng Đỉnh Triều Cường: ${nextMetrics.floodedTileCount} phân khu ngập nước!`
-            : season === 'monsoon'
-            ? `Đang mô phỏng Mùa Mưa Bão: Kiểm tra hệ thống ống thoát nước ngầm.`
-            : 'Thời tiết chuyển sang Mùa Khô nắng ráo.',
-      };
+      return refreshStateWithTradeMetrics(
+        {
+          ...prev,
+          season,
+          grid: nextGrid,
+          metrics: nextMetrics,
+          lastEventBanner:
+            season === 'high_tide'
+              ? `Đang mô phỏng Đỉnh Triều Cường: ${nextMetrics.floodedTileCount} phân khu ngập nước!`
+              : season === 'monsoon'
+              ? `Đang mô phỏng Mùa Mưa Bão: Kiểm tra hệ thống ống thoát nước ngầm.`
+              : 'Thời tiết chuyển sang Mùa Khô nắng ráo.',
+        },
+        prev.tradeRoutes ?? []
+      );
     });
   }, []);
 
-  const handleSelectRegion = useCallback((rx: number, rz: number) => {
+  const handleSelectRegion = useCallback(
+    (rx: number, rz: number, biome?: RegionBiome) => {
+      setGameState((prev) => {
+        const res = selectOrUnlockRegion(prev, rx, rz, biome);
+        if (res.error) {
+          soundEngine.playError();
+          return {
+            ...prev,
+            lastEventBanner: res.error,
+          };
+        }
+        soundEngine.playBuild();
+        setRegionMapOpen(false);
+        const savedAt = saveGameStateToLocalStorage(res.nextState);
+        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+      });
+    },
+    []
+  );
+
+  const handleAddTradeRoute = useCallback(
+    (fromRegionKey: string, toRegionKey: string, commodity: TradeResourceType) => {
+      setGameState((prev) => {
+        const res = addInterRegionTradeRoute(
+          prev,
+          fromRegionKey,
+          toRegionKey,
+          commodity
+        );
+        if (!res.success) {
+          soundEngine.playError();
+          return res.nextState;
+        }
+        soundEngine.playBuild();
+        const savedAt = saveGameStateToLocalStorage(res.nextState);
+        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+      });
+    },
+    []
+  );
+
+  const handleToggleTradeRoute = useCallback((routeId: string) => {
+    soundEngine.playClick();
     setGameState((prev) => {
-      const res = selectOrUnlockRegion(prev, rx, rz);
-      if (res.error) {
-        soundEngine.playError();
-        return {
-          ...prev,
-          lastEventBanner: res.error,
-        };
-      }
-      soundEngine.playBuild();
-      setRegionMapOpen(false);
-      return res.nextState;
+      const next = toggleInterRegionTradeRoute(prev, routeId);
+      const savedAt = saveGameStateToLocalStorage(next);
+      return savedAt ? { ...next, lastSavedAt: savedAt } : next;
+    });
+  }, []);
+
+  const handleRemoveTradeRoute = useCallback((routeId: string) => {
+    soundEngine.playClick();
+    setGameState((prev) => {
+      const next = removeInterRegionTradeRoute(prev, routeId);
+      const savedAt = saveGameStateToLocalStorage(next);
+      return savedAt ? { ...next, lastSavedAt: savedAt } : next;
     });
   }, []);
 
@@ -1304,6 +1396,7 @@ export default function App() {
           gameState={gameState}
           onUpdatePolicy={handleUpdatePolicy}
           onApplyToolOnTile={executeToolOnTile}
+          onUpgradeTile={handleUpgradeTile}
           onRenameBuilding={handleRenameBuilding}
           onUnreservePublicLand={handleUnreservePublicLand}
           onMortgageReservedLand={handleMortgageReservedLand}
@@ -1326,19 +1419,6 @@ export default function App() {
           }`}
         >
           <span>⚠️ {budgetToast}</span>
-        </div>
-      )}
-
-      {/* Toast sự kiện gần nhất (lastEventBanner) — nổi phía trên thanh Dock dưới cùng, tự ẩn sau 3.5s */}
-      {eventBannerToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="last-event-banner"
-          className="fixed left-1/2 -translate-x-1/2 bottom-[72px] sm:bottom-[76px] z-[1100] w-fit max-w-[calc(100vw-16px)] pointer-events-none hud-container rounded-xl border border-amber-400/70 bg-[#0b1520]/96 px-3.5 py-2 text-xs font-bold text-amber-100 shadow-2xl flex items-center gap-2 toast-fade-in"
-        >
-          <span aria-hidden="true">📣</span>
-          <span className="leading-snug">{eventBannerToast}</span>
         </div>
       )}
 
@@ -1522,10 +1602,10 @@ export default function App() {
                   onPointerDown={stopHudPropagation}
                   onPointerMove={stopHudPropagation}
                   onPointerUp={stopHudPropagation}
-                  className={`z-[1002] hud-container pointer-events-auto rounded-xl border border-amber-400/55 bg-[#0b1520]/94 text-slate-100 shadow-2xl ${
+                  className={`z-[1002] ml-1.5 sm:ml-1 hud-container pointer-events-auto rounded-xl border border-amber-400/55 bg-[#0b1520]/94 text-slate-100 shadow-2xl break-words ${
                     onboardingCollapsed
-                      ? 'w-auto max-w-[calc(100vw-16px)] px-2 py-1'
-                      : 'w-[276px] max-w-[calc(100vw-16px)] p-2.5'
+                      ? 'w-auto max-w-[calc(100vw-24px)] px-2 py-1'
+                      : 'w-[276px] max-w-[calc(100vw-24px)] p-2.5'
                   }`}
                 >
               <div
@@ -1806,17 +1886,32 @@ export default function App() {
                       <p className="text-[10px] text-slate-300 leading-snug">
                         {rec.analysis}
                       </p>
-                      <div className="flex items-center justify-end gap-2 pt-0.5">
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        {rec.locked && rec.requiredUnlockLabel ? (
+                          <span
+                            data-testid={`advisor-lock-badge-${rec.id}`}
+                            className="text-[9px] font-bold text-amber-300 leading-tight"
+                          >
+                            🔒 {rec.requiredUnlockLabel}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
                         <button
                           type="button"
                           data-testid={`advisor-action-${rec.id}`}
+                          aria-disabled={rec.locked ? 'true' : 'false'}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleExecuteAdvisorAction(rec);
                           }}
-                          className="px-2 py-1 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-[10px] cursor-pointer whitespace-nowrap shrink-0 shadow"
+                          className={`px-2 py-1 rounded-md font-extrabold text-[10px] whitespace-nowrap shrink-0 shadow ${
+                            rec.locked
+                              ? 'bg-slate-800 border border-amber-500/40 text-amber-300 cursor-not-allowed'
+                              : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
+                          }`}
                         >
-                          {rec.actionLabel}
+                          {rec.locked ? `🔒 ${rec.actionLabel}` : rec.actionLabel}
                         </button>
                       </div>
                     </div>
@@ -1828,24 +1923,35 @@ export default function App() {
             </div>
           </div>
 
-          {/* Macro Policy Drawer (nằm phía trên thanh Icon Dock khi được bật bằng [T] hoặc [G], giới hạn max-w-[calc(100vw-380px)] khi Cố vấn đang mở) */}
+          {/* Macro Policy Drawer (nằm phía trên thanh Icon Dock khi được bật bằng [T] hoặc [G]) */}
           <div
-            className={`fixed bottom-[64px] left-1/2 -translate-x-1/2 z-[1050] w-full px-2 pointer-events-none flex flex-col items-center ${
-              advisorHudOpen
-                ? 'max-w-[min(820px,calc(100vw-380px))]'
-                : 'max-w-[min(820px,96vw)]'
+            className={`fixed bottom-[64px] inset-x-0 z-[1050] pointer-events-none flex flex-col items-center gap-4 px-3 ${
+              advisorHudOpen ? 'lg:pr-[370px]' : ''
             }`}
           >
-            <MacroPolicyDrawer
-              activeTab={activePolicyDrawer}
-              policies={gameState.policies}
-              metrics={gameState.metrics}
-              activeConcertMonths={gameState.activeConcertMonths}
-              cityLevel={gameState.cityLevel}
-              onUpdatePolicy={handleUpdatePolicy}
-              onTriggerConcert={handleTriggerConcert}
-              onClose={() => setActivePolicyDrawer(null)}
-            />
+            {eventBannerToast && activePolicyDrawer && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="last-event-banner"
+                className="w-fit max-w-[calc(100vw-24px)] lg:max-w-[min(720px,calc(100vw-390px))] pointer-events-none hud-container rounded-xl border border-amber-400/70 bg-[#0b1520]/96 px-3.5 py-2 text-xs font-bold text-amber-100 shadow-2xl flex items-center gap-2 toast-fade-in break-words"
+              >
+                <span aria-hidden="true" className="shrink-0">📣</span>
+                <span className="leading-snug break-words">{eventBannerToast}</span>
+              </div>
+            )}
+            <div className="w-full max-w-[min(820px,calc(100vw-24px))] flex flex-col items-center">
+              <MacroPolicyDrawer
+                activeTab={activePolicyDrawer}
+                policies={gameState.policies}
+                metrics={gameState.metrics}
+                activeConcertMonths={gameState.activeConcertMonths}
+                cityLevel={gameState.cityLevel}
+                onUpdatePolicy={handleUpdatePolicy}
+                onTriggerConcert={handleTriggerConcert}
+                onClose={() => setActivePolicyDrawer(null)}
+              />
+            </div>
           </div>
 
           <BottomBuildDock
@@ -1869,6 +1975,7 @@ export default function App() {
             activeClearanceInfo={activeClearanceInfo}
             isTouchDevice={isTouchDevice || isCompactViewport}
             mobileDockPreviewVisible={mobileDockPreviewVisible}
+            eventBannerToast={eventBannerToast}
             onShowMobileDockPreview={handleShowMobileDockPreview}
             onDismissDockPreview={handleDismissDockPreview}
             stopHudPropagation={stopHudPropagation}
@@ -1918,11 +2025,14 @@ export default function App() {
         onClose={() => setHowToPlayOpen(false)}
       />
 
-      {/* 9x9 Regional Expansion Map Modal */}
+      {/* 5-Region Ecological Expansion & Inter-Regional Trade Modal */}
       <RegionMap9x9Modal
         open={regionMapOpen}
         gameState={gameState}
         onSelectRegion={handleSelectRegion}
+        onAddTradeRoute={handleAddTradeRoute}
+        onToggleTradeRoute={handleToggleTradeRoute}
+        onRemoveTradeRoute={handleRemoveTradeRoute}
         onClose={() => setRegionMapOpen(false)}
       />
 

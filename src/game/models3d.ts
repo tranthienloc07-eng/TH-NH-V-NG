@@ -1814,126 +1814,239 @@ export function buildTileStructureGroup(
       visualCtx.utilityLoadPercent
     );
     const palette = getRicePaddySeasonPalette(visualCtx.season);
+    const isWaterFarm = tile.elevation === -1;
+    const isUpgraded = Boolean(tile.isUpgraded);
 
-    // 3 ô ruộng lúa bậc màu (chuyển sắc xanh/vàng theo mùa vụ) + bờ đất ngăn ruộng
-    const stripGeo = getCachedGeometry('agr_paddy_strip', () =>
-      new THREE.BoxGeometry(2.35 * s, 0.12 * s, 0.48 * s)
-    );
-    const bundGeo = getCachedGeometry('agr_paddy_bund', () =>
-      new THREE.BoxGeometry(2.42 * s, 0.15 * s, 0.08 * s)
-    );
-    const bundMat = getMat(palette.bundHex, 0.9, 0.04);
+    if (isWaterFarm) {
+      // IE02 Thủy sản trên mặt nước: Cầu gỗ nổi, lồng bè lưới cá, chòi canh và thuyền cá
+      const plankMat = getMat(0x92400e, 0.84, 0.05);
+      const floatMat = getMat(0x0284c7, 0.45, 0.25);
+      const netMat = getMat(0x0f766e, 0.72, 0.15);
 
-    for (let i = 0; i < 3; i++) {
-      const stripY = (0.06 + i * 0.03) * s;
-      const stripZ = (-1.42 + i * 0.56) * s;
-      const strip = new THREE.Mesh(
-        stripGeo,
-        getMat(palette.strips[i], 0.84, 0.03)
+      const mainWalkway = new THREE.Mesh(
+        new THREE.BoxGeometry(3.4 * s, 0.1 * s, 0.36 * s),
+        plankMat
       );
-      strip.position.set(0.58 * s, stripY, stripZ);
-      strip.receiveShadow = true;
-      group.add(strip);
+      mainWalkway.position.set(0, 0.16 * s, 0);
+      mainWalkway.castShadow = true;
+      group.add(mainWalkway);
 
-      const bund = new THREE.Mesh(bundGeo, bundMat);
-      bund.position.set(0.58 * s, stripY + 0.015 * s, stripZ + 0.27 * s);
-      group.add(bund);
-    }
-
-    // Ao nuôi thủy sản kèm bờ đất, cầu gỗ và guồng quạt nước oxy
-    const pondRim = new THREE.Mesh(
-      getCachedGeometry('agr_pond_rim', () =>
-        new THREE.BoxGeometry(3.62 * s, 0.14 * s, 1.58 * s)
-      ),
-      bundMat
-    );
-    pondRim.position.set(0, 0.07 * s, 0.92 * s);
-    pondRim.receiveShadow = true;
-    group.add(pondRim);
-
-    const fishPond = new THREE.Mesh(
-      getCachedGeometry('agr_pond_water', () =>
-        new THREE.BoxGeometry(3.32 * s, 0.11 * s, 1.3 * s)
-      ),
-      getMat(palette.waterHex, 0.14, 0.68)
-    );
-    fishPond.position.set(0, 0.11 * s, 0.92 * s);
-    group.add(fishPond);
-
-    const woodenPier = new THREE.Mesh(
-      getCachedGeometry('agr_pond_pier', () =>
-        new THREE.BoxGeometry(0.32 * s, 0.08 * s, 0.72 * s)
-      ),
-      getMat(0x92400e, 0.85, 0.05)
-    );
-    woodenPier.position.set(-0.95 * s, 0.18 * s, 0.52 * s);
-    group.add(woodenPier);
-
-    const aeratorFloat = new THREE.Mesh(
-      getCachedGeometry('agr_pond_aerator', () =>
-        new THREE.CylinderGeometry(0.14 * s, 0.14 * s, 0.08 * s, 10)
-      ),
-      getMat(0xf8fafc, 0.35, 0.25)
-    );
-    aeratorFloat.position.set(0.55 * s, 0.19 * s, 0.95 * s);
-    group.add(aeratorFloat);
-
-    // Kho nông sản + mái lá truyền thống
-    const hut = new THREE.Mesh(
-      getCachedGeometry('agr_warehouse_body', () =>
-        new THREE.BoxGeometry(1.05 * s, 0.76 * s, 1.05 * s)
-      ),
-      getMat(0xa16207, 0.86, 0.05)
-    );
-    hut.position.set(-1.18 * s, 0.38 * s, -0.95 * s);
-    hut.castShadow = true;
-    hut.receiveShadow = true;
-    group.add(hut);
-
-    const thatchRoof = new THREE.Mesh(
-      getCachedGeometry('agr_warehouse_roof', () => {
-        const g = new THREE.ConeGeometry(0.88 * s, 0.52 * s, 4);
-        g.rotateY(Math.PI / 4);
-        return g;
-      }),
-      getMat(0xca8a04, 0.88, 0.03)
-    );
-    thatchRoof.position.set(-1.18 * s, 1.02 * s, -0.95 * s);
-    thatchRoof.castShadow = true;
-    group.add(thatchRoof);
-
-    // Các bao tải lúa / thùng hàng nông sản trước kho (ẩn/hiện tỷ lệ theo công suất hoạt động)
-    const visibleCargoCount =
-      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 6));
-    const sackGeo = getCachedGeometry('agr_rice_sack', () =>
-      new THREE.BoxGeometry(0.26 * s, 0.18 * s, 0.32 * s)
-    );
-    const crateGeo = getCachedGeometry('agr_wood_crate', () =>
-      new THREE.BoxGeometry(0.24 * s, 0.24 * s, 0.24 * s)
-    );
-    const cargoSlots: {
-      x: number;
-      y: number;
-      z: number;
-      isCrate: boolean;
-      color: number;
-    }[] = [
-      { x: -1.46 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xe7e5e4 },
-      { x: -1.16 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xd6d3d1 },
-      { x: -0.84 * s, y: 0.12 * s, z: -0.18 * s, isCrate: true, color: 0xd97706 },
-      { x: -1.32 * s, y: 0.26 * s, z: -0.2 * s, isCrate: false, color: 0xfef3c7 },
-      { x: -0.84 * s, y: 0.36 * s, z: -0.18 * s, isCrate: true, color: 0xb45309 },
-      { x: -1.52 * s, y: 0.12 * s, z: 0.12 * s, isCrate: true, color: 0xd97706 },
-    ];
-    for (let i = 0; i < visibleCargoCount; i++) {
-      const slot = cargoSlots[i];
-      const item = new THREE.Mesh(
-        slot.isCrate ? crateGeo : sackGeo,
-        getMat(slot.color, 0.85, 0.04)
+      const crossWalkway = new THREE.Mesh(
+        new THREE.BoxGeometry(0.32 * s, 0.1 * s, 2.8 * s),
+        plankMat
       );
-      item.position.set(slot.x, slot.y, slot.z);
-      item.castShadow = true;
-      group.add(item);
+      crossWalkway.position.set(-0.65 * s, 0.16 * s, 0);
+      group.add(crossWalkway);
+
+      const cageOffsets: [number, number][] = isUpgraded
+        ? [
+            [0.65, -0.82],
+            [0.65, 0.82],
+            [-0.95, 0.82],
+            [1.45, -0.82],
+            [1.45, 0.82],
+          ]
+        : [
+            [0.55, -0.78],
+            [0.55, 0.78],
+          ];
+
+      for (const [cx, cz] of cageOffsets) {
+        const frame = new THREE.Mesh(
+          new THREE.BoxGeometry(0.92 * s, 0.12 * s, 0.92 * s),
+          floatMat
+        );
+        frame.position.set(cx * s, 0.15 * s, cz * s);
+        group.add(frame);
+
+        const net = new THREE.Mesh(
+          new THREE.BoxGeometry(0.74 * s, 0.08 * s, 0.74 * s),
+          netMat
+        );
+        net.position.set(cx * s, 0.12 * s, cz * s);
+        group.add(net);
+      }
+
+      // Chòi nổi trông coi lồng bè
+      const shack = new THREE.Mesh(
+        new THREE.BoxGeometry((isUpgraded ? 1.05 : 0.82) * s, 0.68 * s, 0.86 * s),
+        getMat(isUpgraded ? 0xd97706 : 0xa16207, 0.8, 0.06)
+      );
+      shack.position.set(-1.1 * s, 0.48 * s, -0.85 * s);
+      shack.castShadow = true;
+      group.add(shack);
+
+      const shackRoof = new THREE.Mesh(
+        new THREE.BoxGeometry((isUpgraded ? 1.2 : 0.96) * s, 0.14 * s, 1.0 * s),
+        getMat(isUpgraded ? 0x0ea5e9 : 0xca8a04, 0.6, 0.2)
+      );
+      shackRoof.position.set(-1.1 * s, 0.88 * s, -0.85 * s);
+      group.add(shackRoof);
+
+      // Thuyền gỗ neo bên cầu cảng nổi
+      const boatHull = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95 * s, 0.18 * s, 0.36 * s),
+        getMat(0x78350f, 0.75, 0.1)
+      );
+      boatHull.position.set(-1.35 * s, 0.12 * s, 1.15 * s);
+      boatHull.rotation.y = 0.25;
+      group.add(boatHull);
+
+      if (isUpgraded) {
+        // Bồn oxy & đèn hiệu trang trại thủy sản nâng cấp
+        const lantern = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11 * s, 8, 8),
+          getMat(0xfef08a, 0.2, 0.3, 0xf59e0b, 0.9)
+        );
+        lantern.position.set(-1.1 * s, 1.15 * s, -0.85 * s);
+        group.add(lantern);
+      }
+    } else {
+      // 3 ô ruộng lúa bậc màu (chuyển sắc xanh/vàng theo mùa vụ) + bờ đất ngăn ruộng
+      const stripGeo = getCachedGeometry('agr_paddy_strip', () =>
+        new THREE.BoxGeometry(2.35 * s, 0.12 * s, 0.48 * s)
+      );
+      const bundGeo = getCachedGeometry('agr_paddy_bund', () =>
+        new THREE.BoxGeometry(2.42 * s, 0.15 * s, 0.08 * s)
+      );
+      const bundMat = getMat(palette.bundHex, 0.9, 0.04);
+
+      for (let i = 0; i < 3; i++) {
+        const stripY = (0.06 + i * 0.03) * s;
+        const stripZ = (-1.42 + i * 0.56) * s;
+        const strip = new THREE.Mesh(
+          stripGeo,
+          getMat(palette.strips[i], 0.84, 0.03)
+        );
+        strip.position.set(0.58 * s, stripY, stripZ);
+        strip.receiveShadow = true;
+        group.add(strip);
+
+        const bund = new THREE.Mesh(bundGeo, bundMat);
+        bund.position.set(0.58 * s, stripY + 0.015 * s, stripZ + 0.27 * s);
+        group.add(bund);
+      }
+
+      // Ao nuôi thủy sản kèm bờ đất, cầu gỗ và guồng quạt nước oxy
+      const pondRim = new THREE.Mesh(
+        getCachedGeometry('agr_pond_rim', () =>
+          new THREE.BoxGeometry(3.62 * s, 0.14 * s, 1.58 * s)
+        ),
+        bundMat
+      );
+      pondRim.position.set(0, 0.07 * s, 0.92 * s);
+      pondRim.receiveShadow = true;
+      group.add(pondRim);
+
+      const fishPond = new THREE.Mesh(
+        getCachedGeometry('agr_pond_water', () =>
+          new THREE.BoxGeometry(3.32 * s, 0.11 * s, 1.3 * s)
+        ),
+        getMat(palette.waterHex, 0.14, 0.68)
+      );
+      fishPond.position.set(0, 0.11 * s, 0.92 * s);
+      group.add(fishPond);
+
+      const woodenPier = new THREE.Mesh(
+        getCachedGeometry('agr_pond_pier', () =>
+          new THREE.BoxGeometry(0.32 * s, 0.08 * s, 0.72 * s)
+        ),
+        getMat(0x92400e, 0.85, 0.05)
+      );
+      woodenPier.position.set(-0.95 * s, 0.18 * s, 0.52 * s);
+      group.add(woodenPier);
+
+      const aeratorFloat = new THREE.Mesh(
+        getCachedGeometry('agr_pond_aerator', () =>
+          new THREE.CylinderGeometry(0.14 * s, 0.14 * s, 0.08 * s, 10)
+        ),
+        getMat(0xf8fafc, 0.35, 0.25)
+      );
+      aeratorFloat.position.set(0.55 * s, 0.19 * s, 0.95 * s);
+      group.add(aeratorFloat);
+
+      // Kho nông sản + mái lá truyền thống (mở rộng thành Nông trường khi nâng cấp IE02)
+      const hut = new THREE.Mesh(
+        getCachedGeometry('agr_warehouse_body', () =>
+          new THREE.BoxGeometry(1.05 * s, 0.76 * s, 1.05 * s)
+        ),
+        getMat(isUpgraded ? 0xd97706 : 0xa16207, 0.82, 0.08)
+      );
+      hut.position.set(-1.18 * s, 0.38 * s, -0.95 * s);
+      hut.castShadow = true;
+      hut.receiveShadow = true;
+      group.add(hut);
+
+      const thatchRoof = new THREE.Mesh(
+        getCachedGeometry('agr_warehouse_roof', () => {
+          const g = new THREE.ConeGeometry(0.88 * s, 0.52 * s, 4);
+          g.rotateY(Math.PI / 4);
+          return g;
+        }),
+        getMat(isUpgraded ? 0x15803d : 0xca8a04, 0.82, 0.05)
+      );
+      thatchRoof.position.set(-1.18 * s, 1.02 * s, -0.95 * s);
+      thatchRoof.castShadow = true;
+      group.add(thatchRoof);
+
+      if (isUpgraded) {
+        // Silo chứa nông sản + nhà kính hiện đại + máy kéo nông trường IE02
+        const grainSilo = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.28 * s, 0.28 * s, 1.32 * s, 12),
+          getMat(0xe2e8f0, 0.3, 0.7)
+        );
+        grainSilo.position.set(-1.58 * s, 0.66 * s, -1.52 * s);
+        grainSilo.castShadow = true;
+        group.add(grainSilo);
+
+        const greenhouse = new THREE.Mesh(
+          new THREE.BoxGeometry(1.35 * s, 0.44 * s, 0.56 * s),
+          getMat(0xbae6fd, 0.15, 0.6)
+        );
+        greenhouse.position.set(1.05 * s, 0.24 * s, -1.42 * s);
+        group.add(greenhouse);
+
+        const tractor = new THREE.Mesh(
+          new THREE.BoxGeometry(0.45 * s, 0.28 * s, 0.28 * s),
+          getMat(0xef4444, 0.45, 0.3)
+        );
+        tractor.position.set(-0.35 * s, 0.16 * s, -1.35 * s);
+        group.add(tractor);
+      }
+
+      // Các bao tải lúa / thùng hàng nông sản trước kho (ẩn/hiện tỷ lệ theo công suất hoạt động)
+      const visibleCargoCount =
+        capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 6));
+      const sackGeo = getCachedGeometry('agr_rice_sack', () =>
+        new THREE.BoxGeometry(0.26 * s, 0.18 * s, 0.32 * s)
+      );
+      const crateGeo = getCachedGeometry('agr_wood_crate', () =>
+        new THREE.BoxGeometry(0.24 * s, 0.24 * s, 0.24 * s)
+      );
+      const cargoSlots: {
+        x: number;
+        y: number;
+        z: number;
+        isCrate: boolean;
+        color: number;
+      }[] = [
+        { x: -1.46 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xe7e5e4 },
+        { x: -1.16 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xd6d3d1 },
+        { x: -0.84 * s, y: 0.12 * s, z: -0.18 * s, isCrate: true, color: 0xd97706 },
+        { x: -1.32 * s, y: 0.26 * s, z: -0.2 * s, isCrate: false, color: 0xfef3c7 },
+        { x: -0.84 * s, y: 0.36 * s, z: -0.18 * s, isCrate: true, color: 0xb45309 },
+        { x: -1.52 * s, y: 0.12 * s, z: 0.12 * s, isCrate: true, color: 0xd97706 },
+      ];
+      for (let i = 0; i < visibleCargoCount; i++) {
+        const slot = cargoSlots[i];
+        const item = new THREE.Mesh(
+          slot.isCrate ? crateGeo : sackGeo,
+          getMat(slot.color, 0.85, 0.04)
+        );
+        item.position.set(slot.x, slot.y, slot.z);
+        item.castShadow = true;
+        group.add(item);
+      }
     }
   } else if (type === 'ind_factory') {
     group.add(getContactShadowMesh(2.05 * s));
@@ -2656,6 +2769,7 @@ export function buildTileStructureGroup(
     group.add(watchTower);
   } else if (type === 'util_power_water') {
     group.add(getContactShadowMesh(2.0 * s));
+    const isUpgraded = Boolean(tile.isUpgraded);
     const waterBasin = new THREE.Mesh(
       new THREE.CylinderGeometry(1.05 * s, 1.05 * s, 0.55 * s, 16),
       getMat(0x0ea5e9, 0.2, 0.65)
@@ -2672,6 +2786,78 @@ export function buildTileStructureGroup(
       panel.position.set(0.85 * s, 0.65 * s, (-0.6 + p * 1.35) * s);
       panel.castShadow = true;
       group.add(panel);
+    }
+
+    if (isUpgraded) {
+      // IE01 Nhà máy Điện Nước (1.000 hộ): Bồn nước trụ lớn + Trạm biến áp + Tháp điện cao thế
+      const tankPedestal = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.42 * s, 0.52 * s, 0.9 * s, 12),
+        getMat(0x64748b, 0.7, 0.25)
+      );
+      tankPedestal.position.set(-0.7 * s, 0.85 * s, -0.5 * s);
+      group.add(tankPedestal);
+
+      const waterTowerTank = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.82 * s, 0.82 * s, 0.85 * s, 16),
+        getMat(0xe2e8f0, 0.32, 0.45)
+      );
+      waterTowerTank.position.set(-0.7 * s, 1.65 * s, -0.5 * s);
+      waterTowerTank.castShadow = true;
+      group.add(waterTowerTank);
+
+      const towerStripe = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.84 * s, 0.84 * s, 0.18 * s, 16),
+        getMat(0x0284c7, 0.3, 0.4)
+      );
+      towerStripe.position.set(-0.7 * s, 1.65 * s, -0.5 * s);
+      group.add(towerStripe);
+
+      // Tháp cột điện cao thế khung thép
+      const pylonMat = getMat(0x94a3b8, 0.35, 0.78);
+      const legOffsets: [number, number][] = [
+        [-0.25, -0.25],
+        [0.25, -0.25],
+        [-0.25, 0.25],
+        [0.25, 0.25],
+      ];
+      for (const [lx, lz] of legOffsets) {
+        const leg = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.04 * s, 0.08 * s, 3.1 * s, 6),
+          pylonMat
+        );
+        leg.position.set((0.85 + lx * 0.65) * s, 1.55 * s, (0.75 + lz * 0.65) * s);
+        leg.castShadow = true;
+        group.add(leg);
+      }
+
+      const armLower = new THREE.Mesh(
+        new THREE.BoxGeometry(1.15 * s, 0.07 * s, 0.14 * s),
+        pylonMat
+      );
+      armLower.position.set(0.85 * s, 2.35 * s, 0.75 * s);
+      group.add(armLower);
+
+      const armUpper = new THREE.Mesh(
+        new THREE.BoxGeometry(0.85 * s, 0.07 * s, 0.12 * s),
+        pylonMat
+      );
+      armUpper.position.set(0.85 * s, 2.85 * s, 0.75 * s);
+      group.add(armUpper);
+
+      const topBeacon = new THREE.Mesh(
+        new THREE.SphereGeometry(0.11 * s, 8, 8),
+        getMat(0xef4444, 0.2, 0.3, 0xef4444, 1.2)
+      );
+      topBeacon.position.set(0.85 * s, 3.18 * s, 0.75 * s);
+      group.add(topBeacon);
+
+      const transformer = new THREE.Mesh(
+        new THREE.BoxGeometry(0.88 * s, 0.7 * s, 0.75 * s),
+        getMat(0x334155, 0.5, 0.6)
+      );
+      transformer.position.set(-0.85 * s, 0.35 * s, 0.95 * s);
+      transformer.castShadow = true;
+      group.add(transformer);
     }
   } else if (type === 'showbiz_stadium') {
     group.add(getContactShadowMesh(2.15 * s));
@@ -3165,43 +3351,100 @@ export function createVehicleMesh(
     headlight.position.set(0.22 * s, 0.28 * s, 0);
     g.add(headlight);
   } else if (kind === 'bus') {
+    // GV08: Xe Buýt Đô Thị (Xanh dương + sọc vàng BRT + dãy cửa kính sáng + bánh xe)
     const hull = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15 * s, 0.52 * s, 0.46 * s),
-      getMat(0x0284c7, 0.35, 0.45)
+      new THREE.BoxGeometry(1.32 * s, 0.54 * s, 0.5 * s),
+      getMat(0x0284c7, 0.32, 0.45)
     );
-    hull.position.set(0, 0.32 * s, 0);
+    hull.position.set(0, 0.34 * s, 0);
     hull.castShadow = true;
     g.add(hull);
 
+    const transitStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(1.34 * s, 0.1 * s, 0.52 * s),
+      getMat(0xfacc15, 0.25, 0.35, 0xf59e0b, 0.35)
+    );
+    transitStripe.position.set(0, 0.22 * s, 0);
+    g.add(transitStripe);
+
     const roofAc = new THREE.Mesh(
-      new THREE.BoxGeometry(0.65 * s, 0.1 * s, 0.34 * s),
+      new THREE.BoxGeometry(0.74 * s, 0.11 * s, 0.36 * s),
       getMat(0xf8fafc, 0.5, 0.2)
     );
-    roofAc.position.set(0, 0.62 * s, 0);
+    roofAc.position.set(-0.05 * s, 0.65 * s, 0);
     g.add(roofAc);
 
     const windows = new THREE.Mesh(
-      new THREE.BoxGeometry(1.18 * s, 0.2 * s, 0.48 * s),
-      getMat(0xbae6fd, 0.15, 0.8, 0xfef08a, 0.45)
+      new THREE.BoxGeometry(1.24 * s, 0.2 * s, 0.52 * s),
+      getMat(0xbae6fd, 0.12, 0.85, 0xfef08a, 0.65)
     );
-    windows.position.set(0, 0.38 * s, 0);
+    windows.position.set(0.02 * s, 0.42 * s, 0);
     g.add(windows);
-  } else {
-    const cab = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42 * s, 0.5 * s, 0.46 * s),
-      getMat(0xf59e0b, 0.4, 0.5)
+
+    const wheelGeo = getCachedGeometry('veh_bus_wheel', () =>
+      new THREE.CylinderGeometry(0.11 * s, 0.11 * s, 0.08 * s, 10)
     );
-    cab.position.set(0.42 * s, 0.31 * s, 0);
+    const wheelMat = getMat(0x0f172a, 0.85, 0.15);
+    for (const [wx, wz] of [
+      [-0.42, -0.24],
+      [-0.42, 0.24],
+      [0.42, -0.24],
+      [0.42, 0.24],
+    ]) {
+      const w = new THREE.Mesh(wheelGeo, wheelMat);
+      w.rotation.x = Math.PI / 2;
+      w.position.set(wx * s, 0.11 * s, wz * s);
+      g.add(w);
+    }
+  } else {
+    // GV08: Xe Tải Chở Hàng (Đầu kéo cam + thùng container trắng sọc đỏ + bánh xe)
+    const cab = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46 * s, 0.5 * s, 0.48 * s),
+      getMat(0xf97316, 0.36, 0.45)
+    );
+    cab.position.set(0.46 * s, 0.32 * s, 0);
     cab.castShadow = true;
     g.add(cab);
 
-    const container = new THREE.Mesh(
-      new THREE.BoxGeometry(0.88 * s, 0.58 * s, 0.48 * s),
-      getMat(0xef4444, 0.6, 0.3)
+    const windshield = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06 * s, 0.2 * s, 0.42 * s),
+      getMat(0x93c5fd, 0.15, 0.8, 0xfef08a, 0.35)
     );
-    container.position.set(-0.26 * s, 0.36 * s, 0);
+    windshield.position.set(0.68 * s, 0.4 * s, 0);
+    g.add(windshield);
+
+    const container = new THREE.Mesh(
+      new THREE.BoxGeometry(0.98 * s, 0.6 * s, 0.5 * s),
+      getMat(0xf8fafc, 0.5, 0.25)
+    );
+    container.position.set(-0.28 * s, 0.38 * s, 0);
     container.castShadow = true;
     g.add(container);
+
+    const cargoStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(1.0 * s, 0.12 * s, 0.52 * s),
+      getMat(0xdc2626, 0.45, 0.3)
+    );
+    cargoStripe.position.set(-0.28 * s, 0.38 * s, 0);
+    g.add(cargoStripe);
+
+    const wheelGeo = getCachedGeometry('veh_truck_wheel', () =>
+      new THREE.CylinderGeometry(0.11 * s, 0.11 * s, 0.08 * s, 10)
+    );
+    const wheelMat = getMat(0x0f172a, 0.85, 0.15);
+    for (const [wx, wz] of [
+      [-0.56, -0.24],
+      [-0.56, 0.24],
+      [-0.08, -0.24],
+      [-0.08, 0.24],
+      [0.44, -0.24],
+      [0.44, 0.24],
+    ]) {
+      const w = new THREE.Mesh(wheelGeo, wheelMat);
+      w.rotation.x = Math.PI / 2;
+      w.position.set(wx * s, 0.11 * s, wz * s);
+      g.add(w);
+    }
   }
 
   return g;
