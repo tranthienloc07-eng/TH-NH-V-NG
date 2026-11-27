@@ -7,12 +7,12 @@ import {
 } from './components/CityViewport3D';
 import { BankModal } from './components/BankModal';
 import { BottomBuildDock, DockTooltipInfo } from './components/BottomBuildDock';
-import { renderMinimalistDockIcon } from './components/dockIcons';
 import { GameModals } from './components/GameModals';
 import { MacroPolicyDrawer } from './components/MacroPolicyDrawer';
 import {
   BuildingContextMenu,
   BuildingHoverTooltip,
+  CityAdvisorPanel,
   HowToPlayModal,
   MonthlySettlementModal,
   RegionMap9x9Modal,
@@ -35,6 +35,7 @@ import {
   formatVnd,
   generateCityAdvisorBriefing,
   getBuildingFinancialPreview,
+  getCreditLimitInfo,
   getPolicyUnlockRequirementLabel,
   getToolUnlockRequirementLabel,
   hasPlayerActuallyPlayed,
@@ -49,6 +50,7 @@ import {
   removeInterRegionTradeRoute,
   renameBuildingCustomName,
   repayBankLoanEarly,
+  restructureAllLoans,
   saveGameStateToLocalStorage,
   selectOrUnlockRegion,
   setDayTickInterval,
@@ -63,6 +65,8 @@ import {
   withdrawDepositEarly,
 } from './game/rules';
 import {
+  AdvisorProblemBuilding,
+  AdvisorProblemCategory,
   AdvisorRecommendation,
   BuildingFinancialPreview,
   CityGameState,
@@ -198,6 +202,13 @@ export default function App() {
   const [bankModalOpen, setBankModalOpen] = useState(false);
   const [heatmapMode, setHeatmapMode] = useState<HeatmapMode>('none');
   const [advisorHudOpen, setAdvisorHudOpen] = useState(false);
+  const [focusedBuildingId, setFocusedBuildingId] = useState<string | null>(
+    null
+  );
+  const [focusedTileCoords, setFocusedTileCoords] = useState<{
+    x: number;
+    z: number;
+  } | null>(null);
   const [lastAutoAdvisorReportId, setLastAutoAdvisorReportId] = useState<
     string | null
   >(null);
@@ -294,6 +305,11 @@ export default function App() {
   const handleToggleAdvisorHud = useCallback(() => {
     soundEngine.playClick();
     setAdvisorHudOpen((prev) => !prev);
+  }, []);
+
+  const clearBuildingFocus = useCallback(() => {
+    setFocusedBuildingId(null);
+    setFocusedTileCoords(null);
   }, []);
 
   const handleOpenSettlementModal = useCallback(() => {
@@ -525,13 +541,14 @@ export default function App() {
     setBankModalOpen(false);
     setHeatmapMode('none');
     setAdvisorHudOpen(false);
+    clearBuildingFocus();
     setLastAutoAdvisorReportId(null);
     setBudgetToast(null);
     setBudgetToastClosing(false);
     closeHudMenus();
     clearSavedGameState();
     setGameState((prev) => createInitialGameState(true, prev.difficulty));
-  }, [closeHudMenus]);
+  }, [closeHudMenus, clearBuildingFocus]);
 
   const handleReturnTitle = useCallback(() => {
     soundEngine.playClick();
@@ -543,6 +560,7 @@ export default function App() {
     setBankModalOpen(false);
     setHeatmapMode('none');
     setAdvisorHudOpen(false);
+    clearBuildingFocus();
     setLastAutoAdvisorReportId(null);
     setBudgetToast(null);
     setBudgetToastClosing(false);
@@ -551,7 +569,7 @@ export default function App() {
       ...prev,
       mode: 'title',
     }));
-  }, [closeHudMenus]);
+  }, [closeHudMenus, clearBuildingFocus]);
 
   const handleClearAutoSave = useCallback(() => {
     soundEngine.playClick();
@@ -624,6 +642,7 @@ export default function App() {
           } else if (res.effectType === 'clearance') {
             soundEngine.playClearance();
             setPulseEventCount((c) => c + 1);
+            clearBuildingFocus();
           } else if (res.effectType === 'drainage') {
             soundEngine.playDrainage();
             setPulseEventCount((c) => c + 1);
@@ -649,7 +668,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [triggerBudgetInsufficientFeedback, showEventBanner]
+    [triggerBudgetInsufficientFeedback, showEventBanner, clearBuildingFocus]
   );
 
   const handleTileClick = useCallback(
@@ -678,6 +697,20 @@ export default function App() {
           selectedTile: { x, z },
         }));
         return;
+      }
+
+      if (
+        focusedBuildingId ||
+        focusedTileCoords
+      ) {
+        if (
+          !clickedTile ||
+          (!isBuiltStructure(clickedTile.type) && !clickedTile.isReservedPublicLand) ||
+          focusedTileCoords?.x !== x ||
+          focusedTileCoords?.z !== z
+        ) {
+          clearBuildingFocus();
+        }
       }
 
       // Pre-flight Check (evaluatePlacementRisk): Kiểm tra thiếu nhân sự hoặc Upkeep > 15% thu nhập dự kiến trước khi trừ tiền
@@ -734,6 +767,9 @@ export default function App() {
       mobileDockPreviewVisible,
       handleDismissDockPreview,
       showEventBanner,
+      focusedBuildingId,
+      focusedTileCoords,
+      clearBuildingFocus,
     ]
   );
 
@@ -759,6 +795,7 @@ export default function App() {
         if (res.success) {
           soundEngine.playBuild();
           setPulseEventCount((c) => c + 1);
+          clearBuildingFocus();
           const savedAt = saveGameStateToLocalStorage(res.nextState);
           return savedAt
             ? { ...res.nextState, lastSavedAt: savedAt }
@@ -774,7 +811,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [showEventBanner, triggerBudgetInsufficientFeedback]
+    [showEventBanner, triggerBudgetInsufficientFeedback, clearBuildingFocus]
   );
 
   const handleUpdatePolicy = useCallback(
@@ -869,6 +906,44 @@ export default function App() {
     [handleUpdatePolicy, showEventBanner]
   );
 
+  const handleFocusProblemBuilding = useCallback(
+    (building: AdvisorProblemBuilding) => {
+      soundEngine.playClick();
+      setContextMenu(null);
+      setFocusedBuildingId(building.instanceId);
+      setFocusedTileCoords({ x: building.x, z: building.z });
+      setGameState((prev) => ({
+        ...prev,
+        selectedTile: { x: building.x, z: building.z },
+        lastEventBanner: `📍 Đã định vị 3D tới ${building.customName} (${building.x + 1},${building.z + 1}) — Bấm Esc để thoát theo dõi.`,
+      }));
+    },
+    []
+  );
+
+  const handleBatchFixAdvisorCategory = useCallback(
+    (category: AdvisorProblemCategory, toolId: ToolId) => {
+      soundEngine.playClick();
+      const matched = TOOLS.find((t) => t.id === toolId);
+      if (matched) {
+        setDockCategory(matched.category);
+        setDockCollapsed(false);
+      }
+      const catHint =
+        category === 'flood'
+          ? 'Đã chọn Cống Ngầm Thoát Nước — Hãy bấm vào các công trình bị ngập trên bản đồ để lắp cống.'
+          : category === 'staff'
+          ? 'Đã chọn Nhà ở — Hãy bổ sung khu dân cư để cấp đủ nhân sự cho công trình.'
+          : 'Đã chọn công cụ khắc phục — Hãy đặt lên bản đồ 3D.';
+      setGameState((prev) => ({
+        ...prev,
+        selectedTool: toolId,
+        lastEventBanner: `Trợ Lý Cố Vấn: ${catHint}`,
+      }));
+    },
+    []
+  );
+
   const handleTriggerConcert = useCallback(() => {
     setGameState((prev) => {
       const res = triggerShowbizConcert(prev);
@@ -943,11 +1018,12 @@ export default function App() {
         }
         soundEngine.playBuild();
         setRegionMapOpen(false);
+        clearBuildingFocus();
         const savedAt = saveGameStateToLocalStorage(res.nextState);
         return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
       });
     },
-    []
+    [clearBuildingFocus]
   );
 
   const handleAddTradeRoute = useCallback(
@@ -1008,6 +1084,19 @@ export default function App() {
   const handleRepayLoanEarly = useCallback((loanId: string) => {
     setGameState((prev) => {
       const res = repayBankLoanEarly(prev, loanId);
+      if (res.success) {
+        soundEngine.playCashRegister();
+        const savedAt = saveGameStateToLocalStorage(res.nextState);
+        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+      }
+      soundEngine.playError();
+      return res.nextState;
+    });
+  }, []);
+
+  const handleRestructureAllLoans = useCallback(() => {
+    setGameState((prev) => {
+      const res = restructureAllLoans(prev);
       if (res.success) {
         soundEngine.playCashRegister();
         const savedAt = saveGameStateToLocalStorage(res.nextState);
@@ -1108,6 +1197,8 @@ export default function App() {
           setContextMenu(null);
         } else if (activePolicyDrawer) {
           setActivePolicyDrawer(null);
+        } else if (focusedBuildingId || focusedTileCoords) {
+          clearBuildingFocus();
         } else if (
           gameState.mode === 'playing' &&
           gameState.selectedTool !== 'inspect'
@@ -1285,6 +1376,9 @@ export default function App() {
     macroPopoverOpen,
     timeMenuOpen,
     toolsMenuOpen,
+    focusedBuildingId,
+    focusedTileCoords,
+    clearBuildingFocus,
     closeHudMenus,
     handleStartGame,
     handleRestartGame,
@@ -1334,6 +1428,8 @@ export default function App() {
       )
     : null;
 
+  const creditInfo = getCreditLimitInfo(gameState);
+
   const selectedToolFinancialPreview: BuildingFinancialPreview | null =
     gameState.selectedTool !== 'inspect' &&
     gameState.selectedTool !== 'act_clearance' &&
@@ -1341,7 +1437,8 @@ export default function App() {
       ? getBuildingFinancialPreview(
           gameState.selectedTool,
           gameState.policies,
-          gameState.difficulty
+          gameState.difficulty,
+          creditInfo.constructionSurchargePercent
         )
       : null;
 
@@ -1360,7 +1457,8 @@ export default function App() {
       ? getBuildingFinancialPreview(
           pendingPlacementRisk.toolId,
           gameState.policies,
-          gameState.difficulty
+          gameState.difficulty,
+          creditInfo.constructionSurchargePercent
         )
       : null;
 
@@ -1371,6 +1469,7 @@ export default function App() {
         gameState={gameState}
         graphicQuality={graphicQuality}
         heatmapMode={heatmapMode}
+        focusedTileCoords={focusedTileCoords}
         onDetectSoftwareGl={handleDetectSoftwareGl}
         onTileClick={handleTileClick}
         onTileRightClick={handleTileRightClick}
@@ -1744,181 +1843,17 @@ export default function App() {
                 <div />
               )}
 
-              {/* Bảng Trợ Lý Cố Vấn Kinh Tế tích hợp trực tiếp trên HUD (Tự động tạm ẩn khi mở MacroPolicyDrawer [T]/[G] để không bao giờ chồng lấn) */}
+              {/* Bảng Trợ Lý Cố Vấn Kinh Tế tích hợp trực tiếp trên HUD (EA02: Điều hướng 3D & Chẩn đoán tại chỗ) */}
               {advisorHudOpen && !activePolicyDrawer && (
-                <aside
-                  data-testid="hud-advisor-panel"
-                  onMouseMove={stopHudPropagation}
-                  onMouseOver={stopHudPropagation}
-                  onClick={stopHudPropagation}
-                  onPointerDown={stopHudPropagation}
-                  onPointerMove={stopHudPropagation}
-                  onPointerUp={stopHudPropagation}
-                  onWheel={(e) => e.stopPropagation()}
-                  className="hud-container pointer-events-auto ml-auto w-full max-w-[350px] max-h-[46vh] overflow-y-auto custom-scrollbar rounded-xl border border-emerald-400/55 bg-[#0b1520]/95 p-2.5 text-slate-100 shadow-2xl toast-fade-in"
-                >
-              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-700/80">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="w-6 h-6 rounded-lg bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 flex items-center justify-center shrink-0">
-                    {renderMinimalistDockIcon('util_advisor')}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300 truncate">
-                      Trợ Lý Cố Vấn Kinh Tế · T{advisorBriefing.month}/{advisorBriefing.year}
-                    </div>
-                    <div className="text-[10px] text-slate-400 truncate">
-                      Phân tích Quyết Toán &amp; Gợi ý Điều hành
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <span
-                    data-testid="advisor-health-grade"
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-extrabold border ${
-                      advisorBriefing.healthGrade === 'Crisis' ||
-                      advisorBriefing.healthGrade === 'D'
-                        ? 'bg-rose-500/25 border-rose-400 text-rose-200'
-                        : advisorBriefing.healthGrade === 'C'
-                        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                        : 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                    }`}
-                  >
-                    Hạng {advisorBriefing.healthGrade}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="advisor-close-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleToggleAdvisorHud();
-                    }}
-                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold text-slate-300 cursor-pointer"
-                  >
-                    Ẩn [C]
-                  </button>
-                </div>
-              </div>
-
-              <div className="mt-2 space-y-1.5">
-                <div
-                  data-testid="advisor-headline"
-                  className="text-xs font-extrabold text-amber-200 leading-snug"
-                >
-                  {advisorBriefing.headline}
-                </div>
-                <div
-                  data-testid="advisor-financial-summary"
-                  className="text-[11px] text-slate-300 leading-relaxed bg-slate-900/80 rounded-lg border border-slate-800 px-2 py-1.5"
-                >
-                  {advisorBriefing.financialSummary}
-                </div>
-
-                {(advisorBriefing.topTaxContributor ||
-                  advisorBriefing.heaviestUpkeepEntity) && (
-                  <div className="grid grid-cols-1 gap-1 text-[10px]">
-                    {advisorBriefing.topTaxContributor && (
-                      <div className="rounded-md bg-emerald-950/40 border border-emerald-500/30 px-2 py-1 text-emerald-200 truncate">
-                        <span className="font-bold text-emerald-400">Đầu tàu CIT:</span>{' '}
-                        {advisorBriefing.topTaxContributor}
-                      </div>
-                    )}
-                    {advisorBriefing.heaviestUpkeepEntity && (
-                      <div className="rounded-md bg-rose-950/40 border border-rose-500/30 px-2 py-1 text-rose-200 truncate">
-                        <span className="font-bold text-rose-400">Chi phí lớn nhất:</span>{' '}
-                        {advisorBriefing.heaviestUpkeepEntity}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Chẩn đoán nhanh */}
-                <div className="space-y-1 pt-0.5">
-                  <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400">
-                    Chẩn Đoán Vĩ Mô ({advisorBriefing.diagnostics.length})
-                  </div>
-                  {advisorBriefing.diagnostics.map((diag, idx) => (
-                    <div
-                      key={idx}
-                      className="text-[10px] leading-snug text-slate-200 bg-slate-900/60 rounded px-2 py-1 border-l-2 border-amber-400"
-                    >
-                      {diag}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Gợi ý hành động để người chơi quyết định */}
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-300">
-                    Đề Xuất Hành Động Cho Thị Trưởng ({advisorBriefing.recommendations.length})
-                  </div>
-                  {advisorBriefing.recommendations.map((rec) => (
-                    <div
-                      key={rec.id}
-                      data-testid={`advisor-rec-${rec.id}`}
-                      className={`rounded-lg border p-2 space-y-1 ${
-                        rec.priority === 'urgent'
-                          ? 'bg-rose-950/35 border-rose-500/50'
-                          : rec.priority === 'high'
-                          ? 'bg-amber-950/25 border-amber-500/40'
-                          : 'bg-slate-900/75 border-slate-700/80'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-extrabold text-white">
-                          {rec.title}
-                        </span>
-                        <span
-                          className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded uppercase shrink-0 ${
-                            rec.priority === 'urgent'
-                              ? 'bg-rose-500/30 text-rose-200'
-                              : rec.priority === 'high'
-                              ? 'bg-amber-500/30 text-amber-200'
-                              : 'bg-emerald-500/25 text-emerald-200'
-                          }`}
-                        >
-                          {rec.priority === 'urgent'
-                            ? 'Khẩn cấp'
-                            : rec.priority === 'high'
-                            ? 'Ưu tiên'
-                            : 'Cơ hội'}
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-slate-300 leading-snug">
-                        {rec.analysis}
-                      </p>
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        {rec.locked && rec.requiredUnlockLabel ? (
-                          <span
-                            data-testid={`advisor-lock-badge-${rec.id}`}
-                            className="text-[9px] font-bold text-amber-300 leading-tight"
-                          >
-                            🔒 {rec.requiredUnlockLabel}
-                          </span>
-                        ) : (
-                          <span />
-                        )}
-                        <button
-                          type="button"
-                          data-testid={`advisor-action-${rec.id}`}
-                          aria-disabled={rec.locked ? 'true' : 'false'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleExecuteAdvisorAction(rec);
-                          }}
-                          className={`px-2 py-1 rounded-md font-extrabold text-[10px] whitespace-nowrap shrink-0 shadow ${
-                            rec.locked
-                              ? 'bg-slate-800 border border-amber-500/40 text-amber-300 cursor-not-allowed'
-                              : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
-                          }`}
-                        >
-                          {rec.locked ? `🔒 ${rec.actionLabel}` : rec.actionLabel}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-                </aside>
+                <CityAdvisorPanel
+                  advisorBriefing={advisorBriefing}
+                  focusedBuildingId={focusedBuildingId}
+                  onFocusBuilding={handleFocusProblemBuilding}
+                  onBatchFixCategory={handleBatchFixAdvisorCategory}
+                  onExecuteAction={handleExecuteAdvisorAction}
+                  onClose={handleToggleAdvisorHud}
+                  stopHudPropagation={stopHudPropagation}
+                />
               )}
             </div>
           </div>
@@ -2014,6 +1949,7 @@ export default function App() {
         onRepayLoanEarly={handleRepayLoanEarly}
         onCreateDeposit={handleCreateDeposit}
         onWithdrawDepositEarly={handleWithdrawDepositEarly}
+        onRestructureAllLoans={handleRestructureAllLoans}
         onClose={() => setBankModalOpen(false)}
       />
 

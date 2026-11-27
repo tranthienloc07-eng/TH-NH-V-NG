@@ -930,12 +930,14 @@ export function isEconomicCitModule(type: TileType): boolean {
 export function getBuildingFinancialPreview(
   specOrTool: BuildingSpecification | TileType | ToolId,
   policies: MacroPolicies,
-  difficulty: DifficultyLevel = 'hard'
+  difficulty: DifficultyLevel = 'hard',
+  constructionSurchargePercent = 0
 ): BuildingFinancialPreview {
   const diffMult = getDifficultySpec(difficulty).upkeepMultiplier;
+  const inflationMult = 1 + Math.max(0, constructionSurchargePercent) / 100;
 
   if (specOrTool === 'sub_drainage') {
-    const cost = 0.015;
+    const cost = Number((0.015 * inflationMult).toFixed(4));
     const upkeep = Number((0.002 * diffMult).toFixed(4));
     return {
       costBillion: cost,
@@ -993,7 +995,7 @@ export function getBuildingFinancialPreview(
     spec = specOrTool;
   }
 
-  const costBillion = spec.costBillion;
+  const costBillion = Number((spec.costBillion * inflationMult).toFixed(4));
   const upkeepBillion = Number((spec.maintenanceBillion * diffMult).toFixed(4));
   const req = spec.requiredWorkers;
   const requiredWorkersTotal = req.unskilled + req.skilled + req.educated;

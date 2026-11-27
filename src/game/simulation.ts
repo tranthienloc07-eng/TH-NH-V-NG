@@ -16,6 +16,7 @@ import {
   hasNeighborOfType,
   HORIZONTAL_REGION_SLOTS,
   isBuiltStructure,
+  isEconomicCitModule,
   isPolicyUnlockedAtLevel,
   isResidentialTile,
   isRoadTile,
@@ -45,6 +46,7 @@ import {
 } from './gridSnapping';
 import {
   AdvisorBriefing,
+  AdvisorProblemBuilding,
   AdvisorRecommendation,
   BankDeposit,
   BankLoan,
@@ -60,6 +62,7 @@ import {
   RunSnapshot,
   SeasonType,
   TileData,
+  ToolId,
   TradeResourceType,
 } from './types';
 
@@ -1737,6 +1740,7 @@ export function generateCityAdvisorBriefing(
   let privServiceCount = 0;
   let unUpgradedUtilCount = 0;
   const chronicLowEfficiencyBuildings: string[] = [];
+  const problemBuildings: AdvisorProblemBuilding[] = [];
 
   for (let z = 0; z < grid.length; z++) {
     for (let x = 0; x < grid[z].length; x++) {
@@ -1779,16 +1783,125 @@ export function generateCityAdvisorBriefing(
       }
 
       const spec = BUILDING_SPECS[t];
-      if (
+      const isChronicLowEff = Boolean(
         spec &&
-        spec.baseGrossOutputBillion > 0 &&
-        (tile.lowEfficiencyMonths ?? 0) >= 2
-      ) {
+          spec.baseGrossOutputBillion > 0 &&
+          (tile.lowEfficiencyMonths ?? 0) >= 2
+      );
+      if (isChronicLowEff) {
         const label =
           tile.customName ?? `${TILE_LABELS[t]} (${x + 1},${z + 1})`;
         chronicLowEfficiencyBuildings.push(
           `${label} (${tile.lowEfficiencyMonths} tháng <50%)`
         );
+      }
+
+      if (isBuiltStructure(t) && !isRoadTile(t)) {
+        const rawInstanceId =
+          tile.instanceId ?? `BLD-${String(z * grid[0].length + x + 1).padStart(4, '0')}`;
+        const displayName =
+          tile.customName ?? `${TILE_LABELS[t]} #${rawInstanceId}`;
+        const reqU = tile.requiredWorkers?.unskilled ?? 0;
+        const reqS = tile.requiredWorkers?.skilled ?? 0;
+        const reqE = tile.requiredWorkers?.educated ?? 0;
+        const assU = tile.assignedWorkers?.unskilled ?? 0;
+        const assS = tile.assignedWorkers?.skilled ?? 0;
+        const assE = tile.assignedWorkers?.educated ?? 0;
+        const missU = Math.max(0, reqU - assU);
+        const missS = Math.max(0, reqS - assS);
+        const missE = Math.max(0, reqE - assE);
+        const totalMissingStaff = missU + missS + missE;
+
+        if (tile.isFlooded) {
+          problemBuildings.push({
+            instanceId: rawInstanceId,
+            customName: displayName,
+            tileType: t,
+            x,
+            z,
+            category: 'flood',
+            issueSummary: 'Đang ngập lụt (-75% công suất hoạt động)',
+            quickFixToolId: 'sub_drainage',
+            quickFixLabel: 'Lắp Cống [V]',
+          });
+        } else if (tile.constructionRemainingDays === 0 && totalMissingStaff > 0) {
+          const tierParts: string[] = [];
+          if (missU > 0) tierParts.push(`${missU} Phổ thông`);
+          if (missS > 0) tierParts.push(`${missS} Trung cấp`);
+          if (missE > 0) tierParts.push(`${missE} Bằng cấp`);
+
+          const fixHousing: ToolId =
+            missE > 0 && isToolUnlockedAtLevel('res_high', cityLevel)
+              ? 'res_high'
+              : (missS > 0 || missE > 0) &&
+                isToolUnlockedAtLevel('res_mid', cityLevel)
+              ? 'res_mid'
+              : 'res_low';
+          const fixLabel =
+            fixHousing === 'res_high'
+              ? 'Xây Chung Cư Cao Cấp [6]'
+              : fixHousing === 'res_mid'
+              ? 'Xây Chung Cư Mini [5]'
+              : 'Xây Nhà Ống [4]';
+
+          problemBuildings.push({
+            instanceId: rawInstanceId,
+            customName: displayName,
+            tileType: t,
+            x,
+            z,
+            category: 'staff',
+            issueSummary: `Thiếu nhân sự (${totalMissingStaff} người): ${tierParts.join(', ')}`,
+            quickFixToolId: fixHousing,
+            quickFixLabel: fixLabel,
+          });
+        } else if (
+          tile.constructionRemainingDays === 0 &&
+          isEconomicCitModule(t) &&
+          ((tile.localSupplyIndex ?? 100) < 70 || metrics.supplyChainIndex < 65)
+        ) {
+          const localIdx = tile.localSupplyIndex ?? 100;
+          const fixTool: ToolId =
+            t === 'ind_food' || t === 'com_market'
+              ? 'agr_farm'
+              : isToolUnlockedAtLevel('road_ring', cityLevel)
+              ? 'road_ring'
+              : 'road_urban';
+          const fixLabel =
+            fixTool === 'agr_farm'
+              ? 'Xây Nông-Thủy Sản [7]'
+              : fixTool === 'road_ring'
+              ? 'Mở Vành Đai [K]'
+              : 'Mở Đường Nhựa [2]';
+
+          problemBuildings.push({
+            instanceId: rawInstanceId,
+            customName: displayName,
+            tileType: t,
+            x,
+            z,
+            category: 'supply',
+            issueSummary: `Thiếu nguồn cung cục bộ (Nội khu ${localIdx}% · Chuỗi cung ứng ${Math.round(metrics.supplyChainIndex)}%)`,
+            quickFixToolId: fixTool,
+            quickFixLabel: fixLabel,
+          });
+        } else if (isChronicLowEff) {
+          const fixHousing: ToolId = isToolUnlockedAtLevel('res_mid', cityLevel)
+            ? 'res_mid'
+            : 'res_low';
+          problemBuildings.push({
+            instanceId: rawInstanceId,
+            customName: displayName,
+            tileType: t,
+            x,
+            z,
+            category: 'efficiency',
+            issueSummary: `Hiệu suất thấp kéo dài (${tile.lowEfficiencyMonths} tháng liên tiếp <50%)`,
+            quickFixToolId: fixHousing,
+            quickFixLabel:
+              fixHousing === 'res_mid' ? 'Xây Chung Cư Mini [5]' : 'Xây Nhà Ống [4]',
+          });
+        }
       }
     }
   }
@@ -2331,6 +2444,7 @@ export function generateCityAdvisorBriefing(
     topTaxContributor,
     heaviestUpkeepEntity,
     diagnostics: diagnostics.slice(0, 5),
+    problemBuildings,
     recommendations: gatedRecommendations,
   };
 }

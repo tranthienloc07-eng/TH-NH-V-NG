@@ -275,7 +275,14 @@ class SoundEngine {
   public unlockAudioContext(): void {
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+      try {
+        const res = ctx.resume() as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignore legacy Safari resume errors
+      }
     }
   }
 
@@ -433,7 +440,14 @@ class SoundEngine {
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      try {
+        const res = this.ctx.resume() as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignore legacy Safari resume errors
+      }
     }
     return this.ctx;
   }

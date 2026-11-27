@@ -3,6 +3,7 @@ import { soundEngine } from '../game/audio';
 import {
   formatVnd,
   getBuildingFinancialPreview,
+  getCreditLimitInfo,
   getToolUnlockRequirementLabel,
   isPolicyUnlockedAtLevel,
   isToolUnlockedAtLevel,
@@ -130,6 +131,8 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   onReleaseToolToFreePan,
 }) => {
   const filteredTools = TOOLS.filter((t) => t.category === dockCategory);
+  const creditInfo = getCreditLimitInfo(gameState);
+  const inflationMult = 1 + creditInfo.constructionSurchargePercent / 100;
 
   const isCoarsePointer =
     isTouchDevice ||
@@ -153,7 +156,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
         : found.id === 'act_reserve_land'
         ? '100% giá đất hiện tại'
         : found.cost > 0
-        ? formatVnd(found.cost)
+        ? formatVnd(Number((found.cost * inflationMult).toFixed(4)))
         : 'Miễn phí';
     return {
       title: found.shortName,
@@ -165,6 +168,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
     gameState.selectedTool,
     activeClearanceInfo,
     selectedToolFinancialPreview,
+    inflationMult,
   ]);
 
   // MB-01b: Ưu tiên hoveredDockTooltip; nếu rỗng trên Mobile và chưa tắt/hết hạn thì hiện preview của selectedTool
@@ -482,7 +486,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   : tool.id === 'act_reserve_land'
                   ? '100% giá đất hiện tại'
                   : tool.cost > 0
-                  ? formatVnd(tool.cost)
+                  ? formatVnd(Number((tool.cost * inflationMult).toFixed(4)))
                   : 'Miễn phí';
 
               const toolFinancialPreview =
@@ -492,7 +496,8 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   ? getBuildingFinancialPreview(
                       tool.id,
                       gameState.policies,
-                      gameState.difficulty
+                      gameState.difficulty,
+                      creditInfo.constructionSurchargePercent
                     )
                   : undefined;
 

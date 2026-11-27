@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { soundEngine } from '../game/audio';
 import {
+  evaluateNewLoanEligibility,
   formatVnd,
+  getCreditLimitInfo,
   getCreditRatingByPci,
   getPolicyUnlockRequirementLabel,
   isPolicyUnlockedAtLevel,
@@ -13,6 +15,7 @@ interface BankModalProps {
   gameState: CityGameState;
   onTakeLoan: (amount: number, months: 6 | 12) => void;
   onRepayLoanEarly: (loanId: string) => void;
+  onRestructureAllLoans?: () => void;
   onCreateDeposit: (amount: number, months: 3 | 6) => void;
   onWithdrawDepositEarly: (depositId: string) => void;
   onClose: () => void;
@@ -26,6 +29,7 @@ export const BankModal: React.FC<BankModalProps> = ({
   gameState,
   onTakeLoan,
   onRepayLoanEarly,
+  onRestructureAllLoans,
   onCreateDeposit,
   onWithdrawDepositEarly,
   onClose,
@@ -38,11 +42,20 @@ export const BankModal: React.FC<BankModalProps> = ({
 
   const bankUnlocked = isPolicyUnlockedAtLevel('bank', gameState.cityLevel ?? 1);
   const rating = getCreditRatingByPci(gameState.metrics.pci);
+  const creditInfo = getCreditLimitInfo(gameState);
   const loans = gameState.loans ?? [];
   const deposits = gameState.deposits ?? [];
   const hasActiveLoans = loans.length > 0;
-  const totalDebt = loans.reduce((acc, l) => acc + l.remainingPrincipal, 0);
+  const totalDebt = creditInfo.totalDebt;
   const totalDeposit = deposits.reduce((acc, d) => acc + d.amount, 0);
+  const debtRatioPercent = Math.min(
+    100,
+    Math.round((totalDebt / Math.max(1, creditInfo.effectiveDebtCap)) * 100)
+  );
+  const dsrBarPercent = Math.min(
+    100,
+    Math.round((creditInfo.dsrRatioPercent / 45) * 100)
+  );
 
   const stopEvent = (e: React.SyntheticEvent) => {
     e.stopPropagation();
@@ -64,7 +77,7 @@ export const BankModal: React.FC<BankModalProps> = ({
         data-testid="bank-modal"
         aria-label="Ngân Hàng Đô Thị Thịnh Vượng"
         onClick={stopEvent}
-        className="w-full max-w-2xl max-h-[86vh] overflow-y-auto custom-scrollbar rounded-2xl border border-amber-500/40 bg-[#0d1722]/98 p-4 text-slate-100 shadow-2xl"
+        className="w-full max-w-2xl max-h-[88vh] overflow-y-auto custom-scrollbar rounded-2xl border border-amber-500/40 bg-[#0d1722]/98 p-4 text-slate-100 shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-700/70 pb-3 mb-3">
@@ -76,7 +89,7 @@ export const BankModal: React.FC<BankModalProps> = ({
               </span>
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              Huy động vốn đầu tư hạ tầng theo xếp hạng tín nhiệm PCI hoặc gửi tiết kiệm sinh lời ngân sách nhàn rỗi.
+              Huy động vốn đầu tư hạ tầng theo trần tín dụng &amp; xếp hạng PCI hoặc gửi tiết kiệm sinh lời ngân sách nhàn rỗi.
             </p>
           </div>
           <button
@@ -104,42 +117,128 @@ export const BankModal: React.FC<BankModalProps> = ({
         ) : (
           <>
             {/* Summary Strip */}
-            <div className="grid grid-cols-3 gap-2 mb-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3 text-xs">
               <div className="rounded-lg bg-slate-900/90 border border-slate-700/80 p-2.5">
-                <div className="text-[11px] text-slate-400">Tín nhiệm PCI ({gameState.metrics.pci}/100)</div>
+                <div className="text-[11px] text-slate-400">
+                  Tín nhiệm PCI ({gameState.metrics.pci}/100)
+                </div>
                 <div className="mt-0.5 flex items-baseline gap-1.5">
                   <span className="text-sm font-black font-mono text-amber-300">
                     {rating.grade}
                   </span>
                   <span className="text-[11px] font-mono text-emerald-300">
-                    {rating.ratePercent}%/tháng
+                    Gốc {rating.ratePercent}%/th
                   </span>
                 </div>
                 <div className="text-[10px] text-slate-400 truncate">
-                  {rating.label}
+                  Hệ số trần nợ: ×{creditInfo.pciMultiplier.toFixed(2)} (Lv.{creditInfo.cityLevel})
                 </div>
               </div>
 
               <div className="rounded-lg bg-slate-900/90 border border-slate-700/80 p-2.5">
-                <div className="text-[11px] text-slate-400">Tổng Dư Nợ Vay</div>
+                <div className="text-[11px] text-slate-400">
+                  Dư Nợ / Trần Tín Dụng
+                </div>
                 <div className="mt-0.5 text-sm font-bold font-mono tabular-nums text-rose-300">
-                  {formatVnd(totalDebt)}
+                  {formatVnd(totalDebt, true)} / {formatVnd(creditInfo.effectiveDebtCap, true)}
                 </div>
-                <div className="text-[10px] text-slate-400">
-                  {loans.length} khoản vay đang chạy
+                <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    data-testid="bank-debt-cap-bar"
+                    className={`h-full transition-all ${
+                      creditInfo.debtRatio > 0.9
+                        ? 'bg-rose-500'
+                        : creditInfo.debtRatio > 0.7
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${debtRatioPercent}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Số khoản vay:{' '}
+                  <span
+                    className={
+                      creditInfo.needsRestructuring
+                        ? 'text-rose-300 font-bold'
+                        : 'text-slate-200 font-semibold'
+                    }
+                  >
+                    {creditInfo.activeLoanCount}/{creditInfo.maxActiveLoans}
+                  </span>
                 </div>
               </div>
 
               <div className="rounded-lg bg-slate-900/90 border border-slate-700/80 p-2.5">
-                <div className="text-[11px] text-slate-400">Tổng Tiền Gửi Tiết Kiệm</div>
-                <div className="mt-0.5 text-sm font-bold font-mono tabular-nums text-emerald-300">
-                  {formatVnd(totalDeposit)}
+                <div className="text-[11px] text-slate-400">
+                  Áp Lực Trả Nợ (DSR ≤ 45%)
                 </div>
-                <div className="text-[10px] text-slate-400">
-                  {deposits.length} sổ tiết kiệm
+                <div className="mt-0.5 text-sm font-bold font-mono tabular-nums text-cyan-300">
+                  {creditInfo.dsrRatioPercent > 100
+                    ? '>100%'
+                    : `${creditInfo.dsrRatioPercent}%`}{' '}
+                  <span className="text-[11px] text-slate-400 font-normal">
+                    ({formatVnd(creditInfo.monthlyDebtService, true)}/th)
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    data-testid="bank-dsr-bar"
+                    className={`h-full transition-all ${
+                      creditInfo.dsrRatioPercent >= 45
+                        ? 'bg-rose-500'
+                        : creditInfo.dsrRatioPercent >= 32
+                        ? 'bg-amber-400'
+                        : 'bg-cyan-400'
+                    }`}
+                    style={{ width: `${dsrBarPercent}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Tiết kiệm: {formatVnd(totalDeposit)} ({deposits.length} sổ)
                 </div>
               </div>
             </div>
+
+            {creditInfo.constructionSurchargePercent > 0 && (
+              <div
+                data-testid="bank-credit-inflation-banner"
+                className="mb-3 rounded-xl border border-amber-500/60 bg-amber-950/45 px-3 py-2 text-xs text-amber-200 font-semibold"
+              >
+                ⚠️ Lạm phát tín dụng đang kích hoạt: Dư nợ vượt{' '}
+                {creditInfo.constructionSurchargePercent >= 15 ? '90%' : '70%'} trần hiệu lực → Toàn bộ chi phí xây dựng mới tăng{' '}
+                <span className="font-mono font-extrabold text-amber-300">
+                  +{creditInfo.constructionSurchargePercent}%
+                </span>
+                . Hãy tất toán bớt nợ để hạ nhiệt giá vật liệu!
+              </div>
+            )}
+
+            {creditInfo.needsRestructuring && (
+              <div
+                data-testid="bank-restructure-banner"
+                className="mb-3 rounded-xl border border-rose-500/70 bg-rose-950/55 p-3 text-xs text-rose-100 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="space-y-0.5 max-w-md">
+                  <div className="font-extrabold text-rose-200">
+                    🚨 Phát hiện {creditInfo.activeLoanCount} khoản vay vượt trần tối đa ({creditInfo.maxActiveLoans} khoản ở Lv.{creditInfo.cityLevel})
+                  </div>
+                  <p className="text-[11px] text-rose-200/90 leading-snug">
+                    Dữ liệu save cũ đang có nhiều hợp đồng vay nhỏ lẻ. Hãy gộp toàn bộ thành 1 khoản vay giãn nợ 24 tháng với lãi suất chuẩn PCI ({rating.ratePercent}%/tháng).
+                  </p>
+                </div>
+                {onRestructureAllLoans && (
+                  <button
+                    type="button"
+                    data-testid="bank-restructure-btn"
+                    onClick={onRestructureAllLoans}
+                    className="px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shadow-lg shrink-0"
+                  >
+                    Tái Cơ Cấu &amp; Giãn Nợ (24 tháng)
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Tabs */}
             <div className="flex gap-2 mb-3">
@@ -153,7 +252,7 @@ export const BankModal: React.FC<BankModalProps> = ({
                     : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:bg-slate-800'
                 }`}
               >
-                Vay Vốn Đầu Tư ({loans.length})
+                Vay Vốn Đầu Tư ({loans.length}/{creditInfo.maxActiveLoans})
               </button>
               <button
                 type="button"
@@ -177,7 +276,16 @@ export const BankModal: React.FC<BankModalProps> = ({
                 <div className="rounded-xl bg-[#13202e] border border-slate-700/80 p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-semibold text-amber-200">
-                      Chọn Gói Vay Tín Chấp (Lãi suất hiện tại: {rating.ratePercent}%/tháng)
+                      Chọn Gói Vay Tín Chấp (Lãi suất khoản tiếp theo:{' '}
+                      <span className="font-mono text-amber-300">
+                        {creditInfo.nextLoanRatePercent}%/tháng
+                      </span>
+                      {creditInfo.steppedRatePenaltyPercent > 0 && (
+                        <span className="ml-1 text-[10px] text-rose-300">
+                          (Gốc {creditInfo.baseMonthlyRatePercent}% + Phạt bậc thang {creditInfo.steppedRatePenaltyPercent}%)
+                        </span>
+                      )}
+                      )
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] text-slate-400">Kỳ hạn:</span>
@@ -202,39 +310,62 @@ export const BankModal: React.FC<BankModalProps> = ({
                   </div>
 
                   <div className="text-[11px] text-slate-300 bg-slate-900/70 rounded px-2.5 py-1.5 border border-slate-700/60">
-                    Biểu lãi suất theo PCI: <span className="text-emerald-300 font-semibold">PCI ≥ 75: 0,8%/th</span> ·{' '}
-                    <span className="text-amber-300 font-semibold">PCI 55–74: 1,4%/th</span> ·{' '}
-                    <span className="text-rose-300 font-semibold">PCI &lt; 55: 2,2%/th</span>. Gốc + lãi trừ tự động vào Ngày 30 cuối tháng.
+                    Quy tắc tín dụng FN01: Lãi cơ bản theo PCI (<span className="text-emerald-300 font-semibold">≥75: 0,8%</span> · <span className="text-amber-300 font-semibold">55–74: 1,4%</span> · <span className="text-rose-300 font-semibold">&lt;55: 2,2%</span>), cộng <span className="text-rose-300 font-semibold">+0,2%/th</span> từ khoản vay thứ 3 trở đi. Khóa vay mới nếu tổng trả góp vượt 45% thu ngân sách tháng ({formatVnd(creditInfo.maxAllowedDebtService, true)}/th).
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {LOAN_PACKAGES.map((amount) => {
+                      const eligibility = evaluateNewLoanEligibility(
+                        gameState,
+                        amount,
+                        selectedLoanMonths
+                      );
                       const estMonthlyPrincipal = amount / selectedLoanMonths;
-                      const estFirstMonthInterest = amount * (rating.ratePercent / 100);
+                      const estFirstMonthInterest =
+                        amount * (eligibility.effectiveRatePercent / 100);
                       return (
                         <div
                           key={amount}
-                          className="rounded-lg bg-slate-900/90 border border-slate-700 p-2.5 flex flex-col justify-between gap-2"
+                          className={`rounded-lg bg-slate-900/90 border p-2.5 flex flex-col justify-between gap-2 ${
+                            eligibility.allowed
+                              ? 'border-slate-700'
+                              : 'border-rose-500/35 opacity-80'
+                          }`}
                         >
                           <div>
                             <div className="text-sm font-black font-mono text-amber-300">
                               {amount} Tỷ VNĐ
                             </div>
                             <div className="text-[11px] text-slate-300 mt-0.5">
-                              Kỳ hạn {selectedLoanMonths} tháng
+                              {selectedLoanMonths} tháng · {eligibility.effectiveRatePercent}%/th
                             </div>
                             <div className="text-[10px] text-slate-400 mt-1">
-                              Trả góp kỳ đầu: ~{formatVnd(estMonthlyPrincipal + estFirstMonthInterest)}/th
+                              Trả góp kỳ đầu: ~{formatVnd(estMonthlyPrincipal + estFirstMonthInterest, true)}/th
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            data-testid={`bank-loan-btn-${amount}`}
-                            onClick={() => onTakeLoan(amount, selectedLoanMonths)}
-                            className="w-full py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer transition"
-                          >
-                            Vay +{amount} Tỷ
-                          </button>
+                          <div className="space-y-1">
+                            <button
+                              type="button"
+                              data-testid={`bank-loan-btn-${amount}`}
+                              disabled={!eligibility.allowed}
+                              onClick={() => onTakeLoan(amount, selectedLoanMonths)}
+                              className={`w-full py-1.5 rounded font-bold text-xs transition ${
+                                eligibility.allowed
+                                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                                  : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
+                              }`}
+                            >
+                              {eligibility.allowed ? `Vay +${amount} Tỷ` : `Khóa Vay +${amount} Tỷ`}
+                            </button>
+                            {!eligibility.allowed && eligibility.reason && (
+                              <div
+                                data-testid={`bank-loan-lock-reason-${amount}`}
+                                className="text-[10px] leading-snug text-rose-300 font-medium"
+                              >
+                                {eligibility.reason}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       );
                     })}

@@ -527,6 +527,55 @@ export interface AmbienceProfile {
   natureWaterIntensity: number; // 0.0 - 1.0
 }
 
+export interface CreditLimitInfo {
+  cityLevel: CityLevel;
+  pci: number;
+  baseDebtCap: number;
+  pciMultiplier: number;
+  effectiveDebtCap: number;
+  maxActiveLoans: number;
+  totalDebt: number;
+  activeLoanCount: number;
+  remainingBorrowCapacity: number;
+  debtRatio: number;
+  grossMonthlyTaxRevenue: number;
+  monthlyDebtService: number;
+  maxAllowedDebtService: number;
+  dsrRatioPercent: number;
+  baseMonthlyRatePercent: number;
+  nextLoanRatePercent: number;
+  steppedRatePenaltyPercent: number;
+  constructionSurchargePercent: number;
+  needsRestructuring: boolean;
+}
+
+export interface LoanEligibilityResult {
+  allowed: boolean;
+  reason: string | null;
+  effectiveRatePercent: number;
+  newMonthlyPayment: number;
+  projectedDebtService: number;
+}
+
+export type AdvisorProblemCategory =
+  | 'all'
+  | 'staff'
+  | 'supply'
+  | 'efficiency'
+  | 'flood';
+
+export interface AdvisorProblemBuilding {
+  instanceId: string;
+  customName: string;
+  tileType: TileType;
+  x: number;
+  z: number;
+  category: Exclude<AdvisorProblemCategory, 'all'>;
+  issueSummary: string;
+  quickFixToolId?: ToolId;
+  quickFixLabel?: string;
+}
+
 export interface AdvisorRecommendation {
   id: string;
   priority: 'urgent' | 'high' | 'opportunity';
@@ -552,6 +601,7 @@ export interface AdvisorBriefing {
   topTaxContributor: string | null;
   heaviestUpkeepEntity: string | null;
   diagnostics: string[];
+  problemBuildings?: AdvisorProblemBuilding[];
   recommendations: AdvisorRecommendation[];
 }
 

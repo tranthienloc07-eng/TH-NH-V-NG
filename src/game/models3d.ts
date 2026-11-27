@@ -3559,3 +3559,50 @@ export function createWaterShipMesh(
 
   return g;
 }
+
+export interface BuildingLocatorPinHandle {
+  group: THREE.Group;
+  dispose: () => void;
+}
+
+/**
+ * EA02: Tạo Pin định vị 3D (OctahedronGeometry kéo dài trục Y màu #22c55e + khung EdgesGeometry #4ade80)
+ * để đánh dấu công trình được chọn từ Bảng Cố Vấn Kinh Tế.
+ */
+export function createBuildingLocatorPin(): BuildingLocatorPinHandle {
+  const group = new THREE.Group();
+  const pinGeo = new THREE.OctahedronGeometry(0.45, 0);
+  pinGeo.scale(0.85, 1.45, 0.85);
+  const pinMat = new THREE.MeshStandardMaterial({
+    color: 0x22c55e,
+    emissive: 0x22c55e,
+    emissiveIntensity: 0.6,
+    transparent: true,
+    opacity: 0.82,
+    roughness: 0.25,
+    metalness: 0.1,
+  });
+  const pinMesh = new THREE.Mesh(pinGeo, pinMat);
+  pinMesh.renderOrder = 20;
+
+  const edgeGeo = new THREE.EdgesGeometry(pinGeo);
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: 0x4ade80,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const wire = new THREE.LineSegments(edgeGeo, edgeMat);
+  wire.renderOrder = 21;
+  pinMesh.add(wire);
+  group.add(pinMesh);
+
+  return {
+    group,
+    dispose: () => {
+      pinGeo.dispose();
+      pinMat.dispose();
+      edgeGeo.dispose();
+      edgeMat.dispose();
+    },
+  };
+}

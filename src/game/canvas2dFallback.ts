@@ -493,23 +493,36 @@ export function mountIsometricCanvasFallback({
   canvas.addEventListener('contextmenu', onContextMenu);
   canvas.addEventListener('wheel', onWheel, { passive: false });
 
-  const resizeObserver = new ResizeObserver((entries) => {
-    for (const entry of entries) {
-      const { width: w, height: h } = entry.contentRect;
-      if (w > 0 && h > 0) {
-        const prevNarrow = width < 640;
-        const nextNarrow = w < 640;
-        width = w;
-        height = h;
-        canvas.width = w;
-        canvas.height = h;
-        if (prevNarrow !== nextNarrow) {
-          zoom = getDefaultZoom(w);
-        }
+  const applyContainerResize = (w: number, h: number) => {
+    if (w > 0 && h > 0) {
+      const prevNarrow = width < 640;
+      const nextNarrow = w < 640;
+      width = w;
+      height = h;
+      canvas.width = w;
+      canvas.height = h;
+      if (prevNarrow !== nextNarrow) {
+        zoom = getDefaultZoom(w);
       }
     }
-  });
-  resizeObserver.observe(container);
+  };
+
+  let resizeObserver: ResizeObserver | null = null;
+  const onWindowResize = () => {
+    const r = container.getBoundingClientRect();
+    applyContainerResize(r.width || window.innerWidth, r.height || window.innerHeight);
+  };
+
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        applyContainerResize(entry.contentRect.width, entry.contentRect.height);
+      }
+    });
+    resizeObserver.observe(container);
+  } else {
+    window.addEventListener('resize', onWindowResize);
+  }
 
   let animId = 0;
   let lastTime = performance.now();
@@ -865,7 +878,11 @@ export function mountIsometricCanvasFallback({
   return () => {
     cancelAnimationFrame(animId);
     clearTouchLongPress();
-    resizeObserver.disconnect();
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+    } else {
+      window.removeEventListener('resize', onWindowResize);
+    }
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     canvas.removeEventListener('pointerdown', onPointerDown);

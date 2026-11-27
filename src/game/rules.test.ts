@@ -24,13 +24,16 @@ import {
   createInitialGameState,
   detectGhostCollision,
   DEFAULT_DAY_TICK_MS,
+  evaluateNewLoanEligibility,
   evaluateOnboardingProgress,
   evaluatePlacementRisk,
   generateCityAdvisorBriefing,
   getBuildingFinancialPreview,
+  getCreditLimitInfo,
   getCreditRatingByPci,
   getLoanInterestRateByPci,
   getRoadConnections,
+  getSteppedLoanInterestRate,
   getTileDetailedReport,
   getTileUpgradeInfo,
   GlobalLedger,
@@ -46,6 +49,7 @@ import {
   recalculateGridLandValues,
   renameBuildingCustomName,
   repayBankLoanEarly,
+  restructureAllLoans,
   runEndOfMonthSettlement,
   selectOrUnlockRegion,
   setDayTickInterval,
@@ -1820,7 +1824,8 @@ test('25. Urban Bank (Loans, PCI Rate, Anti-Arbitrage Deposit Lock, Monthly Sett
   assert.equal(getCreditRatingByPci(40).grade, 'C');
   assert.equal(getLoanInterestRateByPci(40), 2.2);
 
-  // 1. Take a 20B / 6m loan
+  // 1. Take a 20B / 6m loan (requires sufficient monthly tax revenue for DSR 45% check)
+  state.metrics = { ...state.metrics, monthlyRevenue: 10 };
   const loanRes = takeBankLoan(state, 20, 6);
   assert.equal(loanRes.success, true);
   state = loanRes.nextState;
@@ -2289,7 +2294,161 @@ test('28. IE01/IE02 Upgrades & Water Aquaculture, Happiness Penalty Cap <= 25, E
   assert.ok(gv08Routes.some((r) => r.kind === 'truck'));
 });
 
+test('29. FN01 Credit Cap, 45% DSR Lock, Stepped Interest, Credit Inflation Surcharge, >30-Loan Restructuring & EA02 Problem Building Diagnostics', () => {
+  let state = createInitialGameState(true, 'easy');
+  state.treasury = 500;
 
+  // 1) Credit Cap & Max Active Loans by City Level x PCI Multiplier
+  state.cityLevel = 1;
+  state.metrics = { ...state.metrics, pci: 80, monthlyRevenue: 100 };
+  assert.equal(getCreditLimitInfo(state).effectiveDebtCap, 60);
+  assert.equal(getCreditLimitInfo(state).maxActiveLoans, 2);
 
+  state.cityLevel = 2;
+  assert.equal(getCreditLimitInfo(state).effectiveDebtCap, 150);
+  assert.equal(getCreditLimitInfo(state).maxActiveLoans, 3);
 
+  state.metrics = { ...state.metrics, pci: 60 };
+  assert.equal(getCreditLimitInfo(state).effectiveDebtCap, 112); // Math.floor(150 * 0.75)
+
+  state.metrics = { ...state.metrics, pci: 45 };
+  assert.equal(getCreditLimitInfo(state).effectiveDebtCap, 67); // Math.floor(150 * 0.45)
+
+  state.cityLevel = 5;
+  state.metrics = { ...state.metrics, pci: 85, monthlyRevenue: 100 };
+  assert.equal(getCreditLimitInfo(state).effectiveDebtCap, 800);
+  assert.equal(getCreditLimitInfo(state).maxActiveLoans, 6);
+
+  // 2) Stepped Interest Rate Penalty (+0.2% from 3rd active loan onward)
+  assert.equal(getSteppedLoanInterestRate(80, 0).effectiveRatePercent, 0.8);
+  assert.equal(getSteppedLoanInterestRate(80, 1).effectiveRatePercent, 0.8);
+  assert.equal(getSteppedLoanInterestRate(80, 2).effectiveRatePercent, 1.0); // 3rd loan
+  assert.equal(getSteppedLoanInterestRate(80, 3).effectiveRatePercent, 1.2); // 4th loan
+
+  // 3) 45% DSR Lock
+  state.cityLevel = 3; // base 300B, max 4 loans
+  state.metrics = { ...state.metrics, pci: 80, monthlyRevenue: 10 }; // max allowed debt service = 4.5B/month
+  const dsrBlocked = evaluateNewLoanEligibility(state, 50, 6); // ~8.73B/month > 4.5B
+  assert.equal(dsrBlocked.allowed, false);
+  assert.ok(dsrBlocked.reason?.includes('DSR 45%'));
+
+  const dsrAllowed = evaluateNewLoanEligibility(state, 20, 12); // ~1.83B/month <= 4.5B
+  assert.equal(dsrAllowed.allowed, true);
+
+  // 4) Credit Inflation Construction Surcharge (0% when debt=0, +8% >70%, +15% >90%)
+  const previewZeroDebt = getBuildingFinancialPreview('res_mid', state.policies, state.difficulty, 0);
+  assert.equal(previewZeroDebt.costBillion, BUILDING_SPECS.res_mid.costBillion);
+
+  state.cityLevel = 2;
+  state.metrics = { ...state.metrics, pci: 80, monthlyRevenue: 200 }; // cap 150B
+  state.loans = [
+    {
+      id: 'L1',
+      principal: 110,
+      remainingPrincipal: 110, // 110 / 150 = 73.3% -> +8%
+      monthlyRatePercent: 0.8,
+      totalMonths: 12,
+      remainingMonths: 12,
+    },
+  ];
+  assert.equal(getCreditLimitInfo(state).constructionSurchargePercent, 8);
+  const preview8 = getBuildingFinancialPreview('res_mid', state.policies, state.difficulty, 8);
+  assert.equal(preview8.costBillion, Number((BUILDING_SPECS.res_mid.costBillion * 1.08).toFixed(4)));
+
+  state.loans[0].remainingPrincipal = 140; // 140 / 150 = 93.3% -> +15%
+  assert.equal(getCreditLimitInfo(state).constructionSurchargePercent, 15);
+
+  let buildState = createInitialGameState(true, 'easy');
+  buildState.treasury = 500;
+  buildState.cityLevel = 2;
+  buildState.metrics = { ...buildState.metrics, pci: 80, monthlyRevenue: 200 };
+  buildState.loans = [{ ...state.loans[0] }];
+  buildState = applyToolToTile(buildState, 4, 5, 'road_urban').nextState;
+  const treasuryBeforeMarket = buildState.treasury;
+  const marketRes = applyToolToTile(buildState, 4, 4, 'com_market');
+  assert.equal(marketRes.success, true);
+  const expectedMarketCost = Number((BUILDING_SPECS.com_market.costBillion * 1.15).toFixed(4));
+  assert.ok(Math.abs(treasuryBeforeMarket - marketRes.nextState.treasury - expectedMarketCost) < 0.002);
+
+  // 5) Legacy >30 Active Loans Backward Compatibility & Restructuring (24m @ PCI base rate, keeps borrow lock if over cap)
+  let legacyState = createInitialGameState(true, 'easy');
+  legacyState.cityLevel = 2;
+  legacyState.metrics = { ...legacyState.metrics, pci: 80, monthlyRevenue: 300 }; // cap 150B, max 3 loans
+  legacyState.loans = Array.from({ length: 35 }, (_, idx) => ({
+    id: `LEGACY-${idx + 1}`,
+    principal: 5,
+    remainingPrincipal: 5, // total 175B > 150B cap
+    monthlyRatePercent: 1.4,
+    totalMonths: 6,
+    remainingMonths: 4,
+  }));
+  const legacyCredit = getCreditLimitInfo(legacyState);
+  assert.equal(legacyCredit.activeLoanCount, 35);
+  assert.equal(legacyCredit.needsRestructuring, true);
+  assert.equal(evaluateNewLoanEligibility(legacyState, 10, 6).allowed, false);
+
+  const restructRes = restructureAllLoans(legacyState);
+  assert.equal(restructRes.success, true);
+  assert.equal(restructRes.nextState.loans.length, 1);
+  assert.equal(restructRes.nextState.loans[0].remainingPrincipal, 175);
+  assert.equal(restructRes.nextState.loans[0].totalMonths, 24);
+  assert.equal(restructRes.nextState.loans[0].remainingMonths, 24);
+  assert.equal(restructRes.nextState.loans[0].monthlyRatePercent, 0.8);
+  // Debt (175B) still >= cap (150B), so new borrowing remains locked
+  assert.equal(evaluateNewLoanEligibility(restructRes.nextState, 10, 6).allowed, false);
+
+  // 6) EA02 Advisor problemBuildings (staff shortage tiers, low localSupplyIndex, chronic <50% efficiency, flood)
+  let eaState = createInitialGameState(true, 'easy');
+  eaState.treasury = 500;
+  eaState.cityLevel = 4;
+  eaState = applyToolToTile(eaState, 4, 5, 'road_urban').nextState;
+  eaState = applyToolToTile(eaState, 5, 6, 'road_urban').nextState;
+  eaState = applyToolToTile(eaState, 6, 6, 'util_power_water').nextState;
+
+  const fdiRes = applyToolToTile(eaState, 4, 4, 'ind_fdi');
+  assert.equal(fdiRes.success, true, fdiRes.message);
+  eaState = fdiRes.nextState;
+  eaState = applyToolToTile(eaState, 4, 6, 'com_market').nextState;
+  eaState = applyToolToTile(eaState, 5, 5, 'ind_factory').nextState;
+  eaState = applyToolToTile(eaState, 3, 5, 'ind_food').nextState;
+
+  // Staff shortage FDI at (4,4)
+  eaState.grid[4][4].constructionRemainingDays = 0;
+  eaState.grid[4][4].isFlooded = false;
+  eaState.grid[4][4].requiredWorkers = { unskilled: 5, skilled: 15, educated: 25 };
+  eaState.grid[4][4].assignedWorkers = { unskilled: 5, skilled: 10, educated: 10 };
+
+  // Flooded market at (4,6)
+  eaState.grid[6][4].constructionRemainingDays = 0;
+  eaState.grid[6][4].isFlooded = true;
+
+  // Chronic low efficiency factory at (5,5)
+  eaState.grid[5][5].constructionRemainingDays = 0;
+  eaState.grid[5][5].isFlooded = false;
+  eaState.grid[5][5].requiredWorkers = { unskilled: 10, skilled: 0, educated: 0 };
+  eaState.grid[5][5].assignedWorkers = { unskilled: 10, skilled: 0, educated: 0 };
+  eaState.grid[5][5].localSupplyIndex = 90;
+  eaState.grid[5][5].lowEfficiencyMonths = 2;
+
+  // Supply-starved food factory at (3,5)
+  eaState.grid[5][3].constructionRemainingDays = 0;
+  eaState.grid[5][3].isFlooded = false;
+  eaState.grid[5][3].requiredWorkers = { unskilled: 10, skilled: 0, educated: 0 };
+  eaState.grid[5][3].assignedWorkers = { unskilled: 10, skilled: 0, educated: 0 };
+  eaState.grid[5][3].localSupplyIndex = 45;
+
+  const ea02Briefing = generateCityAdvisorBriefing(eaState);
+  const probs = ea02Briefing.problemBuildings ?? [];
+  const fdiProb = probs.find((p) => p.x === 4 && p.z === 4);
+  const marketProb = probs.find((p) => p.x === 4 && p.z === 6);
+  const factoryProb = probs.find((p) => p.x === 5 && p.z === 5);
+  const foodProb = probs.find((p) => p.x === 3 && p.z === 5);
+
+  assert.equal(fdiProb?.category, 'staff');
+  assert.ok(fdiProb?.issueSummary.includes('5 Trung cấp') && fdiProb?.issueSummary.includes('15 Bằng cấp'));
+  assert.equal(marketProb?.category, 'flood');
+  assert.equal(marketProb?.quickFixToolId, 'sub_drainage');
+  assert.equal(factoryProb?.category, 'efficiency');
+  assert.equal(foodProb?.category, 'supply');
+});
 

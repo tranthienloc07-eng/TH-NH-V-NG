@@ -6,6 +6,7 @@ import { mountIsometricCanvasFallback } from '../game/canvas2dFallback';
 import {
   BridgeNeighborContext,
   buildTileStructureGroup,
+  createBuildingLocatorPin,
   createVehicleMesh,
   createWaterShipMesh,
   disposeGroupGeometries,
@@ -74,6 +75,7 @@ interface CityViewport3DProps {
   gameState: CityGameState;
   graphicQuality: GraphicQuality;
   heatmapMode?: HeatmapMode;
+  focusedTileCoords?: { x: number; z: number } | null;
   onDetectSoftwareGl?: (isSoftwareGl: boolean) => void;
   onTileClick: (x: number, z: number) => void;
   onTileRightClick: (x: number, z: number, clientX: number, clientY: number) => void;
@@ -146,6 +148,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   gameState,
   graphicQuality,
   heatmapMode = 'none',
+  focusedTileCoords = null,
   onDetectSoftwareGl,
   onTileClick,
   onTileRightClick,
@@ -157,6 +160,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   const stateRef = useRef<CityGameState>(gameState);
   const graphicQualityRef = useRef<GraphicQuality>(graphicQuality);
   const heatmapModeRef = useRef<HeatmapMode>(heatmapMode);
+  const focusedTileCoordsRef = useRef<{ x: number; z: number } | null>(focusedTileCoords);
   const onDetectSoftwareGlRef = useRef(onDetectSoftwareGl);
   const onTileClickRef = useRef(onTileClick);
   const onTileRightClickRef = useRef(onTileRightClick);
@@ -165,6 +169,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   stateRef.current = gameState;
   graphicQualityRef.current = graphicQuality;
   heatmapModeRef.current = heatmapMode;
+  focusedTileCoordsRef.current = focusedTileCoords;
   onDetectSoftwareGlRef.current = onDetectSoftwareGl;
   onTileClickRef.current = onTileClick;
   onTileRightClickRef.current = onTileRightClick;
@@ -177,6 +182,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   const syncQualityRef = useRef<((q: GraphicQuality) => void) | null>(null);
   const syncSupplyArcsRef = useRef<
     ((grid: TileData[][], selectedTile: { x: number; z: number } | null) => void) | null
+  >(null);
+  const syncFocusRef = useRef<
+    ((coords: { x: number; z: number } | null, startCameraLerp?: boolean) => void) | null
   >(null);
 
   useEffect(() => {
@@ -201,6 +209,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       );
     }
   }, [gameState.grid, gameState.selectedTile, gameState.mode]);
+
+  useEffect(() => {
+    if (syncFocusRef.current) {
+      syncFocusRef.current(
+        gameState.mode === 'playing' ? focusedTileCoords : null,
+        true
+      );
+    }
+  }, [focusedTileCoords, gameState.mode]);
 
   useEffect(() => {
     if (syncToolGhostRef.current) {
@@ -268,14 +285,20 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       });
     };
 
-    // Tiền kiểm tra và khởi tạo WebGL context trực tiếp TRƯỚC khi gọi new THREE.WebGLRenderer
-    // để nếu trình duyệt chặn WebGL (context loss blocklist / không hỗ trợ GPU), không bao giờ
-    // phát sinh console.error từ constructor của Three.js và chuyển mượt sang chế độ 2D Isometric.
+    // iPadOS 10.x / thiết bị không hỗ trợ WebGL 2.0: chuyển thẳng sang chế độ 2D Isometric Canvas để tránh crash WebGL1 & tiết kiệm RAM
+    const isLegacyIos10 =
+      typeof navigator !== 'undefined' && /OS 10_/i.test(navigator.userAgent);
+    if (isLegacyIos10) {
+      return mountFallback();
+    }
+
+    // Tiền kiểm tra và khởi tạo WebGL 2.0 context trực tiếp TRƯỚC khi gọi new THREE.WebGLRenderer
+    // để nếu trình duyệt không hỗ trợ WebGL 2.0 hoặc chặn WebGL, chuyển mượt sang chế độ 2D Isometric.
     let createdRenderer: THREE.WebGLRenderer | null = null;
     let isSoftwareGl = false;
 
     const contextAttempts: {
-      contextType: 'webgl2' | 'webgl';
+      contextType: 'webgl2';
       attrs: WebGLContextAttributes;
     }[] = [
       {
@@ -289,15 +312,6 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       },
       {
         contextType: 'webgl2',
-        attrs: {
-          alpha: false,
-          antialias: false,
-          powerPreference: 'default',
-          failIfMajorPerformanceCaveat: false,
-        },
-      },
-      {
-        contextType: 'webgl',
         attrs: {
           alpha: false,
           antialias: false,
@@ -479,6 +493,14 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       ONE: THREE.TOUCH.PAN,
       TWO: THREE.TOUCH.DOLLY_ROTATE,
     };
+
+    let focusLerpTarget: THREE.Vector3 | null = null;
+    let isFocusLerping = false;
+    const onControlsUserStart = () => {
+      isFocusLerping = false;
+      focusLerpTarget = null;
+    };
+    controls.addEventListener('start', onControlsUserStart);
 
     const getDefaultCameraDistanceScale = (w: number, h: number) => {
       const aspect = w / Math.max(1, h);
@@ -1161,6 +1183,60 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     };
 
     syncSupplyArcsRef.current = rebuildSupplyChainArcs;
+
+    const buildingLocatorPin = createBuildingLocatorPin();
+    buildingLocatorPin.group.visible = false;
+    scene.add(buildingLocatorPin.group);
+    let locatorPinBaseY = 2.0;
+
+    const syncBuildingFocusTarget = (
+      coords: { x: number; z: number } | null,
+      startCameraLerp = true
+    ) => {
+      if (!coords) {
+        buildingLocatorPin.group.visible = false;
+        isFocusLerping = false;
+        focusLerpTarget = null;
+        container.dataset.focusedBuilding = 'none';
+        return;
+      }
+
+      const tileKey = `${coords.x},${coords.z}`;
+      const structGroup = tileStructGroupMap.get(tileKey);
+      const fallbackWx =
+        coords.x * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+      const fallbackWz =
+        coords.z * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+
+      let centerX = fallbackWx;
+      let centerZ = fallbackWz;
+      let buildingTop = 0.6;
+
+      if (structGroup && structGroup.children.length > 0) {
+        structGroup.updateMatrixWorld(true);
+        _scratchStructBox.setFromObject(structGroup);
+        if (!_scratchStructBox.isEmpty()) {
+          centerX = (_scratchStructBox.min.x + _scratchStructBox.max.x) * 0.5;
+          centerZ = (_scratchStructBox.min.z + _scratchStructBox.max.z) * 0.5;
+          buildingTop = Math.max(buildingTop, _scratchStructBox.max.y);
+        }
+      }
+
+      locatorPinBaseY = buildingTop + 1.1;
+      buildingLocatorPin.group.position.set(centerX, locatorPinBaseY, centerZ);
+      buildingLocatorPin.group.visible = true;
+      container.dataset.focusedBuilding = tileKey;
+
+      if (startCameraLerp) {
+        if (!focusLerpTarget) {
+          focusLerpTarget = new THREE.Vector3(centerX, 0, centerZ);
+        } else {
+          focusLerpTarget.set(centerX, 0, centerZ);
+        }
+        isFocusLerping = true;
+      }
+    };
+    syncFocusRef.current = syncBuildingFocusTarget;
 
     let previewMesh: THREE.Group | null = null;
     let previewToolId: TileType | ToolId | null = null;
@@ -2194,10 +2270,19 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           ? stateRef.current.selectedTile
           : null
       );
+      syncBuildingFocusTarget(
+        stateRef.current.mode === 'playing'
+          ? focusedTileCoordsRef.current
+          : null,
+        false
+      );
     };
 
     sceneRebuildRef.current = rebuildSceneTiles;
     rebuildSceneTiles(stateRef.current.grid, stateRef.current.season);
+    if (stateRef.current.mode === 'playing' && focusedTileCoordsRef.current) {
+      syncBuildingFocusTarget(focusedTileCoordsRef.current, true);
+    }
     controls.update();
     camera.updateMatrixWorld();
 
@@ -2448,12 +2533,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     let contextLostFallbackTimer: number | null = null;
 
     let lastWasPortrait = initW < initH;
-    const resizeObserver = new ResizeObserver((entries) => {
+    const applyViewportSize = (rawW: number, rawH: number) => {
       if (isDisposed || isContextLost || fallbackActive) return;
-      const latest = entries[entries.length - 1];
-      if (!latest) return;
-      const rawW = latest.contentRect.width;
-      const rawH = latest.contentRect.height;
       if (rawW <= 0 || rawH <= 0) return;
 
       cancelAnimationFrame(resizeRafId);
@@ -2472,8 +2553,23 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           controls.update();
         }
       });
-    });
-    resizeObserver.observe(container);
+    };
+
+    let resizeObserver: ResizeObserver | null = null;
+    const onWindowResizeFallback = () => {
+      const r = container.getBoundingClientRect();
+      applyViewportSize(r.width || window.innerWidth, r.height || window.innerHeight);
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        const latest = entries[entries.length - 1];
+        if (!latest) return;
+        applyViewportSize(latest.contentRect.width, latest.contentRect.height);
+      });
+      resizeObserver.observe(container);
+    } else {
+      window.addEventListener('resize', onWindowResizeFallback);
+    }
 
     const clock = new THREE.Clock();
     let titleOrbitAngle = 0.55;
@@ -2514,7 +2610,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       clearContextLostTimer();
-      resizeObserver.disconnect();
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', onWindowResizeFallback);
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
@@ -2868,6 +2965,20 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           .set(-forward.z, 0, forward.x)
           .normalize();
 
+        const anyWasdPan =
+          keysPressed.has('KeyW') ||
+          keysPressed.has('ArrowUp') ||
+          keysPressed.has('KeyS') ||
+          keysPressed.has('ArrowDown') ||
+          keysPressed.has('KeyA') ||
+          keysPressed.has('ArrowLeft') ||
+          keysPressed.has('KeyD') ||
+          keysPressed.has('ArrowRight');
+        if (anyWasdPan && isFocusLerping) {
+          isFocusLerping = false;
+          focusLerpTarget = null;
+        }
+
         if (keysPressed.has('KeyW') || keysPressed.has('ArrowUp')) {
           camera.position.addScaledVector(forward, panSpeed);
           controls.target.addScaledVector(forward, panSpeed);
@@ -2883,6 +2994,22 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         if (keysPressed.has('KeyD') || keysPressed.has('ArrowRight')) {
           camera.position.addScaledVector(right, panSpeed);
           controls.target.addScaledVector(right, panSpeed);
+        }
+
+        if (isFocusLerping && focusLerpTarget) {
+          const lerpAlpha = 1 - Math.exp(-6.5 * dt);
+          _scratchVec3
+            .copy(controls.target)
+            .lerp(focusLerpTarget, lerpAlpha)
+            .sub(controls.target);
+          controls.target.add(_scratchVec3);
+          camera.position.add(_scratchVec3);
+          if (controls.target.distanceToSquared(focusLerpTarget) < 0.0025) {
+            _scratchVec3.copy(focusLerpTarget).sub(controls.target);
+            controls.target.add(_scratchVec3);
+            camera.position.add(_scratchVec3);
+            isFocusLerping = false;
+          }
         }
 
         if (cameraTrauma > 0.001) {
@@ -3152,6 +3279,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         }
       }
 
+      // EA02: Pin định vị công trình 3D từ Bảng Cố Vấn xoay & nhấp nhô mượt mà
+      if (buildingLocatorPin.group.visible) {
+        buildingLocatorPin.group.position.y =
+          locatorPinBaseY + Math.sin(weatherAnimClock * 4) * 0.15;
+        buildingLocatorPin.group.rotation.y += dt * 2.2;
+      }
+
       // Nhả khói công nghiệp nhẹ từ ống khói các nhà máy `ind_factory` đang vận hành
       if (
         currentState.mode === 'playing' &&
@@ -3324,8 +3458,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         rr.mat.dispose();
       }
       envRenderTarget.dispose();
+      buildingLocatorPin.dispose();
+      scene.remove(buildingLocatorPin.group);
 
-      resizeObserver.disconnect();
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      } else {
+        window.removeEventListener('resize', onWindowResizeFallback);
+      }
+      controls.removeEventListener('start', onControlsUserStart);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);

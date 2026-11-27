@@ -25,11 +25,14 @@ import {
   BankDeposit,
   BankLoan,
   CityGameState,
+  CityLevel,
+  CreditLimitInfo,
   DifficultyLevel,
   EntityLedgerRecord,
   InterRegionTradeRoute,
   LaborTierCounts,
   LedgerEntry,
+  LoanEligibilityResult,
   MacroMetrics,
   MacroPolicies,
   MonthlyCitEntry,
@@ -2319,6 +2322,223 @@ export function getCreditRatingByPci(pci: number): {
   return { grade: 'C', label: 'Rủi ro cao (Lãi suất phạt)', ratePercent: 2.2 };
 }
 
+export function getDebtCapSpecByCityLevel(level: CityLevel | number): {
+  baseDebtCap: number;
+  maxActiveLoans: number;
+} {
+  switch (level) {
+    case 1:
+      return { baseDebtCap: 60, maxActiveLoans: 2 };
+    case 2:
+      return { baseDebtCap: 150, maxActiveLoans: 3 };
+    case 3:
+      return { baseDebtCap: 300, maxActiveLoans: 4 };
+    case 4:
+      return { baseDebtCap: 500, maxActiveLoans: 5 };
+    case 5:
+    default:
+      return level >= 5
+        ? { baseDebtCap: 800, maxActiveLoans: 6 }
+        : { baseDebtCap: 60, maxActiveLoans: 2 };
+  }
+}
+
+export function getPciDebtMultiplier(pci: number): number {
+  if (pci >= 75) return 1.0;
+  if (pci >= 55) return 0.75;
+  return 0.45;
+}
+
+export function calculateMonthlyDebtService(loans: BankLoan[]): number {
+  let total = 0;
+  for (const loan of loans) {
+    if (!loan || loan.remainingPrincipal <= 0) continue;
+    const interest = loan.remainingPrincipal * (loan.monthlyRatePercent / 100);
+    const principalPayment =
+      loan.remainingMonths <= 1
+        ? loan.remainingPrincipal
+        : Math.min(
+            loan.remainingPrincipal,
+            loan.principal / Math.max(1, loan.totalMonths)
+          );
+    total += principalPayment + interest;
+  }
+  return Number(total.toFixed(4));
+}
+
+export function getConstructionSurchargePercent(
+  totalDebt: number,
+  effectiveDebtCap: number
+): number {
+  if (totalDebt <= 0) return 0;
+  const ratio = totalDebt / Math.max(1, effectiveDebtCap);
+  if (ratio > 0.9) return 15;
+  if (ratio > 0.7) return 8;
+  return 0;
+}
+
+export function getSteppedLoanInterestRate(
+  pci: number,
+  activeLoanCount: number
+): {
+  baseRatePercent: number;
+  steppedPenaltyPercent: number;
+  effectiveRatePercent: number;
+} {
+  const baseRatePercent = getLoanInterestRateByPci(pci);
+  const steppedPenaltyPercent =
+    activeLoanCount >= 2
+      ? Number(((activeLoanCount - 1) * 0.2).toFixed(2))
+      : 0;
+  return {
+    baseRatePercent,
+    steppedPenaltyPercent,
+    effectiveRatePercent: Number(
+      (baseRatePercent + steppedPenaltyPercent).toFixed(2)
+    ),
+  };
+}
+
+export function getCreditLimitInfo(state: CityGameState): CreditLimitInfo {
+  const cityLevel = (state.cityLevel ?? 1) as CityLevel;
+  const pci = state.metrics?.pci ?? 50;
+  const { baseDebtCap, maxActiveLoans } = getDebtCapSpecByCityLevel(cityLevel);
+  const pciMultiplier = getPciDebtMultiplier(pci);
+  const effectiveDebtCap = Math.floor(baseDebtCap * pciMultiplier);
+  const loans = state.loans ?? [];
+  const activeLoanCount = loans.length;
+  const totalDebt = Number(
+    loans.reduce((sum, l) => sum + Math.max(0, l.remainingPrincipal ?? 0), 0).toFixed(4)
+  );
+  const remainingBorrowCapacity = Number(
+    Math.max(0, effectiveDebtCap - totalDebt).toFixed(4)
+  );
+  const debtRatio = Number(
+    (totalDebt / Math.max(1, effectiveDebtCap)).toFixed(4)
+  );
+  const grossMonthlyTaxRevenue = Number(
+    Math.max(0, state.metrics?.monthlyRevenue ?? 0).toFixed(4)
+  );
+  const monthlyDebtService = calculateMonthlyDebtService(loans);
+  const maxAllowedDebtService = Number(
+    (grossMonthlyTaxRevenue * 0.45).toFixed(4)
+  );
+  const dsrRatioPercent =
+    grossMonthlyTaxRevenue > 0
+      ? Number(((monthlyDebtService / grossMonthlyTaxRevenue) * 100).toFixed(1))
+      : monthlyDebtService > 0
+      ? 999
+      : 0;
+
+  const rateInfo = getSteppedLoanInterestRate(pci, activeLoanCount);
+  const constructionSurchargePercent = getConstructionSurchargePercent(
+    totalDebt,
+    effectiveDebtCap
+  );
+
+  return {
+    cityLevel,
+    pci,
+    baseDebtCap,
+    pciMultiplier,
+    effectiveDebtCap,
+    maxActiveLoans,
+    totalDebt,
+    activeLoanCount,
+    remainingBorrowCapacity,
+    debtRatio,
+    grossMonthlyTaxRevenue,
+    monthlyDebtService,
+    maxAllowedDebtService,
+    dsrRatioPercent,
+    baseMonthlyRatePercent: rateInfo.baseRatePercent,
+    nextLoanRatePercent: rateInfo.effectiveRatePercent,
+    steppedRatePenaltyPercent: rateInfo.steppedPenaltyPercent,
+    constructionSurchargePercent,
+    needsRestructuring: activeLoanCount > maxActiveLoans,
+  };
+}
+
+export function evaluateNewLoanEligibility(
+  state: CityGameState,
+  amount: number,
+  months: 6 | 12,
+  bypassLevelLock = false
+): LoanEligibilityResult {
+  const credit = getCreditLimitInfo(state);
+  const newMonthlyPayment =
+    amount > 0
+      ? Number(
+          (
+            amount / months +
+            amount * (credit.nextLoanRatePercent / 100)
+          ).toFixed(4)
+        )
+      : 0;
+  const projectedDebtService = Number(
+    (credit.monthlyDebtService + newMonthlyPayment).toFixed(4)
+  );
+
+  if (!bypassLevelLock && credit.cityLevel < 2) {
+    return {
+      allowed: false,
+      reason: 'Ngân hàng Đô thị mở khóa từ City Level 2 (150 dân).',
+      effectiveRatePercent: credit.nextLoanRatePercent,
+      newMonthlyPayment,
+      projectedDebtService,
+    };
+  }
+  if (amount <= 0) {
+    return {
+      allowed: false,
+      reason: 'Số tiền vay không hợp lệ.',
+      effectiveRatePercent: credit.nextLoanRatePercent,
+      newMonthlyPayment,
+      projectedDebtService,
+    };
+  }
+  if (credit.activeLoanCount >= credit.maxActiveLoans) {
+    return {
+      allowed: false,
+      reason: credit.needsRestructuring
+        ? `Đang có ${credit.activeLoanCount}/${credit.maxActiveLoans} khoản vay (save cũ) — Vui lòng Tái cơ cấu & Giãn nợ trước.`
+        : `Đã đạt trần ${credit.activeLoanCount}/${credit.maxActiveLoans} khoản vay tối đa của Level ${credit.cityLevel}.`,
+      effectiveRatePercent: credit.nextLoanRatePercent,
+      newMonthlyPayment,
+      projectedDebtService,
+    };
+  }
+  if (
+    credit.totalDebt >= credit.effectiveDebtCap ||
+    credit.totalDebt + amount > credit.effectiveDebtCap + 0.0001
+  ) {
+    return {
+      allowed: false,
+      reason: `Vượt trần nợ hiệu lực ${formatVnd(credit.effectiveDebtCap, true)} (Dư nợ hiện tại: ${formatVnd(credit.totalDebt, true)}).`,
+      effectiveRatePercent: credit.nextLoanRatePercent,
+      newMonthlyPayment,
+      projectedDebtService,
+    };
+  }
+  if (projectedDebtService > credit.maxAllowedDebtService + 0.0001) {
+    return {
+      allowed: false,
+      reason: `Khóa DSR 45%: Trả nợ (${formatVnd(projectedDebtService, true)}/th) vượt ngưỡng 45% thu ngân sách (${formatVnd(credit.maxAllowedDebtService, true)}/th).`,
+      effectiveRatePercent: credit.nextLoanRatePercent,
+      newMonthlyPayment,
+      projectedDebtService,
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: null,
+    effectiveRatePercent: credit.nextLoanRatePercent,
+    newMonthlyPayment,
+    projectedDebtService,
+  };
+}
+
 export interface BankOperationResult {
   nextState: CityGameState;
   success: boolean;
@@ -2331,22 +2551,24 @@ export function takeBankLoan(
   months: 6 | 12,
   bypassLevelLock = false
 ): BankOperationResult {
-  if (!bypassLevelLock && (state.cityLevel ?? 1) < 2) {
+  const eligibility = evaluateNewLoanEligibility(
+    state,
+    amount,
+    months,
+    bypassLevelLock
+  );
+  if (!eligibility.allowed) {
     return {
-      nextState: state,
+      nextState: {
+        ...state,
+        lastEventBanner: `🔒 Không thể giải ngân khoản vay: ${eligibility.reason}`,
+      },
       success: false,
-      message: 'Ngân hàng Đô thị mở khóa từ City Level 2 (150 dân).',
-    };
-  }
-  if (amount <= 0) {
-    return {
-      nextState: state,
-      success: false,
-      message: 'Số tiền vay không hợp lệ.',
+      message: eligibility.reason ?? 'Không đủ điều kiện vay vốn.',
     };
   }
 
-  const ratePercent = getLoanInterestRateByPci(state.metrics.pci);
+  const ratePercent = eligibility.effectiveRatePercent;
   const newLoan: BankLoan = {
     id: `LOAN-Y${state.year}-M${state.month}-D${state.day}-${((state.loans?.length ?? 0) + 1)}-${Date.now().toString(36).slice(-3)}`,
     principal: amount,
@@ -2408,6 +2630,88 @@ export function takeBankLoan(
     },
     success: true,
     message: `Đã vay +${formatVnd(amount, true)} thành công`,
+  };
+}
+
+export function restructureAllLoans(
+  state: CityGameState
+): BankOperationResult {
+  const existingLoans = state.loans ?? [];
+  const creditInfo = getCreditLimitInfo(state);
+  if (existingLoans.length <= creditInfo.maxActiveLoans) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Số khoản vay hiện tại chưa vượt quá giới hạn tối đa để tái cơ cấu.',
+    };
+  }
+
+  const consolidatedPrincipal = Number(
+    existingLoans
+      .reduce((sum, l) => sum + Math.max(0, l.remainingPrincipal ?? 0), 0)
+      .toFixed(4)
+  );
+  if (consolidatedPrincipal <= 0) {
+    return {
+      nextState: {
+        ...state,
+        loans: [],
+      },
+      success: true,
+      message: 'Đã xóa các khoản vay có dư nợ bằng 0.',
+    };
+  }
+
+  const baseRate = getLoanInterestRateByPci(state.metrics.pci);
+  const consolidatedLoan: BankLoan = {
+    id: `LOAN-RESTRUCT-Y${state.year}-M${state.month}-D${state.day}-${Date.now().toString(36).slice(-3)}`,
+    principal: consolidatedPrincipal,
+    remainingPrincipal: consolidatedPrincipal,
+    monthlyRatePercent: baseRate,
+    totalMonths: 24,
+    remainingMonths: 24,
+  };
+
+  const entry: LedgerEntry = {
+    id: `BANK-RESTRUCT-${consolidatedLoan.id}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: `Ngân hàng Đô thị: Tái cơ cấu & giãn nợ ${existingLoans.length} khoản vay thành 1 khoản 24 tháng (${formatVnd(consolidatedPrincipal, true)} · ${baseRate}%/tháng)`,
+    totalRevenue: 0,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: 0,
+    buildingMaintenanceCost: 0,
+    infraMaintenanceCost: 0,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: 0,
+    monthlyBankNet: 0,
+    netIncome: 0,
+    treasuryAfter: state.treasury,
+    roadAndDrainageTileCount: 0,
+    activeEntityCount: 1,
+    entityBreakdown: [],
+  };
+  const nextGlobalLedger = [...(state.globalLedger ?? []), entry].slice(-60);
+  GlobalLedger.length = 0;
+  GlobalLedger.push(...nextGlobalLedger);
+
+  const nextState: CityGameState = {
+    ...state,
+    loans: [consolidatedLoan],
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `🏦 Đã Tái Cơ Cấu & Giãn Nợ ${existingLoans.length} khoản vay thành 1 hợp đồng 24 tháng (${formatVnd(consolidatedPrincipal, true)} · ${baseRate}%/tháng)${consolidatedPrincipal >= creditInfo.effectiveDebtCap ? ' · Khóa vay mới do dư nợ vẫn chạm trần tín dụng.' : '.'}`,
+  };
+
+  return {
+    nextState,
+    success: true,
+    message: `Đã gộp ${existingLoans.length} khoản vay thành 1 khoản 24 tháng`,
   };
 }
 

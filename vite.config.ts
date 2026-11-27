@@ -1,3 +1,4 @@
+import legacy from '@vitejs/plugin-legacy';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -5,7 +6,19 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      legacy({
+        targets: ['ios >= 10', 'safari >= 10'],
+        renderLegacyChunks: true,
+        modernPolyfills: true,
+      }),
+    ],
+    build: {
+      target: 'es2015',
+      cssTarget: 'safari10',
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

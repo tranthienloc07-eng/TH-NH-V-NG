@@ -20,7 +20,12 @@ import {
   isToolUnlockedAtLevel,
   TILE_LABELS,
 } from './constants';
-import { calculateMacroEconomy, calculateRegionalTradeSummary, GlobalLedger } from './economy';
+import {
+  calculateMacroEconomy,
+  calculateRegionalTradeSummary,
+  getCreditLimitInfo,
+  GlobalLedger,
+} from './economy';
 import {
   BankLoan,
   CityGameState,
@@ -1095,7 +1100,9 @@ export function applyToolToTile(
         effectType: 'error',
       };
     }
-    const cost = 0.015;
+    const creditInfo = getCreditLimitInfo(state);
+    const inflationMult = 1 + creditInfo.constructionSurchargePercent / 100;
+    const cost = Number((0.015 * inflationMult).toFixed(4));
     if (state.treasury < cost) {
       return {
         nextState: {
@@ -1462,7 +1469,16 @@ export function applyToolToTile(
     };
   }
 
-  let totalCost = spec.costBillion + bridgeSurcharge;
+  const creditInfo = getCreditLimitInfo(state);
+  const inflationSurchargePercent = creditInfo.constructionSurchargePercent;
+  const inflationMult = 1 + inflationSurchargePercent / 100;
+  let totalCost = Number(
+    ((spec.costBillion + bridgeSurcharge) * inflationMult).toFixed(4)
+  );
+  const inflationNote =
+    inflationSurchargePercent > 0
+      ? ` · Lạm phát tín dụng (+${inflationSurchargePercent}% chi phí xây)`
+      : '';
   const wasReservedPublicLand = Boolean(tile.isReservedPublicLand);
   const preBuildLandValue = tile.landValue;
   let reservedDiscountNote = '';
@@ -1500,7 +1516,10 @@ export function applyToolToTile(
 
   if (isRoadTile(targetType)) {
     const snapInfo = detectRoadProximitySnap(nextGrid, x, z, targetType);
-    const extraSnapCost = snapInfo.snappedGapTiles.length * spec.costBillion;
+    const inflatedUnitRoadCost = Number(
+      (spec.costBillion * inflationMult).toFixed(4)
+    );
+    const extraSnapCost = snapInfo.snappedGapTiles.length * inflatedUnitRoadCost;
     if (state.treasury < totalCost + extraSnapCost) {
       if (state.treasury < totalCost) {
         return {
@@ -1524,7 +1543,7 @@ export function applyToolToTile(
           initializeTileWithSpec(gapTile, targetType, nextSeq++);
           gapTile.isReservedPublicLand = false;
           gapTile.reservedCostPaid = undefined;
-          totalCost += spec.costBillion;
+          totalCost = Number((totalCost + inflatedUnitRoadCost).toFixed(4));
         }
         snapMessage = ` · Tự động bắt dính nối liền ${snapInfo.snappedGapTiles.length} ô đường tạo ${snapInfo.junctionLabel}`;
       }
@@ -1590,7 +1609,7 @@ export function applyToolToTile(
     year: state.year,
     season: state.season,
     entryType: 'daily_build',
-    summary: `Khởi công ${tile.customName ?? TILE_LABELS[targetType]} (${tile.instanceId}) tại (${x + 1}, ${z + 1})${landUseNote}${reservedDiscountNote}`,
+    summary: `Khởi công ${tile.customName ?? TILE_LABELS[targetType]} (${tile.instanceId}) tại (${x + 1}, ${z + 1})${landUseNote}${reservedDiscountNote}${inflationNote}`,
     totalRevenue: landUseRevenue,
     totalTaxCIT: 0,
     totalTaxPIT: 0,
