@@ -13,8 +13,54 @@ import {
   ToolId,
   ToolMetadata,
   TradeResourceType,
+  VehicleType,
   WealthLevel,
 } from './types';
+
+export interface VehicleKindSpec {
+  kind: VehicleType;
+  weightPercent: number;
+  speedMultiplier: number;
+  laneOffset: number;
+  label: string;
+}
+
+export const VEHICLE_MIX_SPEC: Record<VehicleType, VehicleKindSpec> = {
+  motorbike: {
+    kind: 'motorbike',
+    weightPercent: 48,
+    speedMultiplier: 1.15,
+    laneOffset: 0.78,
+    label: 'Xe Máy',
+  },
+  car: {
+    kind: 'car',
+    weightPercent: 28,
+    speedMultiplier: 1.0,
+    laneOffset: 0.48,
+    label: 'Ô Tô Con',
+  },
+  bus: {
+    kind: 'bus',
+    weightPercent: 12,
+    speedMultiplier: 0.82,
+    laneOffset: 0.48,
+    label: 'Xe Buýt',
+  },
+  truck: {
+    kind: 'truck',
+    weightPercent: 12,
+    speedMultiplier: 0.75,
+    laneOffset: 0.48,
+    label: 'Xe Tải',
+  },
+};
+
+export const FLAG_BOULEVARD_UPGRADE_COST_BILLION = 0.03;
+export const FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION = 0.004;
+export const FLAG_BOULEVARD_HAPPINESS_PER_TILE = 0.5;
+export const FLAG_BOULEVARD_HAPPINESS_MAX = 10;
+export const FLAG_BOULEVARD_MIN_CLUSTER_FOR_PCI = 6;
 
 // Bản đồ chi tiết 18x18 ô cho mỗi thành phố, tối đa 5 vùng đô thị liên kết
 export const GRID_SIZE = 18;
@@ -1293,6 +1339,167 @@ export function generateDefaultBuildingIdentity(
     DEFAULT_CUSTOM_NAME_PREFIX[targetType] ?? TILE_LABELS[targetType];
   const customName = `${prefix} #${safeSeq}`;
   return { instanceId, customName };
+}
+
+const NM01_NAME_POOLS: Partial<Record<TileType, { prefixes: string[]; suffixes: string[] }>> = {
+  res_low: {
+    prefixes: ['Nhà Phố', 'Tổ Ấm', 'Nhà Ống', 'Hẻm Nhỏ'],
+    suffixes: ['An Hòa', 'Bình Minh', 'Phố Cổ', 'Lộc Phát', 'Hòa Bình', 'Ngọc Lan', 'Thanh Xuân', 'Tân Định'],
+  },
+  res_mid: {
+    prefixes: ['Chung Cư Mini', 'Khu Căn Hộ', 'Cư Xá', 'Tòa Nhà'],
+    suffixes: ['An Cư', 'Hạnh Phúc', 'Phú Mỹ', 'Thủ Thiêm', 'Bình An', 'Hưng Thịnh', 'Sông Xanh', 'Ánh Dương'],
+  },
+  res_high: {
+    prefixes: ['Tháp Căn Hộ', 'Khu Đô Thị', 'Cao Ốc', 'Tòa Tháp'],
+    suffixes: ['Thịnh Vượng', 'Hoàng Kim', 'Bạch Đằng', 'Tân Cảng', 'Phú Quý', 'Vạn Phúc', 'Ngọc Viễn Đông', 'Ánh Sao'],
+  },
+  com_street: {
+    prefixes: ['Phở Gia Truyền', 'Cà Phê Vỉa Hè', 'Bún Bò Huế', 'Tiệm Tạp Hóa', 'Cơm Tấm', 'Bánh Mì', 'Điểm Tâm Sáng', 'Hiệu Thuốc'],
+    suffixes: ['Ba Đời', 'Cô Tư', 'Sài Gòn', 'Hà Nội', 'Hùng Vương', 'Bình Dân', 'Ngõ Nhỏ', 'Hương Quê'],
+  },
+  com_market: {
+    prefixes: ['Chợ Truyền Thống', 'Chợ Dân Sinh', 'Chợ Đầu Mối', 'Chợ Phiên'],
+    suffixes: ['Bến Thành', 'Bình Tây', 'Đông Ba', 'Bà Chiểu', 'Cầu Muối', 'Tân Định', 'An Đông', 'Hòa Bình'],
+  },
+  com_mall: {
+    prefixes: ['Trung Tâm Thương Mại', 'Siêu Thị Tổng Hợp', 'Tổ Hợp Mua Sắm', 'Trung Tâm Plaza'],
+    suffixes: ['Lạc Việt', 'Thịnh Vượng', 'Sông Hồng', 'Đất Việt', 'Hoàng Gia', 'Tân Cảng', 'Đông Dương', 'Đại Nam'],
+  },
+  com_office: {
+    prefixes: ['Tháp Tài Chính', 'Cao Ốc Văn Phòng', 'Trung Tâm Giao Dịch', 'Tòa Nhà Kinh Doanh'],
+    suffixes: ['Thăng Long', 'Việt Capital', 'Bến Nghé', 'Sài Gòn Centre', 'Đông Á', 'Lạc Hồng', 'Phú Mỹ Hưng', 'Bạch Đằng'],
+  },
+  agr_farm: {
+    prefixes: ['Nông Trại Xanh', 'Vườn Cây Ăn Trái', 'Trang Trại Nông Sản', 'Hợp Tác Xã Nông Nghiệp'],
+    suffixes: ['Phù Sa', 'Đồng Tháp Mười', 'Cửu Long', 'Tam Nông', 'Vĩnh Long', 'Miệt Vườn', 'Tây Đô', 'Hậu Giang'],
+  },
+  ind_food: {
+    prefixes: ['Xưởng Thực Phẩm', 'Nhà Máy Chế Biến', 'Cơ Sở Đóng Gói', 'Xí Nghiệp Nông Sản'],
+    suffixes: ['Hương Việt', 'Đồng Xanh', 'An Toàn', 'Sông Tiền', 'Phù Sa', 'Cửu Long', 'Tinh Hoa', 'Thịnh Phát'],
+  },
+  ind_factory: {
+    prefixes: ['Nhà Máy Sản Xuất', 'Xí Nghiệp Cơ Khí', 'Khu Xưởng Công Nghiệp', 'Xí Nghiệp Chế Tạo'],
+    suffixes: ['Thống Nhất', 'Đại Việt', 'Tân Tạo', 'Sóng Thần', 'Hòa Phát', 'Minh Long', 'Trường Hải', 'Bình Dương'],
+  },
+  ind_fdi: {
+    prefixes: ['Tổ Hợp Bán Dẫn', 'Trung Tâm R&D FDI', 'Nhà Máy Công Nghệ Cao', 'Tập Đoàn Điện Tử'],
+    suffixes: ['Saigon Hi-Tech', 'Bắc Ninh Tech', 'Việt-Nhật', 'Đông Nam Á', 'Quantum VN', 'Silicon Delta', 'FDI Future', 'Hòa Lạc'],
+  },
+  pub_admin: {
+    prefixes: ['UBND', 'Trung Tâm Hành Chính', 'Trụ Sở Hành Chính Công'],
+    suffixes: ['Trung Tâm', 'Bình Thạnh', 'Hoàn Kiếm', 'Hải Châu', 'Ninh Kiều', 'Thủ Đức'],
+  },
+  pub_hospital: {
+    prefixes: ['Bệnh Viện Công Lập', 'Bệnh Viện Đa Khoa'],
+    suffixes: ['Chợ Rẫy Mới', 'Bạch Mai Mới', 'Nhân Dân', 'Thống Nhất', 'Trung Ương', 'Hữu Nghị'],
+  },
+  priv_hospital: {
+    prefixes: ['Bệnh Viện Quốc Tế', 'Trung Tâm Y Khoa'],
+    suffixes: ['Hạnh Phúc', 'Phương Đông', 'Hoàn Mỹ', 'An Sinh', 'Việt Pháp', 'Tâm Anh'],
+  },
+  pub_school: {
+    prefixes: ['Trường Phổ Thông', 'Trường Công Lập'],
+    suffixes: ['Lê Quý Đôn', 'Nguyễn Thị Minh Khai', 'Chu Văn An', 'Trần Phú', 'Nguyễn Du', 'Lý Tự Trọng'],
+  },
+  priv_school: {
+    prefixes: ['Trường Quốc Tế', 'Học Viện Tư Thục'],
+    suffixes: ['Á Châu', 'Việt Úc', 'Lạc Hồng', 'Nam Sài Gòn', 'Thịnh Vượng', 'Ngôi Sao'],
+  },
+  pub_edu_med: {
+    prefixes: ['Tổ Hợp Y Tế & Đại Học'],
+    suffixes: ['Quốc Gia', 'Y Dược', 'Thịnh Vượng', 'Đông Đô'],
+  },
+  pub_security: {
+    prefixes: ['Trạm Công An & PCCC', 'Đội Cảnh Sát PCCC'],
+    suffixes: ['Khu Phố Đông', 'Trung Tâm', 'Ven Sông', 'Khu Công Nghiệp', 'Cửa Ngõ', 'Bình An'],
+  },
+  util_power_water: {
+    prefixes: ['Trạm Điện & Thủy Lợi', 'Nhà Máy Điện Nước'],
+    suffixes: ['Sông Hồng', 'Đồng Nai', 'Bình An', 'Thủ Đức', 'Phú Mỹ', 'Hòa Bình'],
+  },
+  showbiz_stadium: {
+    prefixes: ['Tổ Hợp Showbiz', 'Sân Vận Động & Nhà Hát'],
+    suffixes: ['Mỹ Đình Mới', 'Thống Nhất', 'Ánh Dương', 'Sao Việt', 'Hòa Nhạc Lớn'],
+  },
+  road_alley: {
+    prefixes: ['Hẻm Dân Sinh'],
+    suffixes: ['Bình An', 'Cây Xanh', 'Phố Cũ', 'Yên Tĩnh', 'Hòa Thuận', 'Tân Lập'],
+  },
+  road_urban: {
+    prefixes: ['Đường Đô Thị'],
+    suffixes: ['Lê Lợi', 'Nguyễn Huệ', 'Hai Bà Trưng', 'Trần Hưng Đạo', 'Điện Biên Phủ', 'Pasteur', 'Lý Thường Kiệt', 'Võ Văn Kiệt'],
+  },
+  road_ring: {
+    prefixes: ['Đại Lộ Vành Đai'],
+    suffixes: ['Đông Tây', 'Nam Bắc', 'Thịnh Vượng', 'Phát Triển', 'Liên Khu', 'Công Nghiệp'],
+  },
+  road_highway: {
+    prefixes: ['Cao Tốc Trên Cao'],
+    suffixes: ['Bắc Nam', 'Đông Nam Bộ', 'Liên Vùng', 'Long Thành', 'Trung Lương'],
+  },
+};
+
+export function generateDeterministicVietnameseDisplayName(
+  targetType: TileType,
+  x: number,
+  z: number,
+  seqOrInstanceId?: number | string,
+  elevation?: number,
+  isUpgraded?: boolean,
+  existingNames?: Set<string>
+): string {
+  let numericId = z * GRID_SIZE + x + 1;
+  if (typeof seqOrInstanceId === 'number' && Number.isFinite(seqOrInstanceId)) {
+    numericId = Math.max(1, Math.floor(seqOrInstanceId));
+  } else if (typeof seqOrInstanceId === 'string') {
+    const match = seqOrInstanceId.match(/(\d+)/);
+    if (match) {
+      numericId = Math.max(1, Number(match[1]));
+    }
+  }
+
+  let pool = NM01_NAME_POOLS[targetType];
+  if (targetType === 'agr_farm' && elevation === -1) {
+    pool = {
+      prefixes: isUpgraded
+        ? ['Trang Trại Thủy Sản', 'Hợp Tác Xã Thủy Sản']
+        : ['Bè Cá Nước Ngọt', 'Đầm Thủy Sản', 'Trang Trại Thủy Sản'],
+      suffixes: ['Phù Sa', 'Cửu Long', 'Sông Hậu', 'Tam Nông', 'Vĩnh Long', 'Tây Đô', 'Rạch Giá', 'Cà Mau'],
+    };
+  } else if (targetType === 'agr_farm' && isUpgraded) {
+    pool = {
+      prefixes: ['Nông Trường Xanh', 'Nông Trường Nông Sản'],
+      suffixes: ['Phù Sa', 'Đồng Tháp Mười', 'Cửu Long', 'Tam Nông', 'Vĩnh Long', 'Tây Đô'],
+    };
+  } else if (targetType === 'util_power_water' && isUpgraded) {
+    pool = {
+      prefixes: ['Nhà Máy Điện Nước'],
+      suffixes: ['Sông Hồng', 'Đồng Nai', 'Bình An', 'Thủ Đức', 'Phú Mỹ', 'Hòa Bình'],
+    };
+  }
+
+  if (!pool) {
+    const fallbackPrefix = DEFAULT_CUSTOM_NAME_PREFIX[targetType] ?? TILE_LABELS[targetType];
+    return `${fallbackPrefix} #${numericId}`;
+  }
+
+  const hash = Math.abs((x + 3) * 73856093 ^ (z + 7) * 19349663 ^ numericId * 83492791);
+  const pLen = pool.prefixes.length;
+  const sLen = pool.suffixes.length;
+  const startP = hash % pLen;
+  const startS = Math.floor(hash / pLen) % sLen;
+
+  for (let offset = 0; offset < pLen * sLen; offset++) {
+    const prefix = pool.prefixes[(startP + offset) % pLen];
+    const suffix = pool.suffixes[(startS + Math.floor(offset / pLen) + offset) % sLen];
+    const candidate = `${prefix} ${suffix} #${numericId}`;
+    if (!existingNames || !existingNames.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  return `${pool.prefixes[startP]} ${pool.suffixes[startS]} #${numericId} (${x + 1},${z + 1})`;
 }
 
 // ============================================================================

@@ -25,6 +25,7 @@ export interface TopHudBarProps {
   advisorHudOpen: boolean;
   graphicQuality: GraphicQuality;
   isMuted: boolean;
+  isTouchDevice?: boolean;
   macroPopoverOpen: boolean;
   timeMenuOpen: boolean;
   toolsMenuOpen: boolean;
@@ -67,6 +68,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   advisorHudOpen,
   graphicQuality,
   isMuted,
+  isTouchDevice = false,
   macroPopoverOpen,
   timeMenuOpen,
   toolsMenuOpen,
@@ -468,7 +470,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   className={`${menuItemBase} bg-slate-900/70 hover:bg-slate-800 text-slate-200`}
                 >
                   <span>⏸ Tạm dừng</span>
-                  <span className="text-[10px] text-slate-400">[P]</span>
+                  {!isTouchDevice && (
+                    <span className="hidden lg:inline text-[10px] text-slate-400">[P]</span>
+                  )}
                 </button>
                 {[
                   { label: '1x', ms: 6000, hint: '6s/N' },
@@ -549,7 +553,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
             <span className="sm:hidden" aria-hidden="true">
               📋
             </span>
-            <span className="hidden sm:inline">Báo Cáo [B]</span>
+            <span className="hidden sm:inline">
+              Báo Cáo{!isTouchDevice && <span className="hidden lg:inline"> [B]</span>}
+            </span>
             <span
               data-testid="settlement-unread-badge"
               aria-label="Số báo cáo quyết toán trong sổ cái"
@@ -589,7 +595,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
             <span className="sm:hidden" aria-hidden="true">
               💡
             </span>
-            <span className="hidden sm:inline">Cố Vấn [C]</span>
+            <span className="hidden sm:inline">
+              Cố Vấn{!isTouchDevice && <span className="hidden lg:inline"> [C]</span>}
+            </span>
             <span
               data-testid="advisor-unread-badge"
               className={`absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full border border-white text-[10px] leading-none font-extrabold flex items-center justify-center shadow-md ${
@@ -687,7 +695,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                       : 'bg-slate-900/70 hover:bg-slate-800 text-orange-200'
                   }`}
                 >
-                  <span>🗺 Giá đất [L]</span>
+                  <span>
+                    🗺 Giá đất{!isTouchDevice && <span className="hidden lg:inline"> [L]</span>}
+                  </span>
                   <span className="text-[10px] font-mono opacity-80">
                     {heatmapMode === 'land_value' ? 'BẬT' : 'TẮT'}
                   </span>
@@ -721,7 +731,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   role="menuitem"
                   data-testid="hud-howtoplay-btn"
                   title="Hướng dẫn [?]"
-                  aria-label="Hướng dẫn [?]"
+                  aria-label="Hướng dẫn"
                   onClick={(e) => {
                     e.stopPropagation();
                     e.currentTarget.blur();
@@ -732,7 +742,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   className={`${menuItemBase} bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200`}
                 >
                   <span>❓ Hướng dẫn</span>
-                  <span className="text-[10px] font-mono opacity-80">[?]</span>
+                  {!isTouchDevice && (
+                    <span className="hidden lg:inline text-[10px] font-mono opacity-80">[?]</span>
+                  )}
                 </button>
 
                 <button
@@ -753,7 +765,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   type="button"
                   role="menuitem"
                   data-testid="hud-mute-btn"
-                  aria-label={isMuted ? 'Bật âm thanh [M]' : 'Tắt âm thanh [M]'}
+                  aria-label={isMuted ? 'Bật âm thanh' : 'Tắt âm thanh'}
                   onClick={(e) => {
                     e.stopPropagation();
                     e.currentTarget.blur();
@@ -763,7 +775,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   className={`${menuItemBase} bg-slate-900/70 hover:bg-slate-800 text-slate-200`}
                 >
                   <span>{isMuted ? '🔇 Bật âm thanh' : '🔊 Tắt âm thanh'}</span>
-                  <span className="text-[10px] font-mono opacity-80">[M]</span>
+                  {!isTouchDevice && (
+                    <span className="hidden lg:inline text-[10px] font-mono opacity-80">[M]</span>
+                  )}
                 </button>
               </div>
             )}

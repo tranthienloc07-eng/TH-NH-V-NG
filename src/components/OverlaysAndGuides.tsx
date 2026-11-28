@@ -7,7 +7,9 @@ import {
   detectRoadProximitySnap,
   EXPANSION_POP_TARGET,
   EXPANSION_TREASURY_TARGET,
+  FLAG_BOULEVARD_UPGRADE_COST_BILLION,
   formatVnd,
+  getConnectedRoadUrbanFlagUpgradeCandidates,
   getRegionName,
   getTileDetailedReport,
   getTileUpgradeInfo,
@@ -111,8 +113,15 @@ export const BuildingHoverTooltip: React.FC<{
 
       <div className="flex items-center justify-between gap-1.5">
         <div className="text-xs font-bold text-amber-300 truncate">
-          {built && tile.customName ? tile.customName : TILE_LABELS[tile.type]}
+          {built
+            ? tile.displayName ?? tile.customName ?? TILE_LABELS[tile.type]
+            : TILE_LABELS[tile.type]}
         </div>
+        {built && tile.isFlagBoulevard && (
+          <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-rose-600/35 border border-amber-400/70 text-amber-200 shrink-0">
+            [Đường Cờ Tổ Quốc]
+          </span>
+        )}
         {built && tile.isUpgraded && (
           <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 shrink-0">
             [Đã nâng cấp]
@@ -125,7 +134,7 @@ export const BuildingHoverTooltip: React.FC<{
         )}
       </div>
 
-      {built && tile.customName && (
+      {built && (tile.displayName || tile.customName) && (
         <div className="text-[10px] text-slate-400 truncate">
           {TILE_LABELS[tile.type]}
         </div>
@@ -186,6 +195,8 @@ interface BuildingContextMenuProps {
   ) => void;
   onApplyToolOnTile: (x: number, z: number, tool: ToolId) => void;
   onUpgradeTile?: (x: number, z: number) => void;
+  onUpgradeFlagBoulevard?: (x: number, z: number) => void;
+  onUpgradeConnectedFlagBoulevard?: (x: number, z: number) => void;
   onUnreservePublicLand?: (x: number, z: number) => void;
   onMortgageReservedLand?: (x: number, z: number) => void;
   onRenameBuilding?: (x: number, z: number, newName: string) => void;
@@ -199,6 +210,8 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   onUpdatePolicy,
   onApplyToolOnTile,
   onUpgradeTile,
+  onUpgradeFlagBoulevard,
+  onUpgradeConnectedFlagBoulevard,
   onUnreservePublicLand,
   onMortgageReservedLand,
   onRenameBuilding,
@@ -238,6 +251,15 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
     gameState.difficulty
   );
   const upgradeInfo = getTileUpgradeInfo(tile, gameState.metrics.pci);
+  const displayBuildingName = report.displayName ?? report.customName;
+  const connectedFlagCandidates =
+    tile.type === 'road_urban' && !report.isUnderConstruction
+      ? getConnectedRoadUrbanFlagUpgradeCandidates(
+          gameState.grid,
+          tile.x,
+          tile.z
+        )
+      : [];
 
   const stopMenuEvent = (e: React.SyntheticEvent) => {
     e.stopPropagation();
@@ -247,7 +269,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
     <div
       role="dialog"
       data-testid="building-context-menu"
-      aria-label={`Menu chi tiết công trình ${report.customName}`}
+      aria-label={`Menu chi tiết công trình ${displayBuildingName}`}
       onMouseMove={stopMenuEvent}
       onMouseOver={stopMenuEvent}
       onClick={stopMenuEvent}
@@ -301,19 +323,20 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                 data-testid="context-custom-name"
                 className="text-xs sm:text-sm font-extrabold text-amber-300 truncate max-w-[180px] sm:max-w-[240px]"
               >
-                {report.customName}
+                {displayBuildingName}
               </h3>
               {isBuiltStructure(tile.type) && onRenameBuilding && (
                 <button
                   type="button"
+                  data-testid="context-rename-btn"
                   aria-label="Đổi tên công trình"
                   onClick={() => {
-                    setNameDraft(report.customName);
+                    setNameDraft(displayBuildingName);
                     setEditingName(true);
                   }}
                   className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[9px] font-semibold text-slate-300 hover:text-amber-300 cursor-pointer shrink-0"
                 >
-                  Đổi tên
+                  ✎ Đổi tên
                 </button>
               )}
             </div>
@@ -322,6 +345,15 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
           <span className="text-[10px] text-slate-400 whitespace-nowrap">
             Ô ({tile.x + 1},{tile.z + 1}) · {report.title}
           </span>
+
+          {tile.isFlagBoulevard && (
+            <span
+              data-testid="context-flag-boulevard-badge"
+              className="rounded bg-rose-600/30 border border-amber-400/70 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200 whitespace-nowrap"
+            >
+              [Đường Cờ Tổ Quốc]
+            </span>
+          )}
 
           {tile.isUpgraded && (
             <span
@@ -828,6 +860,89 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                   <div className="text-[10px] text-amber-300">
                     ⏳ Hoàn thành thi công để mở nâng cấp
                   </div>
+                )}
+              </div>
+            )}
+
+            {/* GV12: Trang trí Đường Cờ Tổ Quốc (chỉ dành cho road_urban đã hoàn thiện) */}
+            {tile.type === 'road_urban' && (
+              <div className="rounded-lg bg-[#0d1824] border border-amber-400/50 p-1.5 space-y-1">
+                {report.isUnderConstruction ? (
+                  <div className="text-[10px] text-amber-300">
+                    ⏳ Hoàn thành thi công để mở trang trí Đường Cờ Tổ Quốc
+                  </div>
+                ) : (
+                  <>
+                    {tile.isFlagBoulevard ? (
+                      <div
+                        data-testid="context-flag-upgrade-done"
+                        className="text-[10px] font-bold text-amber-300 flex items-center justify-between gap-1"
+                      >
+                        <span>★ [Đường Cờ Tổ Quốc] +0,5 Hạnh phúc</span>
+                      </div>
+                    ) : (
+                      onUpgradeFlagBoulevard && (
+                        <button
+                          type="button"
+                          data-testid="context-flag-upgrade-single-btn"
+                          disabled={
+                            gameState.treasury < FLAG_BOULEVARD_UPGRADE_COST_BILLION
+                          }
+                          onClick={() => {
+                            onUpgradeFlagBoulevard(tile.x, tile.z);
+                            onClose();
+                          }}
+                          className={`w-full py-1.5 px-2 rounded-lg font-extrabold text-[10px] flex items-center justify-between gap-1 ${
+                            gameState.treasury < FLAG_BOULEVARD_UPGRADE_COST_BILLION
+                              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                              : 'bg-rose-600 hover:bg-rose-500 text-amber-200 border border-amber-400/60 cursor-pointer shadow'
+                          }`}
+                        >
+                          <span className="truncate">
+                            Nâng cấp Đường Cờ Tổ Quốc
+                          </span>
+                          <span className="font-mono shrink-0">
+                            -{formatVnd(FLAG_BOULEVARD_UPGRADE_COST_BILLION, true)}
+                          </span>
+                        </button>
+                      )
+                    )}
+                    {connectedFlagCandidates.length > (tile.isFlagBoulevard ? 0 : 1) &&
+                      onUpgradeConnectedFlagBoulevard && (
+                        <button
+                          type="button"
+                          data-testid="context-flag-upgrade-connected-btn"
+                          disabled={
+                            gameState.treasury <
+                            connectedFlagCandidates.length *
+                              FLAG_BOULEVARD_UPGRADE_COST_BILLION
+                          }
+                          onClick={() => {
+                            onUpgradeConnectedFlagBoulevard(tile.x, tile.z);
+                            onClose();
+                          }}
+                          className={`w-full py-1.5 px-2 rounded-lg font-extrabold text-[10px] flex items-center justify-between gap-1 ${
+                            gameState.treasury <
+                            connectedFlagCandidates.length *
+                              FLAG_BOULEVARD_UPGRADE_COST_BILLION
+                              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                              : 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer shadow'
+                          }`}
+                        >
+                          <span className="truncate">
+                            Nâng cấp toàn tuyến ({connectedFlagCandidates.length} đoạn)
+                          </span>
+                          <span className="font-mono shrink-0">
+                            -
+                            {formatVnd(
+                              connectedFlagCandidates.length *
+                                FLAG_BOULEVARD_UPGRADE_COST_BILLION,
+                              true
+                            )}
+                          </span>
+                        </button>
+                      )}
+                  </>
                 )}
               </div>
             )}

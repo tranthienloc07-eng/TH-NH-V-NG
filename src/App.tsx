@@ -61,6 +61,8 @@ import {
   TOOLS,
   triggerShowbizConcert,
   unreservePublicLand,
+  upgradeConnectedRoadsToFlagBoulevard,
+  upgradeRoadToFlagBoulevard,
   upgradeTileInPlace,
   withdrawDepositEarly,
 } from './game/rules';
@@ -122,10 +124,22 @@ export default function App() {
     };
     syncViewportFlags();
     window.addEventListener('resize', syncViewportFlags);
-    coarseMq.addEventListener?.('change', syncViewportFlags);
+    const mqCompat = coarseMq as MediaQueryList & {
+      addListener?: (cb: () => void) => void;
+      removeListener?: (cb: () => void) => void;
+    };
+    if (typeof coarseMq.addEventListener === 'function') {
+      coarseMq.addEventListener('change', syncViewportFlags);
+    } else if (typeof mqCompat.addListener === 'function') {
+      mqCompat.addListener(syncViewportFlags);
+    }
     return () => {
       window.removeEventListener('resize', syncViewportFlags);
-      coarseMq.removeEventListener?.('change', syncViewportFlags);
+      if (typeof coarseMq.removeEventListener === 'function') {
+        coarseMq.removeEventListener('change', syncViewportFlags);
+      } else if (typeof mqCompat.removeListener === 'function') {
+        mqCompat.removeListener(syncViewportFlags);
+      }
     };
   }, []);
 
@@ -229,9 +243,15 @@ export default function App() {
   const [timeMenuOpen, setTimeMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
 
-  // Toast nổi cho gameState.lastEventBanner (tự ẩn sau 3.5s khi không có sự kiện mới)
+  // UX01: Hệ thống Toast hợp nhất — Tối đa 1 toast hiển thị, tự ẩn sau 2000ms, gom nhóm xây liên tiếp 3000ms
   const [eventBannerToast, setEventBannerToast] = useState<string | null>(null);
   const eventBannerTimerRef = useRef<number | null>(null);
+  const suppressNextBannerToastRef = useRef(false);
+  const buildToastBatchRef = useRef<{
+    baseName: string;
+    count: number;
+    timestamp: number;
+  } | null>(null);
 
   const handleDetectSoftwareGl = useCallback(
     (isSoftwareGl: boolean) => {
@@ -304,8 +324,53 @@ export default function App() {
 
   const handleToggleAdvisorHud = useCallback(() => {
     soundEngine.playClick();
-    setAdvisorHudOpen((prev) => !prev);
-  }, []);
+    setAdvisorHudOpen((prev) => {
+      const next = !prev;
+      if (
+        next &&
+        (isTouchDevice ||
+          (typeof window !== 'undefined' && window.innerWidth < 1024))
+      ) {
+        setOnboardingCollapsed(true);
+        setActivePolicyDrawer(null);
+      }
+      return next;
+    });
+  }, [isTouchDevice]);
+
+  const handleToggleOnboarding = useCallback(() => {
+    soundEngine.playClick();
+    setOnboardingCollapsed((prev) => {
+      const nextCollapsed = !prev;
+      if (
+        !nextCollapsed &&
+        (isTouchDevice ||
+          (typeof window !== 'undefined' && window.innerWidth < 1024))
+      ) {
+        setAdvisorHudOpen(false);
+      }
+      return nextCollapsed;
+    });
+  }, [isTouchDevice]);
+
+  const handleSelectBuildTool = useCallback(
+    (toolId: ToolId) => {
+      setGameState((prev) => ({
+        ...prev,
+        selectedTool: toolId,
+      }));
+      if (toolId !== 'inspect') {
+        setOnboardingCollapsed(true);
+        if (
+          isTouchDevice ||
+          (typeof window !== 'undefined' && window.innerWidth < 1024)
+        ) {
+          setAdvisorHudOpen(false);
+        }
+      }
+    },
+    [isTouchDevice]
+  );
 
   const clearBuildingFocus = useCallback(() => {
     setFocusedBuildingId(null);
@@ -330,6 +395,12 @@ export default function App() {
   }, []);
 
   const triggerBudgetInsufficientFeedback = useCallback(() => {
+    suppressNextBannerToastRef.current = true;
+    if (eventBannerTimerRef.current !== null) {
+      window.clearTimeout(eventBannerTimerRef.current);
+      eventBannerTimerRef.current = null;
+    }
+    setEventBannerToast(null);
     setBudgetToastClosing(false);
     setBudgetToast('Ngân sách không đủ');
     setIsTreasuryShaking(false);
@@ -342,11 +413,11 @@ export default function App() {
     if (!budgetToast) return;
     const fadeOutTimer = window.setTimeout(() => {
       setBudgetToastClosing(true);
-    }, 2400);
+    }, 1700);
     const removeTimer = window.setTimeout(() => {
       setBudgetToast(null);
       setBudgetToastClosing(false);
-    }, 2750);
+    }, 2000);
     return () => {
       window.clearTimeout(fadeOutTimer);
       window.clearTimeout(removeTimer);
@@ -361,28 +432,64 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [isTreasuryShaking]);
 
-  // Hiển thị gameState.lastEventBanner thành toast nổi (tự ẩn sau 3.5 giây).
+  // Hiển thị toast hợp nhất (tối đa 1 toast tại một thời điểm, tự ẩn sau 2000ms, gom nhóm xây liên tiếp 3000ms).
   const showEventBanner = useCallback((text: string) => {
     if (eventBannerTimerRef.current !== null) {
       window.clearTimeout(eventBannerTimerRef.current);
     }
-    setEventBannerToast(text);
+    setBudgetToast(null);
+    setBudgetToastClosing(false);
+
+    let displayText = text;
+    const buildMatch = text.match(
+      /^Khởi công (.+?)\s*(?:\[[^\]]+\])?\s*tại\s*\(/
+    );
+    if (buildMatch) {
+      const rawBase = buildMatch[1].replace(/\s*#\d+\s*$/, '').trim();
+      const now = Date.now();
+      const prevBatch = buildToastBatchRef.current;
+      if (
+        prevBatch &&
+        prevBatch.baseName === rawBase &&
+        now - prevBatch.timestamp <= 3000
+      ) {
+        const nextCount = prevBatch.count + 1;
+        buildToastBatchRef.current = {
+          baseName: rawBase,
+          count: nextCount,
+          timestamp: now,
+        };
+        displayText = `Hoàn thiện ${nextCount} ${rawBase}!`;
+      } else {
+        buildToastBatchRef.current = {
+          baseName: rawBase,
+          count: 1,
+          timestamp: now,
+        };
+      }
+    } else {
+      buildToastBatchRef.current = null;
+    }
+
+    setEventBannerToast(displayText);
     eventBannerTimerRef.current = window.setTimeout(() => {
       setEventBannerToast(null);
       eventBannerTimerRef.current = null;
-    }, 3500);
+    }, 2000);
   }, []);
 
   useEffect(() => {
+    if (suppressNextBannerToastRef.current) {
+      suppressNextBannerToastRef.current = false;
+      return;
+    }
     const text = gameState.lastEventBanner?.trim();
     if (!text) {
       setEventBannerToast(null);
       return;
     }
-    setEventBannerToast(text);
-    const timer = window.setTimeout(() => setEventBannerToast(null), 3500);
-    return () => window.clearTimeout(timer);
-  }, [gameState.lastEventBanner]);
+    showEventBanner(text);
+  }, [gameState.lastEventBanner, showEventBanner]);
 
   useEffect(
     () => () => {
@@ -623,9 +730,6 @@ export default function App() {
         if (activeTool !== 'inspect' && prev.treasury < 0) {
           soundEngine.playError();
           triggerBudgetInsufficientFeedback();
-          showEventBanner(
-            'Ngân sách không đủ! Không thể xây công trình khi ngân sách < 0.'
-          );
           return {
             ...prev,
             selectedTile: { x, z },
@@ -658,11 +762,10 @@ export default function App() {
           }
         } else {
           soundEngine.playError();
-          if (res.nextState.lastEventBanner) {
-            showEventBanner(res.nextState.lastEventBanner);
-          }
           if (res.message.includes('Ngân sách') || prev.treasury < 0) {
             triggerBudgetInsufficientFeedback();
+          } else if (res.nextState.lastEventBanner) {
+            showEventBanner(res.nextState.lastEventBanner);
           }
         }
         return res.nextState;
@@ -802,16 +905,65 @@ export default function App() {
             : res.nextState;
         }
         soundEngine.playError();
-        if (res.message) {
-          showEventBanner(res.message);
-        }
         if (res.message.includes('Ngân sách') || prev.treasury < 0) {
           triggerBudgetInsufficientFeedback();
+        } else if (res.message) {
+          showEventBanner(res.message);
         }
         return res.nextState;
       });
     },
     [showEventBanner, triggerBudgetInsufficientFeedback, clearBuildingFocus]
+  );
+
+  const handleUpgradeFlagBoulevard = useCallback(
+    (x: number, z: number) => {
+      setContextMenu(null);
+      setGameState((prev) => {
+        const res = upgradeRoadToFlagBoulevard(prev, x, z);
+        if (res.success) {
+          soundEngine.playBuild();
+          setPulseEventCount((c) => c + 1);
+          const savedAt = saveGameStateToLocalStorage(res.nextState);
+          return savedAt
+            ? { ...res.nextState, lastSavedAt: savedAt }
+            : res.nextState;
+        }
+        soundEngine.playError();
+        if (res.message.includes('Ngân sách') || prev.treasury < 0) {
+          triggerBudgetInsufficientFeedback();
+        } else if (res.message) {
+          showEventBanner(res.message);
+        }
+        return res.nextState;
+      });
+    },
+    [showEventBanner, triggerBudgetInsufficientFeedback]
+  );
+
+  const handleUpgradeConnectedFlagBoulevard = useCallback(
+    (x: number, z: number) => {
+      setContextMenu(null);
+      setGameState((prev) => {
+        const res = upgradeConnectedRoadsToFlagBoulevard(prev, x, z);
+        if (res.success) {
+          soundEngine.playBuild();
+          setPulseEventCount((c) => c + 1);
+          const savedAt = saveGameStateToLocalStorage(res.nextState);
+          return savedAt
+            ? { ...res.nextState, lastSavedAt: savedAt }
+            : res.nextState;
+        }
+        soundEngine.playError();
+        if (res.message.includes('Ngân sách') || prev.treasury < 0) {
+          triggerBudgetInsufficientFeedback();
+        } else if (res.message) {
+          showEventBanner(res.message);
+        }
+        return res.nextState;
+      });
+    },
+    [showEventBanner, triggerBudgetInsufficientFeedback]
   );
 
   const handleUpdatePolicy = useCallback(
@@ -884,6 +1036,13 @@ export default function App() {
           setDockCategory(matched.category);
           setDockCollapsed(false);
         }
+        setOnboardingCollapsed(true);
+        if (
+          isTouchDevice ||
+          (typeof window !== 'undefined' && window.innerWidth < 1024)
+        ) {
+          setAdvisorHudOpen(false);
+        }
         setGameState((prev) => ({
           ...prev,
           selectedTool: rec.toolId!,
@@ -903,7 +1062,7 @@ export default function App() {
         setActivePolicyDrawer(rec.drawerTab);
       }
     },
-    [handleUpdatePolicy, showEventBanner]
+    [handleUpdatePolicy, showEventBanner, isTouchDevice]
   );
 
   const handleFocusProblemBuilding = useCallback(
@@ -929,6 +1088,13 @@ export default function App() {
         setDockCategory(matched.category);
         setDockCollapsed(false);
       }
+      setOnboardingCollapsed(true);
+      if (
+        isTouchDevice ||
+        (typeof window !== 'undefined' && window.innerWidth < 1024)
+      ) {
+        setAdvisorHudOpen(false);
+      }
       const catHint =
         category === 'flood'
           ? 'Đã chọn Cống Ngầm Thoát Nước — Hãy bấm vào các công trình bị ngập trên bản đồ để lắp cống.'
@@ -941,7 +1107,7 @@ export default function App() {
         lastEventBanner: `Trợ Lý Cố Vấn: ${catHint}`,
       }));
     },
-    []
+    [isTouchDevice]
   );
 
   const handleTriggerConcert = useCallback(() => {
@@ -1294,8 +1460,7 @@ export default function App() {
         setDockCollapsed((c) => !c);
       } else if (e.code === 'KeyQ') {
         e.preventDefault();
-        soundEngine.playClick();
-        setOnboardingCollapsed((c) => !c);
+        handleToggleOnboarding();
       } else if (e.code === 'KeyT') {
         e.preventDefault();
         setActivePolicyDrawer((prev) =>
@@ -1321,7 +1486,7 @@ export default function App() {
         soundEngine.playClick();
         setDockCategory('special');
         setDockCollapsed(false);
-        setGameState((prev) => ({ ...prev, selectedTool: 'sub_drainage' }));
+        handleSelectBuildTool('sub_drainage');
       } else if (e.code === 'KeyJ') {
         e.preventDefault();
         handleTriggerConcert();
@@ -1354,7 +1519,7 @@ export default function App() {
           }
           soundEngine.playClick();
           setDockCollapsed(false);
-          setGameState((prev) => ({ ...prev, selectedTool: matchedTool.id }));
+          handleSelectBuildTool(matchedTool.id as ToolId);
         }
       }
     };
@@ -1386,6 +1551,8 @@ export default function App() {
     handleToggleMute,
     handleReleaseToolToFreePan,
     handleToggleAdvisorHud,
+    handleToggleOnboarding,
+    handleSelectBuildTool,
     handleOpenSettlementModal,
     handleCloseSettlementModal,
     handleTriggerConcert,
@@ -1496,6 +1663,8 @@ export default function App() {
           onUpdatePolicy={handleUpdatePolicy}
           onApplyToolOnTile={executeToolOnTile}
           onUpgradeTile={handleUpgradeTile}
+          onUpgradeFlagBoulevard={handleUpgradeFlagBoulevard}
+          onUpgradeConnectedFlagBoulevard={handleUpgradeConnectedFlagBoulevard}
           onRenameBuilding={handleRenameBuilding}
           onUnreservePublicLand={handleUnreservePublicLand}
           onMortgageReservedLand={handleMortgageReservedLand}
@@ -1656,6 +1825,7 @@ export default function App() {
               advisorHudOpen={advisorHudOpen}
               graphicQuality={graphicQuality}
               isMuted={isMuted}
+              isTouchDevice={isTouchDevice || isCompactViewport}
               macroPopoverOpen={macroPopoverOpen}
               timeMenuOpen={timeMenuOpen}
               toolsMenuOpen={toolsMenuOpen}
@@ -1729,10 +1899,18 @@ export default function App() {
                   type="button"
                   data-testid="onboarding-toggle-btn"
                   title="Thu gọn / Mở Nhiệm vụ [Q]"
-                  onClick={() => setOnboardingCollapsed((c) => !c)}
+                  onClick={handleToggleOnboarding}
                   className="min-h-[40px] lg:min-h-0 px-2.5 lg:px-1.5 py-1 lg:py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs lg:text-[10px] font-bold text-slate-200 cursor-pointer shrink-0"
                 >
-                  {onboardingCollapsed ? 'Mở [Q]' : 'Thu gọn [Q]'}
+                  {onboardingCollapsed ? (
+                    <>
+                      Mở{!(isTouchDevice || isCompactViewport) && <span className="hidden lg:inline"> [Q]</span>}
+                    </>
+                  ) : (
+                    <>
+                      Thu gọn{!(isTouchDevice || isCompactViewport) && <span className="hidden lg:inline"> [Q]</span>}
+                    </>
+                  )}
                 </button>
               </div>
 
@@ -1914,12 +2092,7 @@ export default function App() {
             onShowMobileDockPreview={handleShowMobileDockPreview}
             onDismissDockPreview={handleDismissDockPreview}
             stopHudPropagation={stopHudPropagation}
-            onSelectTool={(toolId) =>
-              setGameState((prev) => ({
-                ...prev,
-                selectedTool: toolId,
-              }))
-            }
+            onSelectTool={handleSelectBuildTool}
             onLockedToolClick={(lockMessage) =>
               setGameState((prev) => ({
                 ...prev,

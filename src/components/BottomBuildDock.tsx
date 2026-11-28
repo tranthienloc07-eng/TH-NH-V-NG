@@ -138,6 +138,11 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
     isTouchDevice ||
     (typeof window !== 'undefined' &&
       window.matchMedia('(pointer: coarse)').matches);
+  const [previewExpanded, setPreviewExpanded] = React.useState(false);
+
+  React.useEffect(() => {
+    setPreviewExpanded(false);
+  }, [gameState.selectedTool]);
 
   // Xây dựng bản xem trước dự phòng từ công trình đang chọn (selectedTool) cho chế độ Mobile / Touch
   const selectedToolMeta: DockTooltipInfo | null = React.useMemo(() => {
@@ -271,80 +276,110 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                 </div>
               )}
 
-              {/* Tầng giữa: Hộp 5 chỉ số tài chính (Responsive tự xuống dòng gọn trên <640px, nằm ngay trên tên công trình) */}
-              {showFinancialPreviewBar && activeFinancialPreview && (
+              {/* Tầng mở rộng chi tiết (khi bấm nút [i]): 5 chỉ số tài chính + phân tầng PT/TC/ĐH */}
+              {previewExpanded && showFinancialPreviewBar && activeFinancialPreview && (
                 <div
                   data-testid="build-financial-preview-bar"
-                  className="w-fit max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#09131e]/96 px-2.5 py-1.5 sm:px-3 shadow-2xl flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 sm:gap-x-3 sm:gap-y-1 text-[11px] leading-tight sm:text-[10px] font-mono"
+                  onClick={stopHudPropagation}
+                  onPointerDown={stopHudPropagation}
+                  className="pointer-events-auto w-fit max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#09131e]/96 px-3 py-1.5 shadow-2xl flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] leading-tight font-mono toast-fade-in"
                 >
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-400 font-sans">1. Vốn:</strong>{' '}
-                <span className="text-amber-300 font-bold">
-                  {activeFinancialPreview.costLabel}
-                </span>
-              </span>
-              <span className="text-slate-700 hidden sm:inline">|</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-400 font-sans">2. Upkeep:</strong>{' '}
-                <span className="text-rose-300 font-bold">
-                  {activeFinancialPreview.upkeepLabel}
-                </span>
-              </span>
-              <span className="text-slate-700 hidden sm:inline">|</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-400 font-sans">
-                  3. Nhân sự:
-                </strong>{' '}
-                <span className="text-sky-300 font-bold">
-                  {activeFinancialPreview.workersLabel}
-                </span>
-              </span>
-              <span className="text-slate-700 hidden sm:inline">|</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-400 font-sans">
-                  4. Kỳ vọng:
-                </strong>{' '}
-                <span className="text-emerald-300 font-bold">
-                  {activeFinancialPreview.expectedTaxOrOutputLabel}
-                </span>
-              </span>
-              <span className="text-slate-700 hidden sm:inline">|</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-400 font-sans">
-                  5. Hoàn vốn:
-                </strong>{' '}
-                <span className="text-cyan-300 font-bold">
-                  {activeFinancialPreview.paybackLabel}
-                </span>
-              </span>
-            </div>
-          )}
-
-          {/* Tầng dưới: Thanh tên & chi phí công trình (hoạt động cả Hover Desktop lẫn Chạm chọn Mobile kèm nút đóng ×) */}
-          {showHoverTitleTooltip && activeDockPreview && (
-            <div
-              data-testid="dock-active-tooltip"
-              onClick={stopHudPropagation}
-              onPointerDown={stopHudPropagation}
-              className="pointer-events-auto w-fit max-w-[94vw] rounded-lg border border-amber-400/75 bg-[#09121b]/96 px-2.5 sm:px-3 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center toast-fade-in"
-            >
-              <span className="text-xs font-extrabold text-amber-300 whitespace-nowrap">
-                {activeDockPreview.title}
-              </span>
-              <span className="text-[11px] sm:text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900 border border-amber-500/40 text-amber-200 whitespace-nowrap">
-                [{activeDockPreview.shortcut}]
-              </span>
-              {activeDockPreview.meta && (
-                <span
-                  className={`text-[11px] font-mono font-semibold ${
-                    activeDockPreview.meta.includes('🔒')
-                      ? 'text-rose-300'
-                      : 'text-emerald-300'
-                  }`}
-                >
-                  • {activeDockPreview.meta}
-                </span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-400 font-sans">1. Vốn:</strong>{' '}
+                    <span className="text-amber-300 font-bold">
+                      {activeFinancialPreview.costLabel}
+                    </span>
+                  </span>
+                  <span className="text-slate-700 hidden sm:inline">|</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-400 font-sans">2. Upkeep:</strong>{' '}
+                    <span className="text-rose-300 font-bold">
+                      {activeFinancialPreview.upkeepLabel}
+                    </span>
+                  </span>
+                  <span className="text-slate-700 hidden sm:inline">|</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-400 font-sans">3. Nhân sự:</strong>{' '}
+                    <span className="text-sky-300 font-bold">
+                      {activeFinancialPreview.workersLabel}
+                    </span>
+                  </span>
+                  <span className="text-slate-700 hidden sm:inline">|</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-400 font-sans">4. Kỳ vọng:</strong>{' '}
+                    <span className="text-emerald-300 font-bold">
+                      {activeFinancialPreview.expectedTaxOrOutputLabel}
+                    </span>
+                  </span>
+                  <span className="text-slate-700 hidden sm:inline">|</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-400 font-sans">5. Hoàn vốn:</strong>{' '}
+                    <span className="text-cyan-300 font-bold">
+                      {activeFinancialPreview.paybackLabel}
+                    </span>
+                  </span>
+                </div>
               )}
+
+              {/* UX01: 1-line compact horizontal pill bar (Name · Build Cost · Profit/mo · Total Staff) + [i] expander */}
+              {showHoverTitleTooltip && activeDockPreview && (
+                <div
+                  data-testid="dock-active-tooltip"
+                  onClick={stopHudPropagation}
+                  onPointerDown={stopHudPropagation}
+                  className="pointer-events-auto w-fit max-w-[calc(100vw-24px)] rounded-full border border-amber-400/75 bg-[#09121b]/96 px-3 py-1 shadow-2xl flex items-center gap-2 overflow-x-auto whitespace-nowrap toast-fade-in"
+                >
+                  <span className="text-xs font-extrabold text-amber-300 shrink-0">
+                    {activeDockPreview.title}
+                  </span>
+                  {!isCoarsePointer && activeDockPreview.shortcut && (
+                    <span className="hidden lg:inline text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900 border border-amber-500/40 text-amber-200 shrink-0">
+                      [{activeDockPreview.shortcut}]
+                    </span>
+                  )}
+                  {activeFinancialPreview ? (
+                    <span className="text-[11px] font-mono font-semibold text-slate-200 flex items-center gap-1.5 shrink-0">
+                      <span className="text-amber-200">{activeFinancialPreview.costLabel}</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-emerald-300">{activeFinancialPreview.expectedTaxOrOutputLabel}</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-sky-300">
+                        {activeFinancialPreview.workersLabel.replace(/\s*\([^)]*\)/g, '')}
+                      </span>
+                    </span>
+                  ) : (
+                    activeDockPreview.meta && (
+                      <span
+                        className={`text-[11px] font-mono font-semibold shrink-0 ${
+                          activeDockPreview.meta.includes('🔒')
+                            ? 'text-rose-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        · {activeDockPreview.meta}
+                      </span>
+                    )
+                  )}
+                  {showFinancialPreviewBar && activeFinancialPreview && (
+                    <button
+                      type="button"
+                      data-testid="dock-preview-expand-btn"
+                      aria-expanded={previewExpanded}
+                      aria-label="Xem chi tiết PT/TC/ĐH và 5 chỉ số tài chính"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        soundEngine.playClick();
+                        setPreviewExpanded((v) => !v);
+                      }}
+                      className={`min-w-[24px] min-h-[24px] px-1.5 rounded-full border text-[11px] font-mono font-extrabold leading-none cursor-pointer shrink-0 ${
+                        previewExpanded
+                          ? 'bg-amber-400 text-slate-950 border-white'
+                          : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-400/50'
+                      }`}
+                    >
+                      i
+                    </button>
+                  )}
                   {isCoarsePointer && onDismissDockPreview && (
                     <button
                       type="button"
@@ -353,9 +388,10 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         soundEngine.playClick();
+                        setPreviewExpanded(false);
                         onDismissDockPreview();
                       }}
-                      className="ml-1 min-w-[24px] min-h-[24px] px-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold leading-none cursor-pointer"
+                      className="min-w-[24px] min-h-[24px] px-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold leading-none cursor-pointer shrink-0"
                     >
                       ×
                     </button>
@@ -455,12 +491,14 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   }`}
                 >
                   {renderMinimalistDockIcon(tab.iconId)}
-                  <span
-                    data-testid={`cat-hotkey-badge-${tab.id}`}
-                    className="hidden lg:inline-block absolute -bottom-1 -right-1 rounded bg-slate-950/95 border border-slate-600 px-0.5 text-[7px] font-mono font-bold text-amber-300 leading-tight pointer-events-none"
-                  >
-                    {tab.tabKey}
-                  </span>
+                  {!isCoarsePointer && (
+                    <span
+                      data-testid={`cat-hotkey-badge-${tab.id}`}
+                      className="hidden lg:inline-block absolute -bottom-1 -right-1 rounded bg-slate-950/95 border border-slate-600 px-0.5 text-[7px] font-mono font-bold text-amber-300 leading-tight pointer-events-none"
+                    >
+                      {tab.tabKey}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -554,12 +592,14 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   }`}
                 >
                   {renderMinimalistDockIcon(tool.id)}
-                  <span
-                    data-testid={`tool-hotkey-badge-${tool.id}`}
-                    className="hidden lg:inline-block absolute -bottom-1 -right-1 rounded bg-slate-950/95 border border-amber-500/50 px-0.5 text-[7px] font-mono font-extrabold text-amber-200 leading-tight pointer-events-none"
-                  >
-                    [{slotKey}]
-                  </span>
+                  {!isCoarsePointer && (
+                    <span
+                      data-testid={`tool-hotkey-badge-${tool.id}`}
+                      className="hidden lg:inline-block absolute -bottom-1 -right-1 rounded bg-slate-950/95 border border-amber-500/50 px-0.5 text-[7px] font-mono font-extrabold text-amber-200 leading-tight pointer-events-none"
+                    >
+                      [{slotKey}]
+                    </span>
+                  )}
                   {!unlocked && (
                     <span
                       data-testid={`tool-lock-badge-${tool.id}`}

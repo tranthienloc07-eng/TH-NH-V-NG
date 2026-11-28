@@ -6,8 +6,10 @@ import {
   classifyRoadJunction,
   computeCityLevel,
   evaluateOnboardingProgress,
+  FLAG_BOULEVARD_UPGRADE_COST_BILLION,
   formatVnd,
   generateDefaultBuildingIdentity,
+  generateDeterministicVietnameseDisplayName,
   getBuildingFinancialPreview,
   getDifficultySpec,
   getToolUnlockRequirementLabel,
@@ -969,6 +971,16 @@ function initializeTileWithSpec(
     targetType === 'agr_farm' && tile.elevation === -1
       ? `Nuôi Trồng Thủy Sản #${Math.max(1, instanceSeq)}`
       : customName;
+  tile.displayName = generateDeterministicVietnameseDisplayName(
+    targetType,
+    tile.x,
+    tile.z,
+    instanceSeq,
+    tile.elevation,
+    false
+  );
+  tile.isCustomRenamed = false;
+  tile.isFlagBoulevard = false;
   tile.isUpgraded = false;
   tile.level = 1;
   tile.constructionTotalDays = spec.constructionDays;
@@ -1317,6 +1329,9 @@ export function applyToolToTile(
         : 'empty_land';
     tile.instanceId = undefined;
     tile.customName = undefined;
+    tile.displayName = undefined;
+    tile.isCustomRenamed = false;
+    tile.isFlagBoulevard = false;
     tile.revenue = 0;
     tile.taxPIT = 0;
     tile.taxCIT = 0;
@@ -2102,6 +2117,16 @@ export function upgradeTileInPlace(
   tile.level = 2;
   const seqSuffix = tile.customName?.match(/#\d+/)?.[0] ?? '';
   tile.customName = `${info.upgradedTitle}${seqSuffix ? ` ${seqSuffix}` : ''}`;
+  if (!tile.isCustomRenamed) {
+    tile.displayName = generateDeterministicVietnameseDisplayName(
+      tile.type,
+      tile.x,
+      tile.z,
+      tile.instanceId ?? `${x}_${z}`,
+      tile.elevation,
+      true
+    );
+  }
 
   if (tile.type === 'agr_farm') {
     tile.requiredWorkers = { unskilled: 26, skilled: 7, educated: 2 };
@@ -2181,11 +2206,287 @@ export function upgradeTileInPlace(
       regionGrids: nextRegionGrids,
       metrics: nextMetrics,
       globalLedger: nextGlobalLedger,
-      lastEventBanner: `Đã nâng cấp thành công ${tile.customName} tại (${x + 1}, ${z + 1}) (-${formatVnd(info.costBillion, true)}) · ${info.effectSummary}.`,
+      lastEventBanner: `Đã nâng cấp thành công ${tile.displayName ?? tile.customName} tại (${x + 1}, ${z + 1}) (-${formatVnd(info.costBillion, true)}) · ${info.effectSummary}.`,
     },
     success: true,
     message: `Đã nâng cấp ${info.upgradedTitle}`,
     costDelta: -info.costBillion,
     effectType: 'build',
   };
+}
+
+export function getConnectedRoadUrbanFlagUpgradeCandidates(
+  grid: TileData[][],
+  startX: number,
+  startZ: number
+): { x: number; z: number }[] {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  if (startZ < 0 || startZ >= rows || startX < 0 || startX >= cols) return [];
+  const startTile = grid[startZ][startX];
+  if (
+    !startTile ||
+    startTile.type !== 'road_urban' ||
+    startTile.constructionRemainingDays > 0
+  ) {
+    return [];
+  }
+
+  const visited = new Set<string>([`${startX},${startZ}`]);
+  const queue: { x: number; z: number }[] = [{ x: startX, z: startZ }];
+  const candidates: { x: number; z: number }[] = [];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    const cell = grid[curr.z][curr.x];
+    if (!cell.isFlagBoulevard) {
+      candidates.push({ x: curr.x, z: curr.z });
+    }
+    for (const [dx, dz] of dirs) {
+      const nx = curr.x + dx;
+      const nz = curr.z + dz;
+      const key = `${nx},${nz}`;
+      if (nx < 0 || nx >= cols || nz < 0 || nz >= rows || visited.has(key)) {
+        continue;
+      }
+      const nb = grid[nz][nx];
+      if (nb && nb.type === 'road_urban' && nb.constructionRemainingDays === 0) {
+        visited.add(key);
+        queue.push({ x: nx, z: nz });
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function applyFlagBoulevardToCoords(
+  state: CityGameState,
+  coords: { x: number; z: number }[],
+  focusX: number,
+  focusZ: number
+): ToolActionResult {
+  const totalCost = Number(
+    (coords.length * FLAG_BOULEVARD_UPGRADE_COST_BILLION).toFixed(4)
+  );
+  if (state.treasury < totalCost) {
+    return {
+      nextState: {
+        ...state,
+        selectedTile: { x: focusX, z: focusZ },
+        lastEventBanner: `Ngân sách không đủ! Cần ${formatVnd(totalCost, true)} để trang trí ${coords.length} đoạn Đường Cờ Tổ Quốc.`,
+      },
+      success: false,
+      message: 'Ngân sách không đủ',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const nextGrid = state.grid.map((row) =>
+    row.map((cell) => ({
+      ...cell,
+      occupantsByTier: { ...cell.occupantsByTier },
+      requiredWorkers: { ...cell.requiredWorkers },
+      assignedWorkers: { ...cell.assignedWorkers },
+      citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+    }))
+  );
+
+  for (const c of coords) {
+    const t = nextGrid[c.z]?.[c.x];
+    if (t && t.type === 'road_urban' && t.constructionRemainingDays === 0) {
+      t.isFlagBoulevard = true;
+      t.landValue = Number(Math.min(180, t.landValue + 0.025).toFixed(3));
+    }
+  }
+  recalculateGridLandValues(nextGrid);
+
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
+  const nextTreasury = Number((state.treasury - totalCost).toFixed(4));
+
+  const tradeSummary =
+    state.unlockedRegions.length >= 2 && (state.tradeRoutes?.length ?? 0) > 0
+      ? calculateRegionalTradeSummary(
+          nextRegionGrids,
+          state.unlockedRegions,
+          state.tradeRoutes,
+          state.policies,
+          state.season,
+          state.activeConcertMonths,
+          nextTreasury,
+          state.crisisMonthsElapsed,
+          state.difficulty
+        )
+      : null;
+
+  const nextMetrics = calculateMacroEconomy(
+    nextGrid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    nextTreasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    tradeSummary?.perRegionBonuses[regKey]
+  );
+
+  const ledgerEntry: LedgerEntry = {
+    id: `FLAG-Y${state.year}-M${state.month}-D${state.day}-${focusX + 1}x${focusZ + 1}-${coords.length}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: `Trang trí ${coords.length} đoạn Đường Cờ Tổ Quốc: -${formatVnd(totalCost, true)}`,
+    totalRevenue: 0,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: totalCost,
+    buildingMaintenanceCost: 0,
+    infraMaintenanceCost: totalCost,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: 0,
+    monthlyBankNet: 0,
+    netIncome: Number((-totalCost).toFixed(4)),
+    treasuryAfter: nextTreasury,
+    roadAndDrainageTileCount: coords.length,
+    activeEntityCount: coords.length,
+    entityBreakdown: [],
+  };
+  const nextGlobalLedger = [...(state.globalLedger ?? []), ledgerEntry].slice(-60);
+  GlobalLedger.length = 0;
+  GlobalLedger.push(...nextGlobalLedger);
+
+  const msg =
+    coords.length === 1
+      ? `Hoàn thiện Đường Cờ Tổ Quốc tại (${focusX + 1}, ${focusZ + 1}) (-${formatVnd(totalCost, true)}) · +0.5 Hạnh phúc.`
+      : `Hoàn thiện ${coords.length} đoạn Đường Cờ Tổ Quốc (-${formatVnd(totalCost, true)}) · +${Math.min(10, Number((coords.length * 0.5).toFixed(1)))} Hạnh phúc.`;
+
+  return {
+    nextState: {
+      ...state,
+      treasury: nextTreasury,
+      bestPci: Math.max(state.bestPci, nextMetrics.pci),
+      selectedTile: { x: focusX, z: focusZ },
+      grid: nextGrid,
+      regionGrids: nextRegionGrids,
+      metrics: nextMetrics,
+      globalLedger: nextGlobalLedger,
+      lastEventBanner: msg,
+    },
+    success: true,
+    message: msg,
+    costDelta: -totalCost,
+    effectType: 'build',
+  };
+}
+
+export function upgradeRoadToFlagBoulevard(
+  state: CityGameState,
+  x: number,
+  z: number
+): ToolActionResult {
+  const tile = state.grid[z]?.[x];
+  if (!tile) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Tọa độ không hợp lệ.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  if (tile.type !== 'road_urban') {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Đường Cờ Tổ Quốc chỉ áp dụng cho Đường Nhựa Đô Thị.',
+      },
+      success: false,
+      message: 'Chỉ áp dụng cho Đường Đô Thị (road_urban).',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  if (tile.constructionRemainingDays > 0) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Cần chờ đoạn đường hoàn thiện thi công trước khi nâng cấp Đường Cờ Tổ Quốc.',
+      },
+      success: false,
+      message: 'Đoạn đường đang thi công.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  if (tile.isFlagBoulevard) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Đoạn đường này đã là Đường Cờ Tổ Quốc.',
+      },
+      success: false,
+      message: 'Đoạn đường đã được nâng cấp trước đó.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  return applyFlagBoulevardToCoords(state, [{ x, z }], x, z);
+}
+
+export function upgradeConnectedRoadsToFlagBoulevard(
+  state: CityGameState,
+  x: number,
+  z: number
+): ToolActionResult {
+  const tile = state.grid[z]?.[x];
+  if (!tile || tile.type !== 'road_urban') {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Đường Cờ Tổ Quốc chỉ áp dụng cho Đường Nhựa Đô Thị.',
+      },
+      success: false,
+      message: 'Chỉ áp dụng cho Đường Đô Thị (road_urban).',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  if (tile.constructionRemainingDays > 0) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Cần chờ đoạn đường hoàn thiện thi công trước khi nâng cấp.',
+      },
+      success: false,
+      message: 'Đoạn đường đang thi công.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  const candidates = getConnectedRoadUrbanFlagUpgradeCandidates(state.grid, x, z);
+  if (candidates.length === 0) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Toàn bộ tuyến Đường Đô Thị này đã là Đường Cờ Tổ Quốc.',
+      },
+      success: false,
+      message: 'Tuyến đường đã nâng cấp toàn bộ.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  return applyFlagBoulevardToCoords(state, candidates, x, z);
 }

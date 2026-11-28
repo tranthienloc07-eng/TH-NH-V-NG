@@ -90,6 +90,8 @@ export type TransitLevel = 0 | 1 | 2;
 
 export type SidewalkPolicy = 'ban' | 'informal' | 'licensed';
 
+export type VehicleType = 'car' | 'bus' | 'truck' | 'motorbike';
+
 export interface RoadConnections {
   north: boolean;
   south: boolean;
@@ -192,7 +194,10 @@ export interface TileData {
 
   // --- Định danh Thực thể & Thuộc tính Tài chính (Entity Identity & Accounting) ---
   instanceId?: string;      // InstanceID duy nhất (ví dụ: "BLD-001")
-  customName?: string;      // CustomName mặc định hệ thống tự sinh (ví dụ: "Chợ Truyền Thống Bến Thành #1")
+  customName?: string;      // CustomName mặc định hệ thống tự sinh (ví dụ: "Chợ Truyền Thống #1")
+  displayName?: string;     // NM01: Tên định danh Việt Nam sinh tự động theo tọa độ/mã số hoặc do người chơi đặt
+  isCustomRenamed?: boolean;// NM01: true nếu người chơi đã tự đổi tên thủ công
+  isFlagBoulevard?: boolean;// GV12: Đường Cờ Tổ Quốc (chỉ áp dụng cho road_urban)
   revenue?: number;         // Doanh thu / Sản lượng gộp tháng (Tỷ VNĐ)
   taxPIT?: number;          // Thuế TNCN trích từ cư dân / nhân sự tại công trình (Tỷ VNĐ)
   taxCIT?: number;          // Thuế TNDN trích từ sản lượng doanh nghiệp / chợ (Tỷ VNĐ)
@@ -219,6 +224,9 @@ export interface TileData {
 export interface TileDetailedReport {
   instanceId: string;
   customName: string;
+  displayName?: string;
+  isCustomRenamed?: boolean;
+  isFlagBoulevard?: boolean;
   title: string;
   categoryLabel: string;
   connectedToRoad: boolean;
@@ -357,6 +365,9 @@ export interface MacroMetrics {
   tradeSupplyChainBonus?: number;       // Điểm cộng Chuỗi cung ứng từ giao thương Nông/CN liên vùng (CE02)
   tradeExportRevenue?: number;          // Doanh thu xuất khẩu liên vùng đã tính thuế (Tỷ/tháng)
   tradeImportFee?: number;              // Phí vận chuyển giao thương liên vùng (Tỷ/tháng)
+  flagBoulevardCount?: number;          // GV12: Tổng số ô Đường Cờ Tổ Quốc
+  flagBoulevardClusterCount?: number;   // GV12: Số cụm Đường Cờ Tổ Quốc liền kề >= 6 ô (+1 PCI mỗi cụm)
+  flagBoulevardHappinessBonus?: number; // GV12: Điểm cộng Hạnh phúc từ Đường Cờ Tổ Quốc (tối đa +10)
 }
 
 export interface BuildingFinancialPreview {

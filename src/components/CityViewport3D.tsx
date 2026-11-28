@@ -33,6 +33,7 @@ import {
   GRID_SIZE,
   isBuiltStructure,
   isRoadTile,
+  VEHICLE_MIX_SPEC,
 } from '../game/rules';
 import {
   createVehicleNavAgent,
@@ -44,6 +45,7 @@ import {
   sampleRouteAtDistance,
   stepVehicleNavigationAgent,
   VehicleNavAgentState,
+  VehicleSplineRoute,
 } from '../game/roadVehiclePaths';
 import { soundEngine } from '../game/audio';
 import {
@@ -59,6 +61,7 @@ import {
   TileData,
   TileType,
   ToolId,
+  VehicleType,
 } from '../game/types';
 
 export type GraphicQuality = 'high' | 'medium';
@@ -1773,15 +1776,16 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     };
 
     const computeRoadNetworkSignature = (grid: TileData[][]): string => {
-      const pol = stateRef.current.policies;
-      const popBucket = Math.floor(
-        (stateRef.current.metrics.population || 0) / 250
-      );
+      const st = stateRef.current;
+      const pol = st.policies;
+      const pop = st.metrics.population || 0;
+      const popBucket = pop <= 0 ? 0 : Math.floor(pop / 120) + 1;
       const econCount = countEconomicAndCommercialTiles(grid);
       const qualityCapMode =
         isTouch || graphicQualityRef.current === 'medium' ? 1 : 0;
+      const regionKey = `${st.activeRegion.rx},${st.activeRegion.rz}`;
       const parts: string[] = [
-        `tr:${pol.transitLevel ?? 0}|bt:${pol.banTrucksInResidential ? 1 : 0}|pb:${popBucket}|ec:${econCount}|qm:${qualityCapMode}`,
+        `rg:${regionKey}|tr:${pol.transitLevel ?? 0}|bt:${pol.banTrucksInResidential ? 1 : 0}|pb:${popBucket}|ec:${econCount}|qm:${qualityCapMode}`,
       ];
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
@@ -1807,6 +1811,12 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       vehicles = [];
       nodeOccupancyMap.clear();
 
+      const population = stateRef.current.metrics.population || 0;
+      if (population <= 0) {
+        container.dataset.activeVehicleCount = '0';
+        return;
+      }
+
       const pol = stateRef.current.policies;
       const routes = generateVehicleRoutesFromGrid(grid, {
         banTrucksInResidential: pol.banTrucksInResidential,
@@ -1817,78 +1827,136 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         return;
       }
 
-      const population = stateRef.current.metrics.population || 0;
       const econCount = countEconomicAndCommercialTiles(grid);
       const isMediumOrTouch =
         isTouch || graphicQualityRef.current === 'medium';
-      const maxVehiclesCap = isMediumOrTouch ? 18 : 34;
+      const maxVehiclesCap = isMediumOrTouch ? 18 : 65;
       const desiredTotalVehicles = Math.min(
         maxVehiclesCap,
-        Math.max(
-          routes.length,
-          Math.round(routes.length + population / 320 + econCount * 0.45)
-        )
+        4 + Math.floor(population / 120) + Math.floor(econCount * 0.4)
       );
 
-      // Phân bổ tỷ lệ theo dân số & công trình kinh tế vòng tròn qua các tuyến
-      let spawnedCount = 0;
-      let pass = 0;
-      while (spawnedCount < desiredTotalVehicles && pass < 3) {
-        let addedInPass = false;
-        for (let rIdx = 0; rIdx < routes.length; rIdx++) {
-          if (spawnedCount >= desiredTotalVehicles) break;
-          const route = routes[rIdx];
-          const maxPerRoute = route.totalLength >= 28 ? 3 : route.totalLength >= 16 ? 2 : 1;
-          if (pass >= maxPerRoute) continue;
+      // GV10: Weighted Quota Spawner (48% motorbike, 28% car, 12% bus, 12% truck)
+      const routesByKind: Record<VehicleType, VehicleSplineRoute[]> = {
+        motorbike: [],
+        car: [],
+        bus: [],
+        truck: [],
+      };
+      for (const r of routes) {
+        routesByKind[r.kind].push(r);
+      }
 
-          let initialDist =
-            pass === 0
-              ? 0
-              : (route.totalLength * (pass * 0.34 + 0.08)) % route.totalLength;
-          const agentRoute = {
-            ...route,
-            id: `${route.id}_veh_${pass}`,
-          };
+      const kindOrder: VehicleType[] = ['motorbike', 'car', 'bus', 'truck'];
+      const availableKinds = kindOrder.filter((k) => routesByKind[k].length > 0);
+      if (availableKinds.length === 0) {
+        container.dataset.activeVehicleCount = '0';
+        return;
+      }
 
-          for (let attempt = 0; attempt < 4; attempt++) {
-            const candidateSample = sampleRouteAtDistance(agentRoute, initialDist);
-            const tx = Math.floor((candidateSample.x + halfBoard) / TILE_WORLD_SIZE);
-            const tz = Math.floor((candidateSample.z + halfBoard) / TILE_WORLD_SIZE);
-            if (!nodeOccupancyMap.has(`${tx},${tz}`)) {
-              break;
-            }
-            initialDist = (initialDist + TILE_WORLD_SIZE * 1.15) % route.totalLength;
+      const totalAvailWeight = availableKinds.reduce(
+        (sum, k) => sum + VEHICLE_MIX_SPEC[k].weightPercent,
+        0
+      );
+      const quotas: Record<VehicleType, number> = {
+        motorbike: 0,
+        car: 0,
+        bus: 0,
+        truck: 0,
+      };
+      let allocated = 0;
+      const remainders: { kind: VehicleType; rem: number }[] = [];
+
+      for (const k of availableKinds) {
+        const exact =
+          (desiredTotalVehicles * VEHICLE_MIX_SPEC[k].weightPercent) /
+          Math.max(1, totalAvailWeight);
+        const baseCount = Math.floor(exact);
+        quotas[k] = baseCount;
+        allocated += baseCount;
+        remainders.push({ kind: k, rem: exact - baseCount });
+      }
+      remainders.sort((a, b) => b.rem - a.rem);
+      let remIdx = 0;
+      while (allocated < desiredTotalVehicles && remainders.length > 0) {
+        quotas[remainders[remIdx % remainders.length].kind] += 1;
+        allocated += 1;
+        remIdx += 1;
+      }
+
+      // Xây hàng đợi xen kẽ theo quota từng loại xe
+      const spawnKindsQueue: VehicleType[] = [];
+      const remainingQuotas = { ...quotas };
+      while (spawnKindsQueue.length < desiredTotalVehicles) {
+        let pushed = false;
+        for (const k of kindOrder) {
+          if (remainingQuotas[k] > 0) {
+            spawnKindsQueue.push(k);
+            remainingQuotas[k] -= 1;
+            pushed = true;
           }
-
-          const navAgent = createVehicleNavAgent(
-            agentRoute,
-            initialDist,
-            nodeOccupancyMap
-          );
-          const initialSample = sampleRouteAtDistance(agentRoute, initialDist);
-          const initialElev = getRoadSurfaceYAndPitch(
-            initialSample.x,
-            initialSample.z,
-            grid,
-            initialSample.tangentX,
-            initialSample.tangentZ
-          );
-          const mesh = createVehicleMesh(agentRoute.kind);
-          mesh.rotation.order = 'YZX';
-          mesh.position.set(initialSample.x, initialElev.y, initialSample.z);
-          mesh.rotation.y = initialSample.yaw;
-          mesh.rotation.z = initialElev.pitch;
-          vehicleGroup.add(mesh);
-
-          vehicles.push({
-            mesh,
-            navAgent,
-          });
-          spawnedCount += 1;
-          addedInPass = true;
         }
-        if (!addedInPass) break;
-        pass += 1;
+        if (!pushed) break;
+      }
+
+      const perKindSpawnCounter: Record<VehicleType, number> = {
+        motorbike: 0,
+        car: 0,
+        bus: 0,
+        truck: 0,
+      };
+
+      for (let idx = 0; idx < spawnKindsQueue.length; idx++) {
+        const kind = spawnKindsQueue[idx];
+        const pool = routesByKind[kind];
+        if (!pool || pool.length === 0) continue;
+
+        const kindIdx = perKindSpawnCounter[kind]++;
+        const route = pool[kindIdx % pool.length];
+        const passOnRoute = Math.floor(kindIdx / pool.length);
+
+        let initialDist =
+          (route.totalLength * ((passOnRoute * 0.29 + idx * 0.13) % 1.0)) %
+          route.totalLength;
+        const agentRoute = {
+          ...route,
+          id: `${route.id}_veh_${idx}`,
+        };
+
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const candidateSample = sampleRouteAtDistance(agentRoute, initialDist);
+          const tx = Math.floor((candidateSample.x + halfBoard) / TILE_WORLD_SIZE);
+          const tz = Math.floor((candidateSample.z + halfBoard) / TILE_WORLD_SIZE);
+          if (!nodeOccupancyMap.has(`${tx},${tz}`)) {
+            break;
+          }
+          initialDist = (initialDist + TILE_WORLD_SIZE * 1.15) % route.totalLength;
+        }
+
+        const navAgent = createVehicleNavAgent(
+          agentRoute,
+          initialDist,
+          nodeOccupancyMap
+        );
+        const initialSample = sampleRouteAtDistance(agentRoute, initialDist);
+        const initialElev = getRoadSurfaceYAndPitch(
+          initialSample.x,
+          initialSample.z,
+          grid,
+          initialSample.tangentX,
+          initialSample.tangentZ
+        );
+        const mesh = createVehicleMesh(agentRoute.kind, idx);
+        mesh.rotation.order = 'YZX';
+        mesh.position.set(initialSample.x, initialElev.y, initialSample.z);
+        mesh.rotation.y = initialSample.yaw;
+        mesh.rotation.z = initialElev.pitch;
+        vehicleGroup.add(mesh);
+
+        vehicles.push({
+          mesh,
+          navAgent,
+        });
       }
       container.dataset.activeVehicleCount = String(vehicles.length);
     };
@@ -2062,15 +2130,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           const tileKey = `${x},${z}`;
           const tileSig = `${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
             tile.isUpgraded ? 1 : 0
-          }|${tile.isFlooded ? 1 : 0}|${tile.hasDrainage ? 1 : 0}|${
-            tile.isReservedPublicLand ? 1 : 0
-          }|${activeHeatmap === 'land_value' ? tile.landValue.toFixed(1) : ''}|${
-            tile.constructionRemainingDays
-          }|${tile.constructionTotalDays}|${tile.sidewalkVendors ? 1 : 0}|${
-            tile.disputeTurns > 0 ? 1 : 0
-          }|${roadConn.north ? 1 : 0}${roadConn.south ? 1 : 0}${
-            roadConn.west ? 1 : 0
-          }${roadConn.east ? 1 : 0}|${
+          }|fb:${tile.isFlagBoulevard ? 1 : 0}|${tile.isFlooded ? 1 : 0}|${
+            tile.hasDrainage ? 1 : 0
+          }|${tile.isReservedPublicLand ? 1 : 0}|${
+            activeHeatmap === 'land_value' ? tile.landValue.toFixed(1) : ''
+          }|${tile.constructionRemainingDays}|${tile.constructionTotalDays}|${
+            tile.sidewalkVendors ? 1 : 0
+          }|${tile.disputeTurns > 0 ? 1 : 0}|${roadConn.north ? 1 : 0}${
+            roadConn.south ? 1 : 0
+          }${roadConn.west ? 1 : 0}${roadConn.east ? 1 : 0}|${
             riverBanks
               ? `${riverBanks.northLand ? 1 : 0}${riverBanks.southLand ? 1 : 0}${
                   riverBanks.westLand ? 1 : 0

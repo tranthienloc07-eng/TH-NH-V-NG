@@ -9,6 +9,7 @@ import {
   EXPANSION_POP_TARGET,
   EXPANSION_TREASURY_TARGET,
   formatVnd,
+  generateDeterministicVietnameseDisplayName,
   getDifficultySpec,
   getPolicyUnlockRequirementLabel,
   getRegionName,
@@ -673,20 +674,53 @@ export function saveGameStateToLocalStorage(
 }
 
 function normalizeGridTilesCompat(grid: TileData[][]): TileData[][] {
+  const usedDisplayNames = new Set<string>();
+  for (const row of grid) {
+    for (const cell of row) {
+      if (cell.displayName) {
+        usedDisplayNames.add(cell.displayName);
+      }
+    }
+  }
+
   return grid.map((row) =>
-    row.map((cell) => ({
-      ...cell,
-      isUpgraded: Boolean(cell.isUpgraded),
-      occupantsByTier: cell.occupantsByTier
-        ? { ...cell.occupantsByTier }
-        : { unskilled: 0, skilled: 0, educated: 0 },
-      requiredWorkers: cell.requiredWorkers
-        ? { ...cell.requiredWorkers }
-        : { unskilled: 0, skilled: 0, educated: 0 },
-      assignedWorkers: cell.assignedWorkers
-        ? { ...cell.assignedWorkers }
-        : { unskilled: 0, skilled: 0, educated: 0 },
-    }))
+    row.map((cell) => {
+      const isUpgraded = Boolean(cell.isUpgraded);
+      const isCustomRenamed = Boolean(cell.isCustomRenamed);
+      let displayName = cell.displayName;
+      if (!displayName && isBuiltStructure(cell.type)) {
+        if (isCustomRenamed && cell.customName) {
+          displayName = cell.customName;
+        } else {
+          displayName = generateDeterministicVietnameseDisplayName(
+            cell.type,
+            cell.x,
+            cell.z,
+            cell.instanceId,
+            cell.elevation,
+            isUpgraded,
+            usedDisplayNames
+          );
+        }
+        usedDisplayNames.add(displayName);
+      }
+      return {
+        ...cell,
+        isUpgraded,
+        isCustomRenamed,
+        isFlagBoulevard: cell.type === 'road_urban' ? Boolean(cell.isFlagBoulevard) : false,
+        displayName,
+        occupantsByTier: cell.occupantsByTier
+          ? { ...cell.occupantsByTier }
+          : { unskilled: 0, skilled: 0, educated: 0 },
+        requiredWorkers: cell.requiredWorkers
+          ? { ...cell.requiredWorkers }
+          : { unskilled: 0, skilled: 0, educated: 0 },
+        assignedWorkers: cell.assignedWorkers
+          ? { ...cell.assignedWorkers }
+          : { unskilled: 0, skilled: 0, educated: 0 },
+      };
+    })
   );
 }
 
@@ -1790,7 +1824,7 @@ export function generateCityAdvisorBriefing(
       );
       if (isChronicLowEff) {
         const label =
-          tile.customName ?? `${TILE_LABELS[t]} (${x + 1},${z + 1})`;
+          tile.displayName ?? tile.customName ?? `${TILE_LABELS[t]} (${x + 1},${z + 1})`;
         chronicLowEfficiencyBuildings.push(
           `${label} (${tile.lowEfficiencyMonths} tháng <50%)`
         );
@@ -1800,7 +1834,7 @@ export function generateCityAdvisorBriefing(
         const rawInstanceId =
           tile.instanceId ?? `BLD-${String(z * grid[0].length + x + 1).padStart(4, '0')}`;
         const displayName =
-          tile.customName ?? `${TILE_LABELS[t]} #${rawInstanceId}`;
+          tile.displayName ?? tile.customName ?? `${TILE_LABELS[t]} #${rawInstanceId}`;
         const reqU = tile.requiredWorkers?.unskilled ?? 0;
         const reqS = tile.requiredWorkers?.skilled ?? 0;
         const reqE = tile.requiredWorkers?.educated ?? 0;

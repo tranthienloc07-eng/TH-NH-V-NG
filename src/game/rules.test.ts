@@ -9,6 +9,7 @@ import {
 import {
   addInterRegionTradeRoute,
   applyToolToTile,
+  AUTOSAVE_STORAGE_KEY,
   BUILDING_SPECS,
   calculateLandClearanceCost,
   calculateLocalSupplyIndex,
@@ -27,8 +28,12 @@ import {
   evaluateNewLoanEligibility,
   evaluateOnboardingProgress,
   evaluatePlacementRisk,
+  FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION,
+  FLAG_BOULEVARD_HAPPINESS_MAX,
+  FLAG_BOULEVARD_UPGRADE_COST_BILLION,
   generateCityAdvisorBriefing,
   getBuildingFinancialPreview,
+  getConnectedRoadUrbanFlagUpgradeCandidates,
   getCreditLimitInfo,
   getCreditRatingByPci,
   getLoanInterestRateByPci,
@@ -40,6 +45,7 @@ import {
   hasPlayerActuallyPlayed,
   isPolicyUnlockedAtLevel,
   isToolUnlockedAtLevel,
+  loadGameStateFromLocalStorage,
   markSettlementReportRead,
   MAX_DAY_TICK_MS,
   MAX_REGIONS,
@@ -60,7 +66,10 @@ import {
   TOOLS,
   triggerShowbizConcert,
   unreservePublicLand,
+  upgradeConnectedRoadsToFlagBoulevard,
+  upgradeRoadToFlagBoulevard,
   upgradeTileInPlace,
+  VEHICLE_MIX_SPEC,
   withdrawDepositEarly,
 } from './rules';
 import { computeCameraAmbienceProfile, soundEngine } from './audio';
@@ -2451,4 +2460,222 @@ test('29. FN01 Credit Cap, 45% DSR Lock, Stepped Interest, Credit Inflation Surc
   assert.equal(factoryProb?.category, 'efficiency');
   assert.equal(foodProb?.category, 'supply');
 });
+
+test('30. GV10 Traffic Vehicle Mix (motorbike, car, bus, truck), curbside offset & speed hierarchy', () => {
+  let state = createInitialGameState(true, 'easy');
+  state.treasury = 500;
+  for (let x = 2; x <= 14; x++) {
+    state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+    state.grid[5][x].constructionRemainingDays = 0;
+  }
+  for (let z = 3; z <= 8; z++) {
+    if (z === 5) continue;
+    state = applyToolToTile(state, 7, z, 'road_urban').nextState;
+    state.grid[z][7].constructionRemainingDays = 0;
+  }
+  // Place only residential + utility (missing commercial/industrial pairs to verify fallback NEVER degrades bus/truck into car)
+  state = applyToolToTile(state, 3, 4, 'res_low').nextState;
+  state.grid[4][3].constructionRemainingDays = 0;
+  state = applyToolToTile(state, 10, 4, 'util_power_water').nextState;
+  state.grid[4][10].constructionRemainingDays = 0;
+
+  const routes = generateVehicleRoutesFromGrid(state.grid);
+  const motorRoutes = routes.filter((r) => r.kind === 'motorbike');
+  const carRoutes = routes.filter((r) => r.kind === 'car');
+  const busRoutes = routes.filter((r) => r.kind === 'bus');
+  const truckRoutes = routes.filter((r) => r.kind === 'truck');
+
+  assert.ok(motorRoutes.length > 0, 'Expected motorbike routes');
+  assert.ok(carRoutes.length > 0, 'Expected car routes');
+  assert.ok(busRoutes.length > 0, 'Expected bus routes without fallback to car');
+  assert.ok(truckRoutes.length > 0, 'Expected truck routes without fallback to car');
+
+  // Verify speed hierarchy: motorbike > car > bus > truck
+  assert.ok(motorRoutes[0].speed > carRoutes[0].speed);
+  assert.ok(carRoutes[0].speed > busRoutes[0].speed);
+  assert.ok(busRoutes[0].speed > truckRoutes[0].speed);
+
+  // Verify motorbike curbside lane offset vs car center lane offset
+  const eastDir = { dx: 1, dz: 0 };
+  const sampleRoadTile = state.grid[5][5];
+  const motorLanePts = buildTileLaneCurvePoints(
+    sampleRoadTile,
+    eastDir,
+    eastDir,
+    state.grid[5][6],
+    VEHICLE_MIX_SPEC.motorbike.laneOffset
+  );
+  const carLanePts = buildTileLaneCurvePoints(
+    sampleRoadTile,
+    eastDir,
+    eastDir,
+    state.grid[5][6],
+    VEHICLE_MIX_SPEC.car.laneOffset
+  );
+  const tileCenterZ = (5 - 18 / 2 + 0.5) * 3.2;
+  assert.ok(
+    Math.abs(motorLanePts[0].z - tileCenterZ) > Math.abs(carLanePts[0].z - tileCenterZ),
+    'Motorbike lane must ride closer to the curb'
+  );
+});
+
+test('31. NM01 Deterministic Vietnamese Business / n.t.c. Naming, Legacy Backfill & Manual Rename', () => {
+  let state = createInitialGameState(true, 'easy');
+  state.treasury = 500;
+  for (let x = 2; x <= 12; x++) {
+    state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+    state.grid[5][x].constructionRemainingDays = 0;
+  }
+  state = applyToolToTile(state, 3, 4, 'com_market').nextState;
+  state = applyToolToTile(state, 4, 4, 'com_market').nextState;
+  state = applyToolToTile(state, 5, 4, 'com_street').nextState;
+  state = applyToolToTile(state, 6, 4, 'ind_food').nextState;
+  state = applyToolToTile(state, 7, 4, 'res_low').nextState;
+  state = applyToolToTile(state, 8, 4, 'pub_admin').nextState;
+
+  const builtNames = [
+    state.grid[4][3].displayName,
+    state.grid[4][4].displayName,
+    state.grid[4][5].displayName,
+    state.grid[4][6].displayName,
+    state.grid[4][7].displayName,
+    state.grid[4][8].displayName,
+  ];
+  for (const name of builtNames) {
+    assert.ok(name && name.trim().length > 2, 'Expected non-empty Vietnamese displayName');
+  }
+  // Ensure two identical markets get distinct Vietnamese names
+  assert.notEqual(state.grid[4][3].displayName, state.grid[4][4].displayName);
+  assert.equal(state.grid[4][3].isCustomRenamed, false);
+
+  // Manual rename updates both customName and displayName and sets isCustomRenamed = true
+  state = renameBuildingCustomName(state, 3, 4, 'Chợ Bến Thành Mới');
+  assert.equal(state.grid[4][3].customName, 'Chợ Bến Thành Mới');
+  assert.equal(state.grid[4][3].displayName, 'Chợ Bến Thành Mới');
+  assert.equal(state.grid[4][3].isCustomRenamed, true);
+
+  // Legacy autosave without displayName backfills unique deterministic Vietnamese names on load
+  const legacyPayload = JSON.parse(JSON.stringify(state));
+  delete legacyPayload.grid[4][4].displayName;
+  delete legacyPayload.grid[4][4].isCustomRenamed;
+  delete legacyPayload.grid[4][5].displayName;
+  delete legacyPayload.grid[4][5].isCustomRenamed;
+  const regKey = `${legacyPayload.activeRegion.rx},${legacyPayload.activeRegion.rz}`;
+  legacyPayload.regionGrids[regKey] = legacyPayload.grid;
+
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const memStore: Record<string, string> = {
+    [AUTOSAVE_STORAGE_KEY]: JSON.stringify(legacyPayload),
+  };
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => (k in memStore ? memStore[k] : null),
+      setItem: (k: string, v: string) => {
+        memStore[k] = v;
+      },
+      removeItem: (k: string) => {
+        delete memStore[k];
+      },
+    },
+  };
+  try {
+    const loaded = loadGameStateFromLocalStorage();
+    assert.ok(loaded);
+    assert.equal(loaded.grid[4][3].displayName, 'Chợ Bến Thành Mới');
+    assert.equal(loaded.grid[4][3].isCustomRenamed, true);
+    assert.ok(loaded.grid[4][4].displayName && loaded.grid[4][4].displayName.length > 2);
+    assert.ok(loaded.grid[4][5].displayName && loaded.grid[4][5].displayName.length > 2);
+    assert.equal(loaded.grid[4][4].isCustomRenamed, false);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
+});
+
+test('32. GV12 Flag Boulevard (road_urban only, cost, greenery upkeep, +0.5 happiness cap +10, >=6 cluster +1 PCI, clearance reset)', () => {
+  let state = createInitialGameState(true, 'easy');
+  state.treasury = 500;
+  // Build 1 road_alley, 1 road_highway, and 7 connected road_urban tiles
+  state = applyToolToTile(state, 2, 4, 'road_alley').nextState;
+  state.grid[4][2].constructionRemainingDays = 0;
+  state = applyToolToTile(state, 2, 6, 'road_highway').nextState;
+  state.grid[6][2].constructionRemainingDays = 0;
+
+  for (let x = 3; x <= 9; x++) {
+    state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+  }
+  // Under-construction road_urban must reject Flag Boulevard upgrade
+  const underConstrRes = upgradeRoadToFlagBoulevard(state, 3, 5);
+  assert.equal(underConstrRes.success, false);
+
+  for (let x = 3; x <= 9; x++) {
+    state.grid[5][x].constructionRemainingDays = 0;
+  }
+
+  // Non-road_urban roads must reject Flag Boulevard upgrade
+  assert.equal(upgradeRoadToFlagBoulevard(state, 2, 4).success, false);
+  assert.equal(upgradeRoadToFlagBoulevard(state, 2, 6).success, false);
+
+  const baseMetrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0, state.difficulty);
+  state.metrics = baseMetrics;
+  const treasuryBeforeSingle = state.treasury;
+
+  // Single tile upgrade
+  const singleRes = upgradeRoadToFlagBoulevard(state, 3, 5);
+  assert.equal(singleRes.success, true);
+  state = singleRes.nextState;
+  assert.equal(state.grid[5][3].isFlagBoulevard, true);
+  assert.ok(Math.abs(treasuryBeforeSingle - state.treasury - FLAG_BOULEVARD_UPGRADE_COST_BILLION) < 0.001);
+  assert.equal(state.metrics.flagBoulevardCount, 1);
+  assert.equal(state.metrics.flagBoulevardHappinessBonus, 0.5);
+  assert.equal(state.metrics.flagBoulevardClusterCount, 0);
+
+  // Connected segment candidates should be the remaining 6 road_urban tiles
+  const remainingCandidates = getConnectedRoadUrbanFlagUpgradeCandidates(state.grid, 3, 5);
+  assert.equal(remainingCandidates.length, 6);
+
+  const connectedRes = upgradeConnectedRoadsToFlagBoulevard(state, 3, 5);
+  assert.equal(connectedRes.success, true);
+  state = connectedRes.nextState;
+  assert.equal(state.metrics.flagBoulevardCount, 7);
+  assert.equal(state.metrics.flagBoulevardClusterCount, 1);
+  assert.equal(state.metrics.flagBoulevardHappinessBonus, 3.5);
+  assert.equal(state.metrics.pci, baseMetrics.pci + 1);
+
+  // Check greenery upkeep (+0.004 * difficultyMultiplier on top of base 0.005)
+  const flagTileEcon = computeTileEconomics(
+    state.grid,
+    state.grid[5][3],
+    state.policies,
+    state.metrics.pci,
+    state.metrics.supplyChainIndex,
+    { unskilled: 0, skilled: 0, educated: 0 },
+    0,
+    state.difficulty
+  );
+  const expectedMaint = Number(
+    ((BUILDING_SPECS.road_urban.maintenanceBillion + FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION) * 0.8).toFixed(4)
+  );
+  assert.equal(flagTileEcon.maintenanceCostBillion, expectedMaint);
+
+  // Verify Happiness cap at +10 with >= 20 Flag Boulevard tiles
+  for (let x = 1; x <= 16; x++) {
+    state = applyToolToTile(state, x, 7, 'road_urban').nextState;
+    state.grid[7][x].constructionRemainingDays = 0;
+  }
+  const bulkRes = upgradeConnectedRoadsToFlagBoulevard(state, 1, 7);
+  assert.equal(bulkRes.success, true);
+  state = bulkRes.nextState;
+  assert.ok((state.metrics.flagBoulevardCount ?? 0) >= 23);
+  assert.equal(state.metrics.flagBoulevardHappinessBonus, FLAG_BOULEVARD_HAPPINESS_MAX);
+
+  // Clearing a Flag Boulevard tile resets isFlagBoulevard
+  const clearRes = applyToolToTile(state, 3, 5, 'act_clearance');
+  assert.equal(clearRes.success, true);
+  assert.equal(clearRes.nextState.grid[5][3].isFlagBoulevard, false);
+});
+
 

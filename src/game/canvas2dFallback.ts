@@ -485,11 +485,91 @@ export function mountIsometricCanvasFallback({
     zoom = Math.max(0.5, Math.min(1.8, zoom - e.deltaY * 0.0008));
   };
 
+  const supportsPointerEvents = typeof window !== 'undefined' && 'PointerEvent' in window;
+
+  const onTouchStartFallback = (e: TouchEvent) => {
+    if (!e.touches || e.touches.length !== 1) {
+      clearTouchLongPress();
+      isDragging = false;
+      return;
+    }
+    const t = e.touches[0];
+    onPointerDown({
+      clientX: t.clientX,
+      clientY: t.clientY,
+      button: 0,
+      pointerType: 'touch',
+    } as unknown as PointerEvent);
+  };
+
+  const onTouchMoveFallback = (e: TouchEvent) => {
+    if (!e.touches || e.touches.length !== 1) return;
+    e.preventDefault();
+    const t = e.touches[0];
+    onPointerMove({
+      clientX: t.clientX,
+      clientY: t.clientY,
+      buttons: 1,
+      pointerType: 'touch',
+    } as unknown as PointerEvent);
+  };
+
+  const onTouchEndFallback = (e: TouchEvent) => {
+    const t = e.changedTouches && e.changedTouches[0];
+    if (!t) {
+      onPointerCancel();
+      return;
+    }
+    onPointerUp({
+      clientX: t.clientX,
+      clientY: t.clientY,
+      button: 0,
+      pointerType: 'touch',
+    } as unknown as PointerEvent);
+  };
+
+  const onMouseDownFallback = (e: MouseEvent) => {
+    onPointerDown({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      button: e.button,
+      pointerType: 'mouse',
+    } as unknown as PointerEvent);
+  };
+
+  const onMouseMoveFallback = (e: MouseEvent) => {
+    onPointerMove({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      buttons: e.buttons,
+      pointerType: 'mouse',
+    } as unknown as PointerEvent);
+  };
+
+  const onMouseUpFallback = (e: MouseEvent) => {
+    onPointerUp({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      button: e.button,
+      pointerType: 'mouse',
+    } as unknown as PointerEvent);
+  };
+
   canvas.style.touchAction = 'none';
-  canvas.addEventListener('pointerdown', onPointerDown);
-  canvas.addEventListener('pointermove', onPointerMove);
-  canvas.addEventListener('pointerup', onPointerUp);
-  canvas.addEventListener('pointercancel', onPointerCancel);
+  if (supportsPointerEvents) {
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerCancel);
+  } else {
+    canvas.addEventListener('touchstart', onTouchStartFallback, { passive: true });
+    canvas.addEventListener('touchmove', onTouchMoveFallback, { passive: false });
+    canvas.addEventListener('touchend', onTouchEndFallback);
+    canvas.addEventListener('touchcancel', onPointerCancel);
+    canvas.addEventListener('mousedown', onMouseDownFallback);
+    canvas.addEventListener('mousemove', onMouseMoveFallback);
+    canvas.addEventListener('mouseup', onMouseUpFallback);
+  }
   canvas.addEventListener('contextmenu', onContextMenu);
   canvas.addEventListener('wheel', onWheel, { passive: false });
 
@@ -733,9 +813,17 @@ export function mountIsometricCanvasFallback({
             ? '#f97316'
             : agent.kind === 'bus'
             ? '#38bdf8'
+            : agent.kind === 'car'
+            ? '#f8fafc'
             : '#facc15';
         ctx.beginPath();
-        ctx.arc(vPt.x, vPt.y, Math.max(2.5, 3.8 * zoom), 0, Math.PI * 2);
+        ctx.arc(
+          vPt.x,
+          vPt.y,
+          Math.max(2.2, (agent.kind === 'motorbike' ? 2.8 : 3.8) * zoom),
+          0,
+          Math.PI * 2
+        );
         ctx.fill();
       }
 
@@ -885,10 +973,20 @@ export function mountIsometricCanvasFallback({
     }
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
-    canvas.removeEventListener('pointerdown', onPointerDown);
-    canvas.removeEventListener('pointermove', onPointerMove);
-    canvas.removeEventListener('pointerup', onPointerUp);
-    canvas.removeEventListener('pointercancel', onPointerCancel);
+    if (supportsPointerEvents) {
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerCancel);
+    } else {
+      canvas.removeEventListener('touchstart', onTouchStartFallback);
+      canvas.removeEventListener('touchmove', onTouchMoveFallback);
+      canvas.removeEventListener('touchend', onTouchEndFallback);
+      canvas.removeEventListener('touchcancel', onPointerCancel);
+      canvas.removeEventListener('mousedown', onMouseDownFallback);
+      canvas.removeEventListener('mousemove', onMouseMoveFallback);
+      canvas.removeEventListener('mouseup', onMouseUpFallback);
+    }
     canvas.removeEventListener('contextmenu', onContextMenu);
     canvas.removeEventListener('wheel', onWheel);
     if (canvas.parentNode === container) {

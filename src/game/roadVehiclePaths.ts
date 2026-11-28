@@ -1,10 +1,15 @@
-import { canRoadsConnect, isResidentialTile, isRoadTile } from './rules';
-import { TileData, TransitLevel } from './types';
+import {
+  canRoadsConnect,
+  isResidentialTile,
+  isRoadTile,
+  VEHICLE_MIX_SPEC,
+} from './rules';
+import { TileData, TransitLevel, VehicleType } from './types';
 
 export interface VehicleRoutingOptions {
   banTrucksInResidential?: boolean;
   transitLevel?: TransitLevel;
-  vehicleKind?: 'motorbike' | 'bus' | 'truck';
+  vehicleKind?: VehicleType;
 }
 
 export function isRoadRestrictedForTruck(
@@ -50,7 +55,7 @@ export interface VehicleWaypoint {
 
 export interface VehicleSplineRoute {
   id: string;
-  kind: 'motorbike' | 'bus' | 'truck';
+  kind: VehicleType;
   speed: number;
   points: VehicleWaypoint[];
   cumulativeLengths: number[];
@@ -281,7 +286,8 @@ export function buildTileLaneCurvePoints(
   tile: TileData,
   inDir: DirVec2,
   outDir: DirVec2,
-  nextTile?: TileData
+  nextTile?: TileData,
+  laneOffset: number = VEHICLE_LANE_OFFSET
 ): VehicleWaypoint[] {
   const { cx, cz } = tileCenterWorld(tile.x, tile.z);
   const halfTile = ROAD_TILE_WORLD_SIZE / 2;
@@ -291,11 +297,11 @@ export function buildTileLaneCurvePoints(
   const yStart = getRoadSurfaceY(tile);
   const yEnd = nextTile ? (yStart + getRoadSurfaceY(nextTile)) * 0.5 : yStart;
 
-  const entryX = cx - inDir.dx * halfTile + rIn.dx * VEHICLE_LANE_OFFSET;
-  const entryZ = cz - inDir.dz * halfTile + rIn.dz * VEHICLE_LANE_OFFSET;
+  const entryX = cx - inDir.dx * halfTile + rIn.dx * laneOffset;
+  const entryZ = cz - inDir.dz * halfTile + rIn.dz * laneOffset;
 
-  const exitX = cx + outDir.dx * halfTile + rOut.dx * VEHICLE_LANE_OFFSET;
-  const exitZ = cz + outDir.dz * halfTile + rOut.dz * VEHICLE_LANE_OFFSET;
+  const exitX = cx + outDir.dx * halfTile + rOut.dx * laneOffset;
+  const exitZ = cz + outDir.dz * halfTile + rOut.dz * laneOffset;
 
   const points: VehicleWaypoint[] = [];
 
@@ -319,10 +325,10 @@ export function buildTileLaneCurvePoints(
   if (isReverseDir(inDir, outDir)) {
     // Quay đầu (U-turn) mượt tại đầu mút bằng đường cong Cubic Bézier
     const turnDepth = 0.52;
-    const p1x = cx + inDir.dx * turnDepth + rIn.dx * VEHICLE_LANE_OFFSET;
-    const p1z = cz + inDir.dz * turnDepth + rIn.dz * VEHICLE_LANE_OFFSET;
-    const p2x = cx + inDir.dx * turnDepth + rOut.dx * VEHICLE_LANE_OFFSET;
-    const p2z = cz + inDir.dz * turnDepth + rOut.dx * VEHICLE_LANE_OFFSET;
+    const p1x = cx + inDir.dx * turnDepth + rIn.dx * laneOffset;
+    const p1z = cz + inDir.dz * turnDepth + rIn.dz * laneOffset;
+    const p2x = cx + inDir.dx * turnDepth + rOut.dx * laneOffset;
+    const p2z = cz + inDir.dz * turnDepth + rOut.dz * laneOffset;
 
     const steps = 10;
     for (let i = 0; i < steps; i++) {
@@ -352,8 +358,8 @@ export function buildTileLaneCurvePoints(
 
   // Khúc cua 90 độ (Góc chữ L, Ngã Ba T-Junction, Ngã Tư Cross-Intersection):
   // Điểm điều khiển P_ctrl là giao điểm chính xác của tâm làn vào và tâm làn ra!
-  const ctrlX = cx + (rIn.dx + rOut.dx) * VEHICLE_LANE_OFFSET;
-  const ctrlZ = cz + (rIn.dz + rOut.dz) * VEHICLE_LANE_OFFSET;
+  const ctrlX = cx + (rIn.dx + rOut.dx) * laneOffset;
+  const ctrlZ = cz + (rIn.dz + rOut.dz) * laneOffset;
 
   const steps = 10;
   for (let i = 0; i < steps; i++) {
@@ -401,7 +407,7 @@ function getConnectedRoadNeighbors(
 
 function finalizeSplineRoute(
   id: string,
-  kind: 'motorbike' | 'bus' | 'truck',
+  kind: VehicleType,
   rawPoints: VehicleWaypoint[]
 ): VehicleSplineRoute | null {
   if (rawPoints.length < 4) return null;
@@ -436,7 +442,8 @@ function finalizeSplineRoute(
 
   if (totalLength < 1.0) return null;
 
-  const speed = kind === 'truck' ? 5.6 : kind === 'bus' ? 4.2 : 4.9;
+  const speedMult = VEHICLE_MIX_SPEC[kind]?.speedMultiplier ?? 1.0;
+  const speed = Number((4.8 * speedMult).toFixed(2));
   return {
     id,
     kind,
@@ -457,7 +464,7 @@ export type NodeOccupancyMap = Map<string, string>;
 
 export interface VehicleNavAgentState {
   id: string;
-  kind: 'motorbike' | 'bus' | 'truck';
+  kind: VehicleType;
   route: VehicleSplineRoute;
   distance: number;
   currentYaw: number;
@@ -645,11 +652,12 @@ export function findAStarRoadPath(
  */
 export function buildSplineRouteFromTilePath(
   id: string,
-  kind: 'motorbike' | 'bus' | 'truck',
+  kind: VehicleType,
   grid: TileData[][],
   tilePath: RoadNodeCoord[]
 ): VehicleSplineRoute | null {
   if (tilePath.length < 2) return null;
+  const laneOffset = VEHICLE_MIX_SPEC[kind]?.laneOffset ?? VEHICLE_LANE_OFFSET;
 
   // Kiểm tra tất cả các ô trong tilePath đều là ô đường hợp lệ và liền kề nhau
   const cleanPath: RoadNodeCoord[] = [tilePath[0]];
@@ -690,7 +698,7 @@ export function buildSplineRouteFromTilePath(
       const inDir = getCardinalDirBetweenTiles(prevCoord, currCoord);
       const outDir = getCardinalDirBetweenTiles(currCoord, nextCoord);
       loopWaypoints.push(
-        ...buildTileLaneCurvePoints(currTile, inDir, outDir, nextTile)
+        ...buildTileLaneCurvePoints(currTile, inDir, outDir, nextTile, laneOffset)
       );
     }
     return finalizeSplineRoute(id, kind, loopWaypoints);
@@ -710,7 +718,8 @@ export function buildSplineRouteFromTilePath(
     tile0,
     dir1to0,
     dir0to1,
-    tile1
+    tile1,
+    laneOffset
   );
   const splitIdx = Math.floor(startUTurnPts.length / 2);
   // Nửa sau của U-turn tại T_0 đi từ đỉnh T_0 thẳng ra biên T_1 (đặt làm điểm xuất phát distance = 0)
@@ -730,7 +739,7 @@ export function buildSplineRouteFromTilePath(
     const inDir = getCardinalDirBetweenTiles(prevCoord, currCoord);
     const outDir = getCardinalDirBetweenTiles(currCoord, nextCoord);
     waypoints.push(
-      ...buildTileLaneCurvePoints(currTile, inDir, outDir, nextTile)
+      ...buildTileLaneCurvePoints(currTile, inDir, outDir, nextTile, laneOffset)
     );
   }
 
@@ -746,7 +755,8 @@ export function buildSplineRouteFromTilePath(
       goalTile,
       dirIntoGoal,
       dirOutFromGoal,
-      beforeGoalTile
+      beforeGoalTile,
+      laneOffset
     )
   );
 
@@ -760,7 +770,7 @@ export function buildSplineRouteFromTilePath(
     const inDir = getCardinalDirBetweenTiles(prevCoord, currCoord);
     const outDir = getCardinalDirBetweenTiles(currCoord, nextCoord);
     waypoints.push(
-      ...buildTileLaneCurvePoints(currTile, inDir, outDir, nextTile)
+      ...buildTileLaneCurvePoints(currTile, inDir, outDir, nextTile, laneOffset)
     );
   }
 
@@ -839,12 +849,12 @@ export function generateVehicleRoutesFromGrid(
       );
       const maxRoutesForComponent =
         component.length >= 16
+          ? 8
+          : component.length >= 8
+          ? 6
+          : component.length >= 4
           ? 4
-          : component.length >= 10
-          ? 3
-          : component.length >= 5
-          ? 2
-          : 1;
+          : 2;
 
       const isRoadAdjacentTo = (
         roadTile: TileData,
@@ -868,6 +878,24 @@ export function generateVehicleRoutesFromGrid(
           'com_office',
         ])
       );
+      const civicAdjRoads = component.filter((t) =>
+        isRoadAdjacentTo(t, [
+          'pub_admin',
+          'pub_hospital',
+          'priv_hospital',
+          'pub_school',
+          'priv_school',
+          'pub_edu_med',
+          'pub_security',
+          'showbiz_stadium',
+        ])
+      );
+      const arterialRoads = component.filter(
+        (t) =>
+          t.type === 'road_urban' ||
+          t.type === 'road_ring' ||
+          t.type === 'road_highway'
+      );
       const cargoOriginRoads = component.filter((t) =>
         isRoadAdjacentTo(t, [
           'agr_farm',
@@ -884,60 +912,102 @@ export function generateVehicleRoutesFromGrid(
           'gateway_station',
         ])
       );
+      const rowsLen = grid.length;
+      const colsLen = grid[0]?.length ?? 0;
+      const mapEdgeRoads = component.filter(
+        (t) =>
+          t.x === 0 ||
+          t.z === 0 ||
+          t.x === colsLen - 1 ||
+          t.z === rowsLen - 1 ||
+          isRoadAdjacentTo(t, ['gateway_port', 'gateway_station'])
+      );
+      const motorbikeOriginRoads = component.filter(
+        (t) =>
+          isRoadAdjacentTo(t, ['res_low', 'res_mid', 'res_high', 'com_market', 'com_street']) ||
+          t.type === 'road_alley' ||
+          t.type === 'road_urban'
+      );
+
+      const hasTruckDemand =
+        !banTrucksInResidential &&
+        (cargoOriginRoads.length > 0 || cargoDestRoads.length > 0);
+      const hasBusDemand =
+        resAdjRoads.length > 0 ||
+        comAdjRoads.length > 0 ||
+        civicAdjRoads.length > 0;
+
+      // GV10: Lập danh sách loại xe đa dạng (motorbike, car, bus, truck) thay vì để ô tô con chiếm đa số
+      const kindSchedule: VehicleType[] =
+        maxRoutesForComponent <= 2
+          ? hasTruckDemand
+            ? ['truck', 'bus']
+            : hasBusDemand || transitLevel >= 1
+            ? ['bus', 'motorbike']
+            : ['motorbike', 'car']
+          : ['truck', 'bus', 'motorbike', 'car', 'motorbike', 'car', 'motorbike', 'bus'];
 
       const usedPairKeys = new Set<string>();
       const primaryInteriorPenalty = new Set<string>();
 
       for (let rIdx = 0; rIdx < maxRoutesForComponent; rIdx++) {
-        // GV08: Xác định loại xe ưu tiên theo tuyến thực tế (Bus: dân cư <-> thương mại; Truck: nông/CN <-> chợ/mall/cảng)
-        const hasBusDemand = resAdjRoads.length > 0 && comAdjRoads.length > 0;
-        const hasTruckDemand =
-          cargoOriginRoads.length > 0 && cargoDestRoads.length > 0;
-
-        let desiredKind: 'motorbike' | 'bus' | 'truck' =
-          hasTruckDemand && rIdx === 0
-            ? 'truck'
-            : hasBusDemand && rIdx <= 1
-            ? 'bus'
-            : hasHighwayOrRing
-            ? rIdx === 0
-              ? 'truck'
-              : 'bus'
-            : transitLevel >= 2
-            ? 'bus'
-            : transitLevel === 1
-            ? rIdx === 0 || component.length >= 4
-              ? 'bus'
-              : 'motorbike'
-            : component.length >= 5 && rIdx === 1
-            ? 'bus'
-            : 'motorbike';
+        let desiredKind: VehicleType = kindSchedule[rIdx % kindSchedule.length];
 
         const startAnchor =
           candidateAnchors[rIdx % candidateAnchors.length] ?? component[0];
 
-        // Chọn điểm đích (goal) trong cùng component có khoảng cách xa nhất & khớp ngữ nghĩa Bus/Truck
+        // Chọn điểm đích (goal) trong cùng component khớp ngữ nghĩa từng loại xe
         let bestPath: RoadNodeCoord[] | null = null;
         let bestScore = -1;
 
         const searchPathWithKind = (
-          vehKind: 'motorbike' | 'bus' | 'truck'
+          vehKind: VehicleType
         ): RoadNodeCoord[] | null => {
           let chosenPath: RoadNodeCoord[] | null = null;
           let chosenScore = -1;
 
           let startPool: TileData[] = [startAnchor];
-          if (vehKind === 'bus' && resAdjRoads.length > 0) {
-            startPool = [resAdjRoads[rIdx % resAdjRoads.length], startAnchor];
-          } else if (vehKind === 'truck' && cargoOriginRoads.length > 0) {
+          if (vehKind === 'bus') {
+            // Bus ưu tiên res_* <-> com_*; fallback qua trục đường chính / công cộng / dân cư (KHÔNG đổi thành car)
+            const busStartPool =
+              resAdjRoads.length > 0
+                ? resAdjRoads
+                : civicAdjRoads.length > 0
+                ? civicAdjRoads
+                : arterialRoads.length > 0
+                ? arterialRoads
+                : component;
+            startPool = [busStartPool[rIdx % busStartPool.length], startAnchor];
+          } else if (vehKind === 'truck') {
+            // Truck ưu tiên agr/ind <-> chợ/mall/cảng; fallback cụm sản xuất / đường trục / mép bản đồ (KHÔNG đổi thành car)
+            const rawTruckStarts =
+              cargoOriginRoads.length > 0
+                ? cargoOriginRoads
+                : arterialRoads.length > 0
+                ? arterialRoads
+                : mapEdgeRoads.length > 0
+                ? mapEdgeRoads
+                : component;
             const validOrigins = banTrucksInResidential
-              ? cargoOriginRoads.filter(
+              ? rawTruckStarts.filter(
                   (t) => !isRoadRestrictedForTruck(grid, t.x, t.z)
                 )
-              : cargoOriginRoads;
+              : rawTruckStarts;
             if (validOrigins.length > 0) {
               startPool = [validOrigins[rIdx % validOrigins.length]];
             }
+          } else if (vehKind === 'motorbike') {
+            const motoPool =
+              motorbikeOriginRoads.length > 0 ? motorbikeOriginRoads : component;
+            startPool = [motoPool[rIdx % motoPool.length], startAnchor];
+          } else if (vehKind === 'car') {
+            const carPool =
+              arterialRoads.length > 0
+                ? arterialRoads
+                : resAdjRoads.length > 0
+                ? resAdjRoads
+                : component;
+            startPool = [carPool[(rIdx + 1) % carPool.length], startAnchor];
           }
 
           const startCandidates =
@@ -957,13 +1027,27 @@ export function generateVehicleRoutesFromGrid(
           const effectiveStart = startCandidates[0] ?? fallbackStart;
           if (!effectiveStart) return null;
 
-          const preferredGoalSet = new Set<string>(
-            (vehKind === 'bus'
-              ? comAdjRoads
+          const preferredGoalTiles =
+            vehKind === 'bus'
+              ? comAdjRoads.length > 0
+                ? comAdjRoads
+                : civicAdjRoads.length > 0
+                ? civicAdjRoads
+                : arterialRoads
               : vehKind === 'truck'
-              ? cargoDestRoads
-              : []
-            ).map((g) => nodeKey(g.x, g.z))
+              ? cargoDestRoads.length > 0
+                ? cargoDestRoads
+                : cargoOriginRoads.length > 0
+                ? [...mapEdgeRoads, ...arterialRoads]
+                : arterialRoads
+              : vehKind === 'motorbike'
+              ? comAdjRoads.length > 0
+                ? [...comAdjRoads, ...resAdjRoads]
+                : motorbikeOriginRoads
+              : [...comAdjRoads, ...resAdjRoads, ...arterialRoads];
+
+          const preferredGoalSet = new Set<string>(
+            preferredGoalTiles.map((g) => nodeKey(g.x, g.z))
           );
 
           for (const goalCandidate of component) {
@@ -973,8 +1057,8 @@ export function generateVehicleRoutesFromGrid(
             ) {
               continue;
             }
-            const pairK1 = `${effectiveStart.x},${effectiveStart.z}->${goalCandidate.x},${goalCandidate.z}`;
-            const pairK2 = `${goalCandidate.x},${goalCandidate.z}->${effectiveStart.x},${effectiveStart.z}`;
+            const pairK1 = `${vehKind}:${effectiveStart.x},${effectiveStart.z}->${goalCandidate.x},${goalCandidate.z}`;
+            const pairK2 = `${vehKind}:${goalCandidate.x},${goalCandidate.z}->${effectiveStart.x},${effectiveStart.z}`;
             if (usedPairKeys.has(pairK1) || usedPairKeys.has(pairK2)) continue;
 
             const routeOpts: VehicleRoutingOptions = {
@@ -1027,7 +1111,7 @@ export function generateVehicleRoutesFromGrid(
 
         bestPath = searchPathWithKind(desiredKind);
         if (!bestPath && desiredKind === 'truck' && banTrucksInResidential) {
-          // Nếu cấm xe tải vào khu dân cư mà toàn bộ nhánh đường đều kề khu dân cư -> chuyển sang xe buýt
+          // Nếu cấm xe tải vào khu dân cư mà toàn bộ nhánh đường đều kề khu dân cư -> chuyển sang xe buýt (không chuyển sang ô tô con)
           desiredKind = 'bus';
           bestPath = searchPathWithKind('bus');
         }
@@ -1037,7 +1121,7 @@ export function generateVehicleRoutesFromGrid(
         const actualStart = bestPath[0];
         const goalNode = bestPath[bestPath.length - 1];
         usedPairKeys.add(
-          `${actualStart.x},${actualStart.z}->${goalNode.x},${goalNode.z}`
+          `${desiredKind}:${actualStart.x},${actualStart.z}->${goalNode.x},${goalNode.z}`
         );
 
         // Đánh dấu 1 ô giữa của tuyến đầu tiên để tuyến thứ 2 ưu tiên rẽ qua nhánh khác nếu mạng lưới có vòng lặp
@@ -1047,7 +1131,7 @@ export function generateVehicleRoutesFromGrid(
         }
 
         const route = buildSplineRouteFromTilePath(
-          `route_${actualStart.x}_${actualStart.z}_${rIdx}`,
+          `route_${actualStart.x}_${actualStart.z}_${desiredKind}_${rIdx}`,
           desiredKind,
           grid,
           bestPath

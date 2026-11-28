@@ -5,6 +5,10 @@ import {
   classifyRoadJunction,
   EXPANSION_POP_TARGET,
   EXPANSION_TREASURY_TARGET,
+  FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION,
+  FLAG_BOULEVARD_HAPPINESS_MAX,
+  FLAG_BOULEVARD_HAPPINESS_PER_TILE,
+  FLAG_BOULEVARD_MIN_CLUSTER_FOR_PCI,
   formatVnd,
   generateDefaultBuildingIdentity,
   getDifficultySpec,
@@ -820,9 +824,15 @@ export function computeTileEconomics(
       : tile.isUpgraded && tile.type === 'util_power_water'
       ? 1.5
       : 1.0;
+  const flagBoulevardUpkeep =
+    tile.type === 'road_urban' && tile.isFlagBoulevard && isComplete
+      ? FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION
+      : 0;
   const maintenanceCostBillion = Number(
     (
-      ((built && isComplete ? spec.maintenanceBillion * upgradeMaintMult : 0) +
+      ((built && isComplete
+        ? spec.maintenanceBillion * upgradeMaintMult + flagBoulevardUpkeep
+        : 0) +
         standaloneDrainUpkeep) *
       diffUpkeepMult
     ).toFixed(4)
@@ -1279,10 +1289,14 @@ export function getTileDetailedReport(
       : `LOT-${tile.x + 1}-${tile.z + 1}`);
   const customName =
     tile.customName ?? `${TILE_LABELS[tile.type]} (${tile.x + 1},${tile.z + 1})`;
+  const displayName = tile.displayName ?? customName;
 
   return {
     instanceId,
     customName,
+    displayName,
+    isCustomRenamed: Boolean(tile.isCustomRenamed),
+    isFlagBoulevard: Boolean(tile.isFlagBoulevard),
     title,
     categoryLabel,
     connectedToRoad,
@@ -1331,6 +1345,71 @@ export function getTileDetailedReport(
   };
 }
 
+export function countFlagBoulevardStats(grid: TileData[][]): {
+  count: number;
+  clusterCount: number;
+} {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  let count = 0;
+  let clusterCount = 0;
+  const visited = new Set<string>();
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  for (let z = 0; z < rows; z++) {
+    for (let x = 0; x < cols; x++) {
+      const t = grid[z][x];
+      if (
+        !t ||
+        t.type !== 'road_urban' ||
+        t.constructionRemainingDays > 0 ||
+        !t.isFlagBoulevard
+      ) {
+        continue;
+      }
+      count++;
+      const startKey = `${x},${z}`;
+      if (visited.has(startKey)) continue;
+
+      visited.add(startKey);
+      const queue: { x: number; z: number }[] = [{ x, z }];
+      let clusterSize = 0;
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        clusterSize++;
+        for (const [dx, dz] of dirs) {
+          const nx = curr.x + dx;
+          const nz = curr.z + dz;
+          const nbKey = `${nx},${nz}`;
+          if (nx < 0 || nx >= cols || nz < 0 || nz >= rows || visited.has(nbKey)) {
+            continue;
+          }
+          const nb = grid[nz][nx];
+          if (
+            nb &&
+            nb.type === 'road_urban' &&
+            nb.constructionRemainingDays === 0 &&
+            nb.isFlagBoulevard
+          ) {
+            visited.add(nbKey);
+            queue.push({ x: nx, z: nz });
+          }
+        }
+      }
+      if (clusterSize >= FLAG_BOULEVARD_MIN_CLUSTER_FOR_PCI) {
+        clusterCount++;
+      }
+    }
+  }
+
+  return { count, clusterCount };
+}
+
 export function calculatePCI(
   grid: TileData[][],
   policies: MacroPolicies,
@@ -1376,6 +1455,8 @@ export function calculatePCI(
     }
   }
 
+  const flagStats = countFlagBoulevardStats(grid);
+
   const drainageRatio = builtCount > 0 ? drainageCount / builtCount : 0.6;
   const rawInfra =
     45 +
@@ -1402,7 +1483,7 @@ export function calculatePCI(
   const basePci = Math.round(
     pciInfraScore * 0.4 + pciAdminScore * 0.3 + pciTaxScore * 0.3
   );
-  const pci = Math.max(0, Math.min(100, basePci - crisisPciPenalty));
+  const pci = Math.max(0, Math.min(100, basePci + flagStats.clusterCount - crisisPciPenalty));
 
   return {
     pci,
@@ -1961,6 +2042,13 @@ export function calculateMacroEconomy(
   // Áp lực giãn dân ở City Level >= 3: nhà ống res_low ở vùng giá đất > 8 Tỷ nhưng chưa bật Bus/BRT
   const gentrificationPenalty = Math.min(12, highLandValueResLowWithoutTransit * 2);
 
+  // GV12: Đường Cờ Tổ Quốc (+0.5 Hạnh phúc/ô, tối đa +10 toàn thành phố)
+  const flagStats = countFlagBoulevardStats(grid);
+  const flagBoulevardHappinessBonus = Math.min(
+    FLAG_BOULEVARD_HAPPINESS_MAX,
+    Number((flagStats.count * FLAG_BOULEVARD_HAPPINESS_PER_TILE).toFixed(2))
+  );
+
   const rawHappiness =
     builtCount === 0
       ? 85 +
@@ -1973,6 +2061,7 @@ export function calculateMacroEconomy(
         marketCount * 3 +
         eduMedCount * 6 +
         showbizCount * (activeConcertMonths > 0 ? 9 : 4) +
+        flagBoulevardHappinessBonus +
         (policies.welfareLevel - 40) * 0.35 +
         pitHappinessRelief +
         compensationHappinessBonus -
@@ -2074,6 +2163,9 @@ export function calculateMacroEconomy(
     monthlyLandUseRevenue: 0,
     monthlyBankNet: 0,
     highLandValueResLowWithoutTransit,
+    flagBoulevardCount: flagStats.count,
+    flagBoulevardClusterCount: flagStats.clusterCount,
+    flagBoulevardHappinessBonus,
   };
 }
 
@@ -2090,7 +2182,14 @@ export function renameBuildingCustomName(
   }
   const nextGrid = state.grid.map((row, rz) =>
     row.map((cell, rx) =>
-      rx === x && rz === z ? { ...cell, customName: trimmed } : cell
+      rx === x && rz === z
+        ? {
+            ...cell,
+            customName: trimmed,
+            displayName: trimmed,
+            isCustomRenamed: true,
+          }
+        : cell
     )
   );
   const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;

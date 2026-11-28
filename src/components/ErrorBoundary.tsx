@@ -52,10 +52,15 @@ export class ErrorBoundary extends React.Component<
         // Bỏ qua nếu trình duyệt chặn storage
       }
     }
-    const url = new URL(window.location.href);
-    url.searchParams.set('fresh', '1');
-    url.searchParams.set('autostart', '1');
-    window.location.replace(url.toString());
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('fresh', '1');
+      url.searchParams.set('autostart', '1');
+      window.location.replace(url.toString());
+    } catch {
+      const basePath = window.location.pathname || '/';
+      window.location.replace(`${basePath}?fresh=1&autostart=1`);
+    }
   };
 
   render(): React.ReactNode {

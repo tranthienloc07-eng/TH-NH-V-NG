@@ -12,6 +12,134 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        if (typeof window.globalThis === 'undefined') {
+          window.globalThis = window;
+        }
+        if (typeof window.queueMicrotask !== 'function') {
+          window.queueMicrotask = function (cb) {
+            if (typeof Promise === 'function') {
+              Promise.resolve().then(cb);
+            } else {
+              setTimeout(cb, 0);
+            }
+          };
+        }
+        if (typeof Object.values !== 'function') {
+          Object.values = function (obj) {
+            var res = [];
+            for (var k in obj) {
+              if (Object.prototype.hasOwnProperty.call(obj, k)) {
+                res.push(obj[k]);
+              }
+            }
+            return res;
+          };
+        }
+        if (typeof Object.entries !== 'function') {
+          Object.entries = function (obj) {
+            var res = [];
+            for (var k in obj) {
+              if (Object.prototype.hasOwnProperty.call(obj, k)) {
+                res.push([k, obj[k]]);
+              }
+            }
+            return res;
+          };
+        }
+        if (typeof Object.fromEntries !== 'function') {
+          Object.fromEntries = function (entries) {
+            var out = {};
+            if (!entries) return out;
+            for (var i = 0; i < entries.length; i++) {
+              if (entries[i] && entries[i].length >= 2) {
+                out[entries[i][0]] = entries[i][1];
+              }
+            }
+            return out;
+          };
+        }
+        if (!Array.prototype.flat) {
+          Array.prototype.flat = function (depth) {
+            var d = depth === undefined ? 1 : Number(depth);
+            var out = [];
+            for (var i = 0; i < this.length; i++) {
+              var item = this[i];
+              if (Array.isArray(item) && d > 0) {
+                var sub = d > 1 ? item.flat(d - 1) : item;
+                for (var j = 0; j < sub.length; j++) out.push(sub[j]);
+              } else {
+                out.push(item);
+              }
+            }
+            return out;
+          };
+        }
+        if (!Array.prototype.flatMap) {
+          Array.prototype.flatMap = function (fn, thisArg) {
+            return this.map(fn, thisArg).flat(1);
+          };
+        }
+        if (typeof window.URLSearchParams !== 'function') {
+          window.URLSearchParams = function (searchStr) {
+            this._map = {};
+            var s = String(searchStr || '');
+            if (s.charAt(0) === '?') s = s.slice(1);
+            if (!s) return;
+            var parts = s.split('&');
+            for (var i = 0; i < parts.length; i++) {
+              var kv = parts[i].split('=');
+              var key = decodeURIComponent((kv[0] || '').replace(/\+/g, ' '));
+              var val = decodeURIComponent((kv[1] || '').replace(/\+/g, ' '));
+              if (key) this._map[key] = val;
+            }
+          };
+          window.URLSearchParams.prototype.get = function (k) {
+            return Object.prototype.hasOwnProperty.call(this._map, k) ? this._map[k] : null;
+          };
+          window.URLSearchParams.prototype.set = function (k, v) {
+            this._map[String(k)] = String(v);
+          };
+          window.URLSearchParams.prototype.toString = function () {
+            var out = [];
+            for (var k in this._map) {
+              if (Object.prototype.hasOwnProperty.call(this._map, k)) {
+                out.push(encodeURIComponent(k) + '=' + encodeURIComponent(this._map[k]));
+              }
+            }
+            return out.join('&');
+          };
+        }
+
+        function showBootRecovery(errMsg) {
+          var rootEl = document.getElementById('root');
+          if (!rootEl || rootEl.childNodes.length > 0) return;
+          rootEl.innerHTML =
+            '<div style="min-height:100vh;background:#0b141e;color:#f1f5f9;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:16px;">' +
+            '<div style="max-width:420px;width:100%;background:#101e2d;border:1px solid #f59e0b;border-radius:14px;padding:20px;">' +
+            '<h2 style="margin:0 0 8px 0;font-size:16px;color:#fcd34d;">Không thể khởi chạy trực tiếp Thịnh Vượng 3D</h2>' +
+            '<p style="margin:0 0 12px 0;font-size:12px;color:#cbd5e1;line-height:1.5;">Trình duyệt cũ hoặc bộ nhớ đệm lưu tạm đang xung đột: ' +
+            String(errMsg || 'Lỗi tải script') +
+            '</p>' +
+            '<button id="tv-boot-recover-btn" type="button" style="width:100%;min-height:44px;border:none;border-radius:10px;background:#fbbf24;color:#020617;font-weight:800;font-size:13px;cursor:pointer;">Tải lại &amp; Xóa Cache</button>' +
+            '</div></div>';
+          var btn = document.getElementById('tv-boot-recover-btn');
+          if (btn) {
+            btn.onclick = function () {
+              try {
+                window.localStorage.clear();
+              } catch (_e) {}
+              window.location.replace(window.location.pathname + '?fresh=1&autostart=1');
+            };
+          }
+        }
+
+        window.addEventListener('error', function (evt) {
+          showBootRecovery(evt && evt.message ? evt.message : 'Script error');
+        });
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
@@ -22,15 +150,18 @@
       window.addEventListener(
         'contextmenu',
         function (event) {
-          const target = event.target;
-          if (
-            target instanceof HTMLCanvasElement ||
-            (target instanceof Element && target.closest('canvas'))
-          ) {
+          var target = event.target;
+          var isCanvas =
+            (typeof HTMLCanvasElement !== 'undefined' &&
+              target instanceof HTMLCanvasElement) ||
+            (target &&
+              typeof target.closest === 'function' &&
+              target.closest('canvas'));
+          if (isCanvas) {
             event.preventDefault();
           }
         },
-        { capture: true }
+        true
       );
     </script>
     <script type="module" src="/src/main.tsx"></script>

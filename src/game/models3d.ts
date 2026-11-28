@@ -6,7 +6,7 @@ import {
   getRicePaddySeasonPalette,
   ProductionVisualContext,
 } from './productionVisuals';
-import { RoadConnections, TileData, TileType } from './types';
+import { RoadConnections, TileData, TileType, VehicleType } from './types';
 
 export const TILE_WORLD_SIZE = 3.2;
 
@@ -169,7 +169,11 @@ export function getVietnameseRedTileRoofTexture(
       const shade = ((r * 7 + c * 13) & 3) * 6;
       ctx.fillStyle = `rgb(${185 + shade}, ${28 + Math.floor(shade / 2)}, ${28})`;
       ctx.beginPath();
-      ctx.roundRect(x + 1, y + 1, colW - 2, rowH - 2, 4);
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(x + 1, y + 1, colW - 2, rowH - 2, 4);
+      } else {
+        ctx.rect(x + 1, y + 1, colW - 2, rowH - 2);
+      }
       ctx.fill();
 
       ctx.strokeStyle = '#7f1d1d';
@@ -707,6 +711,181 @@ function getRoadSurfaceMat(
     roadMatCache.set(key, m);
   }
   return m;
+}
+
+let sharedVietnamFlagMat: THREE.MeshStandardMaterial | null = null;
+function getVietnameseFlagMaterial(maxAnisotropy = 4): THREE.MeshStandardMaterial {
+  if (sharedVietnamFlagMat) return sharedVietnamFlagMat;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 86;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#da251d';
+  ctx.fillRect(0, 0, 128, 86);
+
+  // Vẽ ngôi sao vàng 5 cánh sắc nét tại tâm cờ Tổ quốc
+  const cx = 64;
+  const cy = 43;
+  const outerR = 23;
+  const innerR = 9;
+  ctx.fillStyle = '#ffff00';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? outerR : innerR;
+    const px = cx + Math.cos(angle) * r;
+    const py = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  sharedVietnamFlagMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: tex,
+    roughness: 0.52,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
+  sharedVietnamFlagMat.userData.isSharedCachedMaterial = true;
+  return sharedVietnamFlagMat;
+}
+
+function addFlagBoulevardDecor(
+  group: THREE.Group,
+  roadConn: RoadConnections,
+  s: number,
+  maxAnisotropy: number
+): void {
+  const poleMat = getMat(0xe2e8f0, 0.25, 0.85);
+  const finialMat = getMat(0xfacc15, 0.2, 0.85);
+  const flagMat = getVietnameseFlagMaterial(maxAnisotropy);
+  const medianMat = getMat(0xcbd5e1, 0.72, 0.12);
+  const shrubMat = getMat(0x15803d, 0.78, 0.04);
+  const flowerGoldMat = getMat(0xf59e0b, 0.65, 0.05);
+  const flowerCoralMat = getMat(0xf43f5e, 0.65, 0.05);
+
+  const poleGeo = getCachedGeometry('gv12_flagpole', () =>
+    new THREE.CylinderGeometry(0.022 * s, 0.028 * s, 1.38 * s, 8)
+  );
+  const finialGeo = getCachedGeometry('gv12_flag_finial', () =>
+    new THREE.SphereGeometry(0.036 * s, 8, 8)
+  );
+  const flagGeo = getCachedGeometry('gv12_flag_cloth', () =>
+    new THREE.PlaneGeometry(0.46 * s, 0.3 * s)
+  );
+
+  const spawnFlagpole = (
+    px: number,
+    pz: number,
+    flagYaw: number
+  ) => {
+    const holder = new THREE.Group();
+    holder.position.set(px, 0.1 * s, pz);
+    // Trụ cờ inox đứng thẳng 90 độ vuông góc mặt vỉa hè (không nghiêng)
+    holder.rotation.set(0, 0, 0);
+
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    pole.position.y = 0.69 * s;
+    holder.add(pole);
+
+    const finial = new THREE.Mesh(finialGeo, finialMat);
+    finial.position.y = 1.4 * s;
+    holder.add(finial);
+
+    const flag = new THREE.Mesh(flagGeo, flagMat);
+    flag.position.set(
+      Math.cos(flagYaw) * 0.23 * s,
+      1.2 * s,
+      -Math.sin(flagYaw) * 0.23 * s
+    );
+    flag.rotation.y = flagYaw;
+    holder.add(flag);
+
+    group.add(holder);
+  };
+
+  const connCount =
+    (roadConn.north ? 1 : 0) +
+    (roadConn.south ? 1 : 0) +
+    (roadConn.west ? 1 : 0) +
+    (roadConn.east ? 1 : 0);
+  const hasNS = roadConn.north || roadConn.south;
+  const hasWE = roadConn.west || roadConn.east;
+  const isStraightNS =
+    (roadConn.north && roadConn.south && !hasWE) ||
+    (connCount === 1 && hasNS) ||
+    connCount === 0;
+  const isStraightWE =
+    (roadConn.west && roadConn.east && !hasNS) ||
+    (connCount === 1 && hasWE);
+  const isCornerOrJunction = !isStraightNS && !isStraightWE;
+
+  // Cắm trụ cờ inox đứng thẳng 90 độ dọc 2 bên vỉa hè (không chắn giao lộ)
+  if (isStraightNS) {
+    for (const zOff of [-0.72 * s, 0.72 * s]) {
+      spawnFlagpole(-1.44 * s, zOff, 0);
+      spawnFlagpole(1.44 * s, zOff, Math.PI);
+    }
+  } else if (isStraightWE) {
+    for (const xOff of [-0.72 * s, 0.72 * s]) {
+      spawnFlagpole(xOff, -1.44 * s, -Math.PI / 2);
+      spawnFlagpole(xOff, 1.44 * s, Math.PI / 2);
+    }
+  } else {
+    // Góc cua / Ngã ba / Ngã tư: đặt trụ cờ đứng thẳng tại 2 góc vỉa hè ngoài làn xe
+    spawnFlagpole(-1.42 * s, -1.42 * s, 0);
+    spawnFlagpole(1.42 * s, 1.42 * s, Math.PI);
+  }
+
+  // Dải phân cách bê tông hẹp giữa đường + bụi cây #15803d + viền hoa thấp (CHỈ trên đoạn thẳng, KHÔNG vẽ tại ngã tư/góc cua)
+  if (!isCornerOrJunction) {
+    const medianGeo = getCachedGeometry(
+      isStraightNS ? 'gv12_median_ns' : 'gv12_median_we',
+      () =>
+        isStraightNS
+          ? new THREE.BoxGeometry(0.18 * s, 0.1 * s, TILE_WORLD_SIZE * 0.94)
+          : new THREE.BoxGeometry(TILE_WORLD_SIZE * 0.94, 0.1 * s, 0.18 * s)
+    );
+    const median = new THREE.Mesh(medianGeo, medianMat);
+    median.position.set(0, 0.15 * s, 0);
+    median.receiveShadow = true;
+    group.add(median);
+
+    const shrubGeo = getCachedGeometry('gv12_shrub', () =>
+      new THREE.BoxGeometry(0.14 * s, 0.14 * s, 0.24 * s)
+    );
+    const flowerGeo = getCachedGeometry('gv12_flower', () =>
+      new THREE.BoxGeometry(0.12 * s, 0.06 * s, 0.18 * s)
+    );
+    for (const offset of [-1.05 * s, 0, 1.05 * s]) {
+      const shrub = new THREE.Mesh(shrubGeo, shrubMat);
+      if (isStraightNS) {
+        shrub.position.set(0, 0.25 * s, offset);
+      } else {
+        shrub.rotation.y = Math.PI / 2;
+        shrub.position.set(offset, 0.25 * s, 0);
+      }
+      group.add(shrub);
+    }
+    for (const fOff of [-0.52 * s, 0.52 * s]) {
+      const flower = new THREE.Mesh(
+        flowerGeo,
+        fOff < 0 ? flowerGoldMat : flowerCoralMat
+      );
+      if (isStraightNS) {
+        flower.position.set(0, 0.22 * s, fOff);
+      } else {
+        flower.rotation.y = Math.PI / 2;
+        flower.position.set(fOff, 0.22 * s, 0);
+      }
+      group.add(flower);
+    }
+  }
 }
 
 /**
@@ -2997,6 +3176,8 @@ export function buildTileStructureGroup(
         );
         median.position.set(0, 0.16 * s, 0);
         group.add(median);
+      } else if (type === 'road_urban' && tile.isFlagBoulevard) {
+        addFlagBoulevardDecor(group, roadConn, s, maxAnisotropy);
       }
 
       const connCount =
@@ -3316,44 +3497,156 @@ function addSidewalkVendorStalls(group: THREE.Group, s: number): void {
 }
 
 export function createVehicleMesh(
-  kind: 'motorbike' | 'bus' | 'truck'
+  kind: VehicleType,
+  colorVariant = 0
 ): THREE.Group {
   const g = new THREE.Group();
   const s = 0.85;
-  g.add(getContactShadowMesh((kind === 'motorbike' ? 0.35 : 0.75) * s));
+  g.add(
+    getContactShadowMesh(
+      (kind === 'motorbike' ? 0.34 : kind === 'car' ? 0.56 : 0.75) * s
+    )
+  );
 
   if (kind === 'motorbike') {
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42 * s, 0.24 * s, 0.18 * s),
-      getMat(0x10b981, 0.35, 0.4)
+    const motoColors = [0xef4444, 0x10b981, 0x3b82f6, 0xf59e0b];
+    const frameColor = motoColors[Math.abs(colorVariant) % motoColors.length];
+    const wheelGeo = getCachedGeometry('veh_moto_wheel', () =>
+      new THREE.CylinderGeometry(0.11 * s, 0.11 * s, 0.06 * s, 10)
     );
-    body.position.set(0, 0.2 * s, 0);
-    g.add(body);
+    const wheelMat = getMat(0x0f172a, 0.85, 0.15);
+    for (const wx of [-0.18 * s, 0.18 * s]) {
+      const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(wx, 0.11 * s, 0);
+      g.add(wheel);
+    }
 
-    const riderTorso = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2 * s, 0.28 * s, 0.16 * s),
-      getMat(0x059669, 0.7, 0.05)
+    const chassis = new THREE.Mesh(
+      getCachedGeometry('veh_moto_chassis', () =>
+        new THREE.BoxGeometry(0.44 * s, 0.18 * s, 0.14 * s)
+      ),
+      getMat(frameColor, 0.32, 0.45)
     );
-    riderTorso.position.set(-0.04 * s, 0.42 * s, 0);
+    chassis.position.set(0, 0.21 * s, 0);
+    g.add(chassis);
+
+    const handlebar = new THREE.Mesh(
+      getCachedGeometry('veh_moto_handlebar', () =>
+        new THREE.BoxGeometry(0.06 * s, 0.05 * s, 0.24 * s)
+      ),
+      getMat(0xcbd5e1, 0.3, 0.75)
+    );
+    handlebar.position.set(0.16 * s, 0.36 * s, 0);
+    g.add(handlebar);
+
+    const riderColors = [0x0284c7, 0x059669, 0x475569, 0x7c3aed];
+    const riderTorso = new THREE.Mesh(
+      getCachedGeometry('veh_moto_torso', () =>
+        new THREE.BoxGeometry(0.18 * s, 0.25 * s, 0.15 * s)
+      ),
+      getMat(riderColors[Math.abs(colorVariant + 1) % riderColors.length], 0.72, 0.05)
+    );
+    riderTorso.position.set(-0.04 * s, 0.41 * s, 0);
     g.add(riderTorso);
 
     const helmet = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11 * s, 8, 8),
-      getMat(0xfacc15, 0.25, 0.3)
+      getCachedGeometry('veh_moto_helmet', () =>
+        new THREE.SphereGeometry(0.1 * s, 8, 8)
+      ),
+      getMat(colorVariant % 2 === 0 ? 0xfacc15 : 0xf8fafc, 0.25, 0.3)
     );
-    helmet.position.set(-0.02 * s, 0.64 * s, 0);
+    helmet.position.set(-0.01 * s, 0.61 * s, 0);
     g.add(helmet);
 
     const headlight = new THREE.Mesh(
-      new THREE.SphereGeometry(0.06 * s, 8, 8),
+      getCachedGeometry('veh_moto_headlight', () =>
+        new THREE.SphereGeometry(0.048 * s, 8, 8)
+      ),
       getMat(0xfef08a, 0.1, 0.2, 0xfef08a, 0.95)
     );
-    headlight.position.set(0.22 * s, 0.28 * s, 0);
+    headlight.position.set(0.23 * s, 0.27 * s, 0);
     g.add(headlight);
+
+    const taillight = new THREE.Mesh(
+      getCachedGeometry('veh_moto_taillight', () =>
+        new THREE.BoxGeometry(0.03 * s, 0.05 * s, 0.09 * s)
+      ),
+      getMat(0xef4444, 0.2, 0.2, 0xef4444, 0.85)
+    );
+    taillight.position.set(-0.23 * s, 0.24 * s, 0);
+    g.add(taillight);
+  } else if (kind === 'car') {
+    const carColors = [0xf8fafc, 0x38bdf8, 0x94a3b8, 0xf43f5e, 0x1e293b];
+    const bodyColor = carColors[Math.abs(colorVariant) % carColors.length];
+
+    const body = new THREE.Mesh(
+      getCachedGeometry('veh_car_body', () =>
+        new THREE.BoxGeometry(0.92 * s, 0.24 * s, 0.44 * s)
+      ),
+      getMat(bodyColor, 0.28, 0.52)
+    );
+    body.position.set(0, 0.21 * s, 0);
+    body.castShadow = true;
+    g.add(body);
+
+    const cabin = new THREE.Mesh(
+      getCachedGeometry('veh_car_cabin', () =>
+        new THREE.BoxGeometry(0.5 * s, 0.2 * s, 0.38 * s)
+      ),
+      getMat(bodyColor, 0.28, 0.52)
+    );
+    cabin.position.set(-0.04 * s, 0.41 * s, 0);
+    g.add(cabin);
+
+    const glass = new THREE.Mesh(
+      getCachedGeometry('veh_car_glass', () =>
+        new THREE.BoxGeometry(0.52 * s, 0.15 * s, 0.39 * s)
+      ),
+      getMat(0x93c5fd, 0.12, 0.85, 0xfef08a, 0.3)
+    );
+    glass.position.set(-0.03 * s, 0.4 * s, 0);
+    g.add(glass);
+
+    const headlights = new THREE.Mesh(
+      getCachedGeometry('veh_car_headlights', () =>
+        new THREE.BoxGeometry(0.04 * s, 0.07 * s, 0.34 * s)
+      ),
+      getMat(0xfef08a, 0.1, 0.2, 0xfef08a, 0.95)
+    );
+    headlights.position.set(0.46 * s, 0.22 * s, 0);
+    g.add(headlights);
+
+    const taillights = new THREE.Mesh(
+      getCachedGeometry('veh_car_taillights', () =>
+        new THREE.BoxGeometry(0.04 * s, 0.07 * s, 0.34 * s)
+      ),
+      getMat(0xef4444, 0.2, 0.2, 0xef4444, 0.85)
+    );
+    taillights.position.set(-0.46 * s, 0.22 * s, 0);
+    g.add(taillights);
+
+    const wheelGeo = getCachedGeometry('veh_car_wheel', () =>
+      new THREE.CylinderGeometry(0.095 * s, 0.095 * s, 0.065 * s, 10)
+    );
+    const wheelMat = getMat(0x0f172a, 0.85, 0.15);
+    for (const [wx, wz] of [
+      [-0.28, -0.21],
+      [-0.28, 0.21],
+      [0.28, -0.21],
+      [0.28, 0.21],
+    ]) {
+      const w = new THREE.Mesh(wheelGeo, wheelMat);
+      w.rotation.x = Math.PI / 2;
+      w.position.set(wx * s, 0.095 * s, wz * s);
+      g.add(w);
+    }
   } else if (kind === 'bus') {
     // GV08: Xe Buýt Đô Thị (Xanh dương + sọc vàng BRT + dãy cửa kính sáng + bánh xe)
     const hull = new THREE.Mesh(
-      new THREE.BoxGeometry(1.32 * s, 0.54 * s, 0.5 * s),
+      getCachedGeometry('veh_bus_hull', () =>
+        new THREE.BoxGeometry(1.32 * s, 0.54 * s, 0.5 * s)
+      ),
       getMat(0x0284c7, 0.32, 0.45)
     );
     hull.position.set(0, 0.34 * s, 0);
@@ -3361,21 +3654,27 @@ export function createVehicleMesh(
     g.add(hull);
 
     const transitStripe = new THREE.Mesh(
-      new THREE.BoxGeometry(1.34 * s, 0.1 * s, 0.52 * s),
+      getCachedGeometry('veh_bus_stripe', () =>
+        new THREE.BoxGeometry(1.34 * s, 0.1 * s, 0.52 * s)
+      ),
       getMat(0xfacc15, 0.25, 0.35, 0xf59e0b, 0.35)
     );
     transitStripe.position.set(0, 0.22 * s, 0);
     g.add(transitStripe);
 
     const roofAc = new THREE.Mesh(
-      new THREE.BoxGeometry(0.74 * s, 0.11 * s, 0.36 * s),
+      getCachedGeometry('veh_bus_ac', () =>
+        new THREE.BoxGeometry(0.74 * s, 0.11 * s, 0.36 * s)
+      ),
       getMat(0xf8fafc, 0.5, 0.2)
     );
     roofAc.position.set(-0.05 * s, 0.65 * s, 0);
     g.add(roofAc);
 
     const windows = new THREE.Mesh(
-      new THREE.BoxGeometry(1.24 * s, 0.2 * s, 0.52 * s),
+      getCachedGeometry('veh_bus_win', () =>
+        new THREE.BoxGeometry(1.24 * s, 0.2 * s, 0.52 * s)
+      ),
       getMat(0xbae6fd, 0.12, 0.85, 0xfef08a, 0.65)
     );
     windows.position.set(0.02 * s, 0.42 * s, 0);
@@ -3399,7 +3698,9 @@ export function createVehicleMesh(
   } else {
     // GV08: Xe Tải Chở Hàng (Đầu kéo cam + thùng container trắng sọc đỏ + bánh xe)
     const cab = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46 * s, 0.5 * s, 0.48 * s),
+      getCachedGeometry('veh_truck_cab', () =>
+        new THREE.BoxGeometry(0.46 * s, 0.5 * s, 0.48 * s)
+      ),
       getMat(0xf97316, 0.36, 0.45)
     );
     cab.position.set(0.46 * s, 0.32 * s, 0);
@@ -3407,14 +3708,18 @@ export function createVehicleMesh(
     g.add(cab);
 
     const windshield = new THREE.Mesh(
-      new THREE.BoxGeometry(0.06 * s, 0.2 * s, 0.42 * s),
+      getCachedGeometry('veh_truck_win', () =>
+        new THREE.BoxGeometry(0.06 * s, 0.2 * s, 0.42 * s)
+      ),
       getMat(0x93c5fd, 0.15, 0.8, 0xfef08a, 0.35)
     );
     windshield.position.set(0.68 * s, 0.4 * s, 0);
     g.add(windshield);
 
     const container = new THREE.Mesh(
-      new THREE.BoxGeometry(0.98 * s, 0.6 * s, 0.5 * s),
+      getCachedGeometry('veh_truck_box', () =>
+        new THREE.BoxGeometry(0.98 * s, 0.6 * s, 0.5 * s)
+      ),
       getMat(0xf8fafc, 0.5, 0.25)
     );
     container.position.set(-0.28 * s, 0.38 * s, 0);
@@ -3422,7 +3727,9 @@ export function createVehicleMesh(
     g.add(container);
 
     const cargoStripe = new THREE.Mesh(
-      new THREE.BoxGeometry(1.0 * s, 0.12 * s, 0.52 * s),
+      getCachedGeometry('veh_truck_stripe', () =>
+        new THREE.BoxGeometry(1.0 * s, 0.12 * s, 0.52 * s)
+      ),
       getMat(0xdc2626, 0.45, 0.3)
     );
     cargoStripe.position.set(-0.28 * s, 0.38 * s, 0);
