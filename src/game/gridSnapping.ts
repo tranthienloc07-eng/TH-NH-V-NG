@@ -27,6 +27,7 @@ import {
   calculateRegionalTradeSummary,
   getCreditLimitInfo,
   GlobalLedger,
+  renameBuildingCustomName,
 } from './economy';
 import {
   BankLoan,
@@ -2489,4 +2490,13 @@ export function upgradeConnectedRoadsToFlagBoulevard(
     };
   }
   return applyFlagBoulevardToCoords(state, candidates, x, z);
+}
+
+export function renameBuildingAt(
+  state: CityGameState,
+  x: number,
+  z: number,
+  newName: string
+): CityGameState {
+  return renameBuildingCustomName(state, x, z, newName);
 }

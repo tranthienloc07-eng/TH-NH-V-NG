@@ -48,7 +48,7 @@ import {
   ONBOARDING_QUESTS,
   refreshStateWithTradeMetrics,
   removeInterRegionTradeRoute,
-  renameBuildingCustomName,
+  renameBuildingAt,
   repayBankLoanEarly,
   restructureAllLoans,
   saveGameStateToLocalStorage,
@@ -715,7 +715,11 @@ export default function App() {
   const handleRenameBuilding = useCallback(
     (x: number, z: number, customName: string) => {
       soundEngine.playClick();
-      setGameState((prev) => renameBuildingCustomName(prev, x, z, customName));
+      setGameState((prev) => {
+        const next = renameBuildingAt(prev, x, z, customName);
+        const savedAt = saveGameStateToLocalStorage(next);
+        return savedAt ? { ...next, lastSavedAt: savedAt } : next;
+      });
     },
     []
   );

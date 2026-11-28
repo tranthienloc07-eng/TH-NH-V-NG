@@ -11,6 +11,7 @@ import {
   FLAG_BOULEVARD_MIN_CLUSTER_FOR_PCI,
   formatVnd,
   generateDefaultBuildingIdentity,
+  generateDeterministicVietnameseDisplayName,
   getDifficultySpec,
   GRID_SIZE,
   hasNeighborOfType,
@@ -2175,22 +2176,103 @@ export function renameBuildingCustomName(
   z: number,
   newCustomName: string
 ): CityGameState {
-  const trimmed = newCustomName.trim();
-  if (!trimmed) return state;
-  if (z < 0 || z >= state.grid.length || x < 0 || x >= state.grid[0].length) {
+  if (
+    z < 0 ||
+    z >= state.grid.length ||
+    x < 0 ||
+    x >= (state.grid[0]?.length ?? 0)
+  ) {
     return state;
   }
+  const targetTile = state.grid[z]?.[x];
+  if (!targetTile || !isBuiltStructure(targetTile.type)) {
+    return state;
+  }
+
+  const targetMeta = targetTile as TileData & {
+    buildingId?: string;
+    rootX?: number;
+    rootZ?: number;
+  };
+
+  const isSameBuildingCell = (cell: TileData, rx: number, rz: number): boolean => {
+    if (rx === x && rz === z) return true;
+    if (!isBuiltStructure(cell.type)) return false;
+    if (targetTile.instanceId && cell.instanceId === targetTile.instanceId) {
+      return true;
+    }
+    const cellMeta = cell as TileData & {
+      buildingId?: string;
+      rootX?: number;
+      rootZ?: number;
+    };
+    if (targetMeta.buildingId && cellMeta.buildingId === targetMeta.buildingId) {
+      return true;
+    }
+    if (
+      targetMeta.rootX !== undefined &&
+      targetMeta.rootZ !== undefined &&
+      cellMeta.rootX === targetMeta.rootX &&
+      cellMeta.rootZ === targetMeta.rootZ
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const trimmed = newCustomName.trim();
+
+  let restoredCustomName = targetTile.customName;
+  let restoredDisplayName = targetTile.displayName;
+  if (trimmed.length === 0) {
+    const existingNames = new Set<string>();
+    for (let rz = 0; rz < state.grid.length; rz++) {
+      for (let rx = 0; rx < state.grid[rz].length; rx++) {
+        if (isSameBuildingCell(state.grid[rz][rx], rx, rz)) continue;
+        const n = state.grid[rz][rx].displayName;
+        if (n) existingNames.add(n);
+      }
+    }
+    const seqMatch = targetTile.instanceId?.match(/(\d+)/);
+    const seq = seqMatch
+      ? Math.max(1, Number(seqMatch[1]))
+      : z * GRID_SIZE + x + 1;
+    const baseIdentity = generateDefaultBuildingIdentity(targetTile.type, seq);
+    restoredCustomName =
+      targetTile.type === 'agr_farm' && targetTile.elevation === -1
+        ? `Nuôi Trồng Thủy Sản #${seq}`
+        : baseIdentity.customName;
+    restoredDisplayName = generateDeterministicVietnameseDisplayName(
+      targetTile.type,
+      targetTile.x,
+      targetTile.z,
+      targetTile.instanceId ?? seq,
+      targetTile.elevation,
+      Boolean(targetTile.isUpgraded),
+      existingNames
+    );
+  }
+
   const nextGrid = state.grid.map((row, rz) =>
-    row.map((cell, rx) =>
-      rx === x && rz === z
-        ? {
-            ...cell,
-            customName: trimmed,
-            displayName: trimmed,
-            isCustomRenamed: true,
-          }
-        : cell
-    )
+    row.map((cell, rx) => {
+      if (!isSameBuildingCell(cell, rx, rz)) {
+        return cell;
+      }
+      if (trimmed.length === 0) {
+        return {
+          ...cell,
+          customName: restoredCustomName,
+          displayName: restoredDisplayName,
+          isCustomRenamed: false,
+        };
+      }
+      return {
+        ...cell,
+        customName: trimmed,
+        displayName: trimmed,
+        isCustomRenamed: true,
+      };
+    })
   );
   const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
   return {

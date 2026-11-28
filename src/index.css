@@ -334,4 +334,26 @@
   animation: weatherTideRippleExpand 3.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+/* Hiệu ứng gió thổi nhẹ cho lá cờ trên trụ cờ inox đứng thẳng 90 độ của Đường Cờ Tổ Quốc */
+@keyframes flagBoulevardWave {
+  0%,
+  100% {
+    transform: perspective(60px) rotateY(0deg) skewY(0deg) scaleX(1);
+  }
+  25% {
+    transform: perspective(60px) rotateY(10deg) skewY(-2deg) scaleX(0.95);
+  }
+  50% {
+    transform: perspective(60px) rotateY(-8deg) skewY(1.5deg) scaleX(0.98);
+  }
+  75% {
+    transform: perspective(60px) rotateY(12deg) skewY(-1.5deg) scaleX(0.94);
+  }
+}
 
+.flag-boulevard-wave {
+  display: inline-block;
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: flagBoulevardWave 2.4s ease-in-out infinite;
+}

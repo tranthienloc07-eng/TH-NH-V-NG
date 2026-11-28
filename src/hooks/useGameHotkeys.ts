@@ -78,13 +78,36 @@ export function useGameHotkeys({
   handleTriggerConcert,
 }: UseGameHotkeysParams): void {
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const isEditableTarget = (el: EventTarget | null): boolean => {
+      if (!el || typeof el !== 'object') return false;
       if (
-        document.activeElement &&
-        ['INPUT', 'SELECT', 'TEXTAREA'].includes(
-          document.activeElement.tagName
-        )
+        typeof HTMLInputElement !== 'undefined' &&
+        el instanceof HTMLInputElement
       ) {
+        return true;
+      }
+      if (
+        typeof HTMLTextAreaElement !== 'undefined' &&
+        el instanceof HTMLTextAreaElement
+      ) {
+        return true;
+      }
+      if (
+        typeof HTMLSelectElement !== 'undefined' &&
+        el instanceof HTMLSelectElement
+      ) {
+        return true;
+      }
+      const node = el as { tagName?: string; isContentEditable?: boolean };
+      if (node.isContentEditable) return true;
+      const tag = node.tagName?.toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeEl =
+        typeof document !== 'undefined' ? document.activeElement : null;
+      if (isEditableTarget(e.target) || isEditableTarget(activeEl)) {
         return;
       }
 

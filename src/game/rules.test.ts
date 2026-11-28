@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { describe, it } from 'node:test';
 import {
   computeFactoryVisualState,
   computeTileCapacityRatio,
@@ -53,6 +53,7 @@ import {
   mortgageReservedLand,
   ONBOARDING_QUESTS,
   recalculateGridLandValues,
+  renameBuildingAt,
   renameBuildingCustomName,
   repayBankLoanEarly,
   restructureAllLoans,
@@ -2678,4 +2679,104 @@ test('32. GV12 Flag Boulevard (road_urban only, cost, greenery upkeep, +0.5 happ
   assert.equal(clearRes.nextState.grid[5][3].isFlagBoulevard, false);
 });
 
+describe('[DeP-NM02] Building Rename Isolation & Cancel Guard', () => {
+  it('isolates renaming building A from existing building B and newly built building C', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 500;
+    for (let x = 2; x <= 12; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+
+    state = applyToolToTile(state, 3, 4, 'com_market').nextState;
+    state = applyToolToTile(state, 5, 4, 'com_market').nextState;
+
+    const nameBBefore = state.grid[4][5].displayName;
+    assert.ok(nameBBefore && nameBBefore.length > 0);
+
+    // Rename building A
+    state = renameBuildingAt(state, 3, 4, 'Chợ Đêm Bến Nghé');
+    assert.equal(state.grid[4][3].displayName, 'Chợ Đêm Bến Nghé');
+    assert.equal(state.grid[4][3].isCustomRenamed, true);
+
+    // Building B remains untouched
+    assert.equal(state.grid[4][5].displayName, nameBBefore);
+    assert.equal(state.grid[4][5].isCustomRenamed, false);
+
+    // Newly constructed building C gets its own deterministic name, never inheriting A's name
+    state = applyToolToTile(state, 7, 4, 'com_market').nextState;
+    const nameC = state.grid[4][7].displayName;
+    assert.ok(nameC && nameC.length > 0);
+    assert.notEqual(nameC, 'Chợ Đêm Bến Nghé');
+    assert.notEqual(nameC, nameBBefore);
+    assert.equal(state.grid[4][7].isCustomRenamed, false);
+  });
+
+  it('updates all constituent cells of multi-tile (2x2 / 3x3) buildings synchronously without affecting neighbors', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 500;
+    state.cityLevel = 5;
+    for (let x = 2; x <= 12; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+
+    // Place a 2x2 shared-instanceId/root building at (4..5, 3..4) and a separate neighbor at (6, 4)
+    const mallRes = applyToolToTile(state, 4, 4, 'com_market');
+    assert.equal(mallRes.success, true, mallRes.message);
+    state = mallRes.nextState;
+    const neighborRes = applyToolToTile(state, 6, 4, 'com_street');
+    assert.equal(neighborRes.success, true, neighborRes.message);
+    state = neighborRes.nextState;
+    const neighborOriginalName = state.grid[4][6].displayName;
+
+    const sharedId = state.grid[4][4].instanceId ?? 'BLD-MULTI-2X2';
+    state.grid[4][4].instanceId = sharedId;
+    for (const [cx, cz] of [
+      [5, 4],
+      [4, 3],
+      [5, 3],
+    ]) {
+      state.grid[cz][cx] = {
+        ...state.grid[4][4],
+        x: cx,
+        z: cz,
+        instanceId: sharedId,
+      };
+    }
+
+    state = renameBuildingAt(state, 5, 3, 'Vincom Đồng Khởi');
+    for (const [cx, cz] of [
+      [4, 4],
+      [5, 4],
+      [4, 3],
+      [5, 3],
+    ]) {
+      assert.equal(state.grid[cz][cx].displayName, 'Vincom Đồng Khởi');
+      assert.equal(state.grid[cz][cx].isCustomRenamed, true);
+    }
+    assert.equal(state.grid[4][6].displayName, neighborOriginalName);
+    assert.equal(state.grid[4][6].isCustomRenamed, false);
+  });
+
+  it('restores default deterministic name and sets isCustomRenamed = false when empty/whitespace string is committed', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 500;
+    for (let x = 2; x <= 10; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 4, 4, 'ind_factory').nextState;
+    const originalDefaultName = state.grid[4][4].displayName;
+
+    state = renameBuildingAt(state, 4, 4, 'Nhà Máy Cơ Khí Riêng');
+    assert.equal(state.grid[4][4].displayName, 'Nhà Máy Cơ Khí Riêng');
+    assert.equal(state.grid[4][4].isCustomRenamed, true);
+
+    // Committing empty / whitespace restores default deterministic name and resets isCustomRenamed
+    state = renameBuildingAt(state, 4, 4, '   ');
+    assert.equal(state.grid[4][4].displayName, originalDefaultName);
+    assert.equal(state.grid[4][4].isCustomRenamed, false);
+  });
+});
 

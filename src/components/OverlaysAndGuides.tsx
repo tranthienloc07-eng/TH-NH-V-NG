@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   calculateLandClearanceCost,
   calculateMacroEconomy,
@@ -220,9 +220,30 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
 }) => {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
+  const isCancellingRef = useRef(false);
+
+  const selectedTile = contextMenu
+    ? gameState.grid[contextMenu.z]?.[contextMenu.x] ?? null
+    : null;
+  const selectedTileDisplayName = selectedTile
+    ? selectedTile.displayName ??
+      selectedTile.customName ??
+      TILE_LABELS[selectedTile.type]
+    : '';
+
+  useEffect(() => {
+    isCancellingRef.current = false;
+    setEditingName(false);
+    setNameDraft(selectedTileDisplayName);
+  }, [
+    contextMenu?.x,
+    contextMenu?.z,
+    selectedTile?.instanceId,
+    selectedTileDisplayName,
+  ]);
 
   if (!contextMenu) return null;
-  const tile = gameState.grid[contextMenu.z]?.[contextMenu.x];
+  const tile = selectedTile;
   if (!tile) return null;
 
   const citUnlocked = isPolicyUnlockedAtLevel('cit', gameState.cityLevel ?? 1);
@@ -296,22 +317,53 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (nameDraft.trim()) {
-                  onRenameBuilding(tile.x, tile.z, nameDraft.trim());
+                if (isCancellingRef.current) {
+                  isCancellingRef.current = false;
+                  return;
                 }
+                onRenameBuilding(tile.x, tile.z, nameDraft.trim());
                 setEditingName(false);
               }}
               className="flex items-center gap-1"
             >
               <input
                 type="text"
+                autoFocus
                 aria-label="Đặt tên công trình"
                 value={nameDraft}
                 onChange={(e) => setNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    isCancellingRef.current = true;
+                    setNameDraft(displayBuildingName);
+                    setEditingName(false);
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (isCancellingRef.current) {
+                      isCancellingRef.current = false;
+                      return;
+                    }
+                    onRenameBuilding(tile.x, tile.z, nameDraft.trim());
+                    setEditingName(false);
+                  }
+                }}
+                onKeyUp={(e) => e.stopPropagation()}
+                onBlur={() => {
+                  if (isCancellingRef.current) {
+                    isCancellingRef.current = false;
+                    return;
+                  }
+                  onRenameBuilding(tile.x, tile.z, nameDraft.trim());
+                  setEditingName(false);
+                }}
                 className="w-36 rounded bg-slate-900 border border-amber-400/60 px-2 py-0.5 text-xs font-bold text-amber-200 focus:outline-none"
               />
               <button
                 type="submit"
+                onMouseDown={(e) => e.preventDefault()}
                 className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold cursor-pointer"
               >
                 Lưu
@@ -331,6 +383,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                   data-testid="context-rename-btn"
                   aria-label="Đổi tên công trình"
                   onClick={() => {
+                    isCancellingRef.current = false;
                     setNameDraft(displayBuildingName);
                     setEditingName(true);
                   }}
@@ -349,8 +402,34 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
           {tile.isFlagBoulevard && (
             <span
               data-testid="context-flag-boulevard-badge"
-              className="rounded bg-rose-600/30 border border-amber-400/70 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200 whitespace-nowrap"
+              className="rounded bg-rose-600/30 border border-amber-400/70 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200 whitespace-nowrap inline-flex items-center gap-1"
             >
+              <svg
+                data-testid="flag-boulevard-pole-icon"
+                width="14"
+                height="14"
+                viewBox="0 0 14 14"
+                className="shrink-0 overflow-visible"
+                aria-hidden="true"
+              >
+                <line
+                  x1="2.5"
+                  y1="13"
+                  x2="2.5"
+                  y2="1.5"
+                  stroke="#e2e8f0"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+                <circle cx="2.5" cy="1.3" r="0.9" fill="#facc15" />
+                <g className="flag-boulevard-wave">
+                  <rect x="3" y="2" width="9.5" height="6.2" rx="0.5" fill="#da251d" />
+                  <polygon
+                    points="7.75,3.2 8.2,4.6 9.65,4.6 8.48,5.45 8.92,6.85 7.75,6 6.58,6.85 7.02,5.45 5.85,4.6 7.3,4.6"
+                    fill="#ffff00"
+                  />
+                </g>
+              </svg>
               [Đường Cờ Tổ Quốc]
             </span>
           )}
@@ -702,9 +781,9 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                   data-testid="cit-quick-summary"
                   className="grid grid-cols-2 gap-1 pt-0.5"
                 >
-                  {report.monthlyCitBreakdown.slice(0, 2).map((item) => (
+                  {report.monthlyCitBreakdown.slice(0, 2).map((item, idx) => (
                     <div
-                      key={item.monthLabel}
+                      key={`${item.isHistorical ? 'hist' : 'fc'}-${item.monthLabel}-${idx}`}
                       data-testid="cit-monthly-row"
                       className="rounded bg-[#0d1824] px-1.5 py-1 border border-slate-800 flex items-center justify-between text-[10px]"
                     >
@@ -878,7 +957,34 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                         data-testid="context-flag-upgrade-done"
                         className="text-[10px] font-bold text-amber-300 flex items-center justify-between gap-1"
                       >
-                        <span>★ [Đường Cờ Tổ Quốc] +0,5 Hạnh phúc</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 14 14"
+                            className="shrink-0 overflow-visible"
+                            aria-hidden="true"
+                          >
+                            <line
+                              x1="2.5"
+                              y1="13"
+                              x2="2.5"
+                              y2="1.5"
+                              stroke="#e2e8f0"
+                              strokeWidth="1.5"
+                              strokeLinecap="round"
+                            />
+                            <circle cx="2.5" cy="1.3" r="0.9" fill="#facc15" />
+                            <g className="flag-boulevard-wave">
+                              <rect x="3" y="2" width="9.5" height="6.2" rx="0.5" fill="#da251d" />
+                              <polygon
+                                points="7.75,3.2 8.2,4.6 9.65,4.6 8.48,5.45 8.92,6.85 7.75,6 6.58,6.85 7.02,5.45 5.85,4.6 7.3,4.6"
+                                fill="#ffff00"
+                              />
+                            </g>
+                          </svg>
+                          <span>[Đường Cờ Tổ Quốc] +0,5 Hạnh phúc</span>
+                        </span>
                       </div>
                     ) : (
                       onUpgradeFlagBoulevard && (

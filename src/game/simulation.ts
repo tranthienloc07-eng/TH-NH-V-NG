@@ -1606,7 +1606,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
         }
       }
       const entry: MonthlyCitEntry = {
-        monthLabel: `T${nextMonth}/${nextYear}`,
+        monthLabel: `T${state.month}/${state.year}`,
         seasonLabel: seasonName,
         grossOutputBillion: rep.grossOutputBillion,
         citRate: rep.corporateTaxRate,
