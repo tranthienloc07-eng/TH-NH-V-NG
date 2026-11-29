@@ -22,14 +22,19 @@ import { soundEngine } from './game/audio';
 import {
   addInterRegionTradeRoute,
   applyToolToTile,
+  auctionReservedLand,
   calculateLandClearanceCost,
   calculateMacroEconomy,
   canPlaceToolAtTile,
   CITY_LEVEL_SPECS,
+  claimDisasterReliefGrant,
   clearSavedGameState,
   continueEndlessAfterVictory,
   createBankDeposit,
   createInitialGameState,
+  DRAINAGE_BUILD_COST,
+  EMERGENCY_DRAINAGE_OVERDRAFT,
+  evaluateImmediateCrisisClear,
   evaluateOnboardingProgress,
   evaluatePlacementRisk,
   formatVnd,
@@ -54,6 +59,7 @@ import {
   saveGameStateToLocalStorage,
   selectOrUnlockRegion,
   setDayTickInterval,
+  settleAndCloseDeposit,
   stepSimulationDay,
   stepSimulationMonth,
   takeBankLoan,
@@ -62,6 +68,7 @@ import {
   triggerShowbizConcert,
   unreservePublicLand,
   upgradeConnectedRoadsToFlagBoulevard,
+  upgradeDrainageAtTile,
   upgradeRoadToFlagBoulevard,
   upgradeTileInPlace,
   withdrawDepositEarly,
@@ -73,6 +80,7 @@ import {
   BuildingFinancialPreview,
   CityGameState,
   DifficultyLevel,
+  LaborTierCounts,
   MacroPolicies,
   PlacementRiskEvaluation,
   RegionBiome,
@@ -237,16 +245,20 @@ export default function App() {
   const [budgetToast, setBudgetToast] = useState<string | null>(null);
   const [budgetToastClosing, setBudgetToastClosing] = useState(false);
   const [isTreasuryShaking, setIsTreasuryShaking] = useState(false);
+  const [isTreasuryFlashing, setIsTreasuryFlashing] = useState(false);
 
-  // UI-01 / MB-01c: Menu gọn trên Top HUD (tự đóng lẫn nhau, Esc hoặc chạm ra ngoài)
+  // UI-01 / MB-01c / MDP-01: Menu gọn trên Top HUD (tự đóng lẫn nhau, Esc hoặc chạm ra ngoài)
   const [macroPopoverOpen, setMacroPopoverOpen] = useState(false);
+  const [welfarePopoverOpen, setWelfarePopoverOpen] = useState(false);
   const [timeMenuOpen, setTimeMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
 
   // UX01: Hệ thống Toast hợp nhất — Tối đa 1 toast hiển thị, tự ẩn sau 2000ms, gom nhóm xây liên tiếp 3000ms
   const [eventBannerToast, setEventBannerToast] = useState<string | null>(null);
+  const [eventBannerTone, setEventBannerTone] = useState<'amber' | 'emerald'>('amber');
   const eventBannerTimerRef = useRef<number | null>(null);
   const suppressNextBannerToastRef = useRef(false);
+  const prevOnboardingCompletedRef = useRef(gameState.onboardingCompleted);
   const buildToastBatchRef = useRef<{
     baseName: string;
     count: number;
@@ -404,8 +416,10 @@ export default function App() {
     setBudgetToastClosing(false);
     setBudgetToast('Ngân sách không đủ');
     setIsTreasuryShaking(false);
+    setIsTreasuryFlashing(false);
     window.requestAnimationFrame(() => {
       setIsTreasuryShaking(true);
+      setIsTreasuryFlashing(true);
     });
   }, []);
 
@@ -432,6 +446,31 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [isTreasuryShaking]);
 
+  useEffect(() => {
+    if (!isTreasuryFlashing) return;
+    const timer = window.setTimeout(() => {
+      setIsTreasuryFlashing(false);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isTreasuryFlashing]);
+
+  // Hoàn tất 5 bước Nhiệm vụ Tân thủ -> tự thu gọn widget và phát Toast xanh ngọc chúc mừng
+  useEffect(() => {
+    if (
+      gameState.mode === 'playing' &&
+      !prevOnboardingCompletedRef.current &&
+      gameState.onboardingCompleted
+    ) {
+      soundEngine.playLevelUp();
+      setGameState((prev) => ({
+        ...prev,
+        lastEventBanner:
+          '🎉 ĐÃ HOÀN THÀNH 5 BƯỚC KHỞI NGHIỆP! Bảng nhiệm vụ đã tự thu gọn để mở rộng không gian quy hoạch.',
+      }));
+    }
+    prevOnboardingCompletedRef.current = gameState.onboardingCompleted;
+  }, [gameState.mode, gameState.onboardingCompleted]);
+
   // Hiển thị toast hợp nhất (tối đa 1 toast tại một thời điểm, tự ẩn sau 2000ms, gom nhóm xây liên tiếp 3000ms).
   const showEventBanner = useCallback((text: string) => {
     if (eventBannerTimerRef.current !== null) {
@@ -441,6 +480,12 @@ export default function App() {
     setBudgetToastClosing(false);
 
     let displayText = text;
+    const isPositiveEmerald =
+      text.includes('GIẢI TRỪ KHỦNG HOẢNG') ||
+      text.includes('HOÀN THÀNH 5 BƯỚC') ||
+      text.includes('GÓI CỨU TRỢ THIÊN TAI');
+    setEventBannerTone(isPositiveEmerald ? 'emerald' : 'amber');
+
     const buildMatch = text.match(
       /^Khởi công (.+?)\s*(?:\[[^\]]+\])?\s*tại\s*\(/
     );
@@ -475,7 +520,7 @@ export default function App() {
     eventBannerTimerRef.current = window.setTimeout(() => {
       setEventBannerToast(null);
       eventBannerTimerRef.current = null;
-    }, 2000);
+    }, isPositiveEmerald ? 3200 : 2000);
   }, []);
 
   useEffect(() => {
@@ -502,6 +547,7 @@ export default function App() {
 
   const closeHudMenus = useCallback(() => {
     setMacroPopoverOpen(false);
+    setWelfarePopoverOpen(false);
     setTimeMenuOpen(false);
     setToolsMenuOpen(false);
   }, []);
@@ -510,6 +556,18 @@ export default function App() {
     soundEngine.playClick();
     setMacroPopoverOpen((prev) => {
       const next = !prev;
+      setWelfarePopoverOpen(false);
+      setTimeMenuOpen(false);
+      setToolsMenuOpen(false);
+      return next;
+    });
+  }, []);
+
+  const toggleWelfarePopover = useCallback(() => {
+    soundEngine.playClick();
+    setWelfarePopoverOpen((prev) => {
+      const next = !prev;
+      setMacroPopoverOpen(false);
       setTimeMenuOpen(false);
       setToolsMenuOpen(false);
       return next;
@@ -521,6 +579,7 @@ export default function App() {
     setTimeMenuOpen((prev) => {
       const next = !prev;
       setMacroPopoverOpen(false);
+      setWelfarePopoverOpen(false);
       setToolsMenuOpen(false);
       return next;
     });
@@ -531,6 +590,7 @@ export default function App() {
     setToolsMenuOpen((prev) => {
       const next = !prev;
       setMacroPopoverOpen(false);
+      setWelfarePopoverOpen(false);
       setTimeMenuOpen(false);
       return next;
     });
@@ -538,7 +598,7 @@ export default function App() {
 
   // Chạm/click ra ngoài cụm menu HUD -> tự đóng tất cả menu gọn
   useEffect(() => {
-    if (!macroPopoverOpen && !timeMenuOpen && !toolsMenuOpen) return;
+    if (!macroPopoverOpen && !welfarePopoverOpen && !timeMenuOpen && !toolsMenuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && target.closest('[data-hud-menu-root]')) return;
@@ -547,7 +607,7 @@ export default function App() {
     document.addEventListener('pointerdown', handlePointerDown, true);
     return () =>
       document.removeEventListener('pointerdown', handlePointerDown, true);
-  }, [macroPopoverOpen, timeMenuOpen, toolsMenuOpen, closeHudMenus]);
+  }, [macroPopoverOpen, welfarePopoverOpen, timeMenuOpen, toolsMenuOpen, closeHudMenus]);
 
   // Khi thua cuộc (gameover) tự đóng toàn bộ modal/drawer/menu phụ để lộ màn hình Game Over.
   useEffect(() => {
@@ -559,6 +619,7 @@ export default function App() {
     setHowToPlayOpen(false);
     setRegionMapOpen(false);
     setMacroPopoverOpen(false);
+    setWelfarePopoverOpen(false);
     setTimeMenuOpen(false);
     setToolsMenuOpen(false);
   }, [gameState.mode]);
@@ -652,6 +713,7 @@ export default function App() {
     setLastAutoAdvisorReportId(null);
     setBudgetToast(null);
     setBudgetToastClosing(false);
+    setIsTreasuryFlashing(false);
     closeHudMenus();
     clearSavedGameState();
     setGameState((prev) => createInitialGameState(true, prev.difficulty));
@@ -671,6 +733,7 @@ export default function App() {
     setLastAutoAdvisorReportId(null);
     setBudgetToast(null);
     setBudgetToastClosing(false);
+    setIsTreasuryFlashing(false);
     closeHudMenus();
     setGameState((prev) => ({
       ...prev,
@@ -730,16 +793,28 @@ export default function App() {
       setGameState((prev) => {
         const activeTool = customTool ?? prev.selectedTool;
 
-        // Kiểm tra ngân sách < 0 trước khi xây công trình
-        if (activeTool !== 'inspect' && prev.treasury < 0) {
-          soundEngine.playError();
-          triggerBudgetInsufficientFeedback();
-          return {
-            ...prev,
-            selectedTile: { x, z },
-            lastEventBanner:
-              'Ngân sách không đủ! Không thể xây công trình khi ngân sách < 0.',
-          };
+        // MDP-01: Cho phép thấu chi khẩn cấp tới -1,5 Tỷ VNĐ riêng cho Cống thoát nước; các công trình khác khóa khi < 0
+        if (activeTool !== 'inspect') {
+          if (activeTool === 'sub_drainage') {
+            if (prev.treasury - DRAINAGE_BUILD_COST < EMERGENCY_DRAINAGE_OVERDRAFT) {
+              soundEngine.playError();
+              triggerBudgetInsufficientFeedback();
+              return {
+                ...prev,
+                selectedTile: { x, z },
+                lastEventBanner: `Vượt hạn mức thấu chi chống ngập (${EMERGENCY_DRAINAGE_OVERDRAFT} Tỷ VNĐ)!`,
+              };
+            }
+          } else if (prev.treasury < 0) {
+            soundEngine.playError();
+            triggerBudgetInsufficientFeedback();
+            return {
+              ...prev,
+              selectedTile: { x, z },
+              lastEventBanner:
+                'Ngân sách không đủ! Không thể xây công trình khi ngân sách < 0 (chỉ Cống thoát nước được dùng thấu chi tới -1,5 Tỷ).',
+            };
+          }
         }
 
         const res = applyToolToTile(prev, x, z, customTool, false);
@@ -760,13 +835,19 @@ export default function App() {
           } else {
             soundEngine.playClick();
           }
+          if (prev.isCrisis && !res.nextState.isCrisis) {
+            soundEngine.playLevelUp();
+          }
           const savedAt = saveGameStateToLocalStorage(res.nextState);
           if (savedAt) {
             return { ...res.nextState, lastSavedAt: savedAt };
           }
         } else {
           soundEngine.playError();
-          if (res.message.includes('Ngân sách') || prev.treasury < 0) {
+          if (
+            res.message.includes('Ngân sách') ||
+            (activeTool !== 'sub_drainage' && prev.treasury < 0)
+          ) {
             triggerBudgetInsufficientFeedback();
           } else if (res.nextState.lastEventBanner) {
             showEventBanner(res.nextState.lastEventBanner);
@@ -970,6 +1051,73 @@ export default function App() {
     [showEventBanner, triggerBudgetInsufficientFeedback]
   );
 
+  const handleUpgradeDrainage = useCallback(
+    (x: number, z: number) => {
+      setGameState((prev) => {
+        const res = upgradeDrainageAtTile(prev, x, z);
+        if (res.success) {
+          soundEngine.playDrainage();
+          if (prev.isCrisis && !res.nextState.isCrisis) {
+            soundEngine.playLevelUp();
+          }
+          setPulseEventCount((c) => c + 1);
+          const savedAt = saveGameStateToLocalStorage(res.nextState);
+          return savedAt
+            ? { ...res.nextState, lastSavedAt: savedAt }
+            : res.nextState;
+        }
+        soundEngine.playError();
+        if (res.message.includes('Ngân sách') || res.message.includes('thấu chi')) {
+          triggerBudgetInsufficientFeedback();
+        } else if (res.nextState.lastEventBanner) {
+          showEventBanner(res.nextState.lastEventBanner);
+        }
+        return res.nextState;
+      });
+    },
+    [showEventBanner, triggerBudgetInsufficientFeedback]
+  );
+
+  const handleAuctionReservedLand = useCallback(
+    (x: number, z: number) => {
+      setContextMenu(null);
+      setGameState((prev) => {
+        const res = auctionReservedLand(prev, x, z);
+        if (res.success) {
+          soundEngine.playCashRegister();
+          if (prev.isCrisis && !res.nextState.isCrisis) {
+            soundEngine.playLevelUp();
+          }
+          setPulseEventCount((c) => c + 1);
+          const savedAt = saveGameStateToLocalStorage(res.nextState);
+          return savedAt
+            ? { ...res.nextState, lastSavedAt: savedAt }
+            : res.nextState;
+        }
+        soundEngine.playError();
+        if (res.message) {
+          showEventBanner(res.message);
+        }
+        return res.nextState;
+      });
+    },
+    [showEventBanner]
+  );
+
+  const handleQuickSelectDrainage = useCallback(() => {
+    soundEngine.playClick();
+    closeHudMenus();
+    setDockCategory('special');
+    setDockCollapsed(false);
+    setOnboardingCollapsed(true);
+    setGameState((prev) => ({
+      ...prev,
+      selectedTool: 'sub_drainage',
+      lastEventBanner:
+        'Đã chọn Cống Ngầm Thoát Nước — Chạm lên ô đất/công trình để lắp đặt (hỗ trợ thấu chi tới -1,5 Tỷ VNĐ).',
+    }));
+  }, [closeHudMenus]);
+
   const handleUpdatePolicy = useCallback(
     <K extends keyof MacroPolicies>(key: K, value: MacroPolicies[K]) => {
       const isSliderPolicy =
@@ -1004,9 +1152,13 @@ export default function App() {
           prev.activeConcertMonths,
           prev.treasury,
           prev.crisisMonthsElapsed,
-          prev.difficulty
+          prev.difficulty,
+          undefined,
+          prev.month,
+          prev.year,
+          prev.cityLevel ?? 1
         );
-        return refreshStateWithTradeMetrics(
+        const refreshed = refreshStateWithTradeMetrics(
           {
             ...prev,
             grid: nextGrid,
@@ -1016,6 +1168,11 @@ export default function App() {
           },
           prev.tradeRoutes ?? []
         );
+        const crisisRes = evaluateImmediateCrisisClear(refreshed);
+        if (prev.isCrisis && !crisisRes.nextState.isCrisis) {
+          soundEngine.playLevelUp();
+        }
+        return crisisRes.nextState;
       });
     },
     []
@@ -1155,7 +1312,11 @@ export default function App() {
         prev.activeConcertMonths,
         prev.treasury,
         prev.crisisMonthsElapsed,
-        prev.difficulty
+        prev.difficulty,
+        undefined,
+        prev.month,
+        prev.year,
+        prev.cityLevel ?? 1
       );
       return refreshStateWithTradeMetrics(
         {
@@ -1197,13 +1358,19 @@ export default function App() {
   );
 
   const handleAddTradeRoute = useCallback(
-    (fromRegionKey: string, toRegionKey: string, commodity: TradeResourceType) => {
+    (
+      fromRegionKey: string,
+      toRegionKey: string,
+      commodity: TradeResourceType,
+      laborTier?: keyof LaborTierCounts
+    ) => {
       setGameState((prev) => {
         const res = addInterRegionTradeRoute(
           prev,
           fromRegionKey,
           toRegionKey,
-          commodity
+          commodity,
+          laborTier
         );
         if (!res.success) {
           soundEngine.playError();
@@ -1306,6 +1473,35 @@ export default function App() {
     });
   }, []);
 
+  const handleSettleAndCloseDeposit = useCallback((depositId: string) => {
+    setGameState((prev) => {
+      const res = settleAndCloseDeposit(prev, depositId);
+      if (res.success) {
+        soundEngine.playCashRegister();
+        const savedAt = saveGameStateToLocalStorage(res.nextState);
+        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+      }
+      soundEngine.playError();
+      return res.nextState;
+    });
+  }, []);
+
+  const handleClaimDisasterReliefGrant = useCallback(() => {
+    setGameState((prev) => {
+      const res = claimDisasterReliefGrant(prev);
+      if (res.success) {
+        soundEngine.playCashRegister();
+        if (prev.isCrisis && !res.nextState.isCrisis) {
+          soundEngine.playLevelUp();
+        }
+        const savedAt = saveGameStateToLocalStorage(res.nextState);
+        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+      }
+      soundEngine.playError();
+      return res.nextState;
+    });
+  }, []);
+
   const handleUnreservePublicLand = useCallback((x: number, z: number) => {
     setGameState((prev) => {
       const res = unreservePublicLand(prev, x, z);
@@ -1351,7 +1547,7 @@ export default function App() {
 
       if (e.code === 'Escape') {
         e.preventDefault();
-        if (macroPopoverOpen || timeMenuOpen || toolsMenuOpen) {
+        if (macroPopoverOpen || welfarePopoverOpen || timeMenuOpen || toolsMenuOpen) {
           closeHudMenus();
         } else if (pendingPlacementRisk) {
           setPendingPlacementRisk(null);
@@ -1543,6 +1739,7 @@ export default function App() {
     contextMenu,
     activePolicyDrawer,
     macroPopoverOpen,
+    welfarePopoverOpen,
     timeMenuOpen,
     toolsMenuOpen,
     focusedBuildingId,
@@ -1667,11 +1864,13 @@ export default function App() {
           onUpdatePolicy={handleUpdatePolicy}
           onApplyToolOnTile={executeToolOnTile}
           onUpgradeTile={handleUpgradeTile}
+          onUpgradeDrainage={handleUpgradeDrainage}
           onUpgradeFlagBoulevard={handleUpgradeFlagBoulevard}
           onUpgradeConnectedFlagBoulevard={handleUpgradeConnectedFlagBoulevard}
           onRenameBuilding={handleRenameBuilding}
           onUnreservePublicLand={handleUnreservePublicLand}
           onMortgageReservedLand={handleMortgageReservedLand}
+          onAuctionReservedLand={handleAuctionReservedLand}
           onReleaseToPan={handleReleaseToolToFreePan}
           onClose={() => setContextMenu(null)}
         />
@@ -1823,6 +2022,7 @@ export default function App() {
               nextLevelSpec={nextLevelSpec}
               seasonLabel={seasonLabel}
               isTreasuryShaking={isTreasuryShaking}
+              isTreasuryFlashing={isTreasuryFlashing}
               region9x9Unlocked={region9x9Unlocked}
               heatmapMode={heatmapMode}
               advisorBriefing={advisorBriefing}
@@ -1831,6 +2031,7 @@ export default function App() {
               isMuted={isMuted}
               isTouchDevice={isTouchDevice || isCompactViewport}
               macroPopoverOpen={macroPopoverOpen}
+              welfarePopoverOpen={welfarePopoverOpen}
               timeMenuOpen={timeMenuOpen}
               toolsMenuOpen={toolsMenuOpen}
               stopHudPropagation={stopHudPropagation}
@@ -1858,14 +2059,16 @@ export default function App() {
               onToggleMute={handleToggleMute}
               onTogglePause={handleTogglePause}
               onToggleMacroPopover={toggleMacroPopover}
+              onToggleWelfarePopover={toggleWelfarePopover}
+              onQuickSelectDrainage={handleQuickSelectDrainage}
               onToggleTimeMenu={toggleTimeMenu}
               onToggleToolsMenu={toggleToolsMenu}
               onCloseHudMenus={closeHudMenus}
             />
 
             <div className="w-full flex items-start justify-between gap-2 pointer-events-none">
-              {/* Widget Nhiệm Vụ Tân Thủ 5 Bước (Onboarding Quests) — Nằm trong luồng flex ngay dưới Top HUD nên KHÔNG BAO GIỜ đè lên Top Bar */}
-              {!contextMenu && !activePolicyDrawer ? (
+              {/* Widget Nhiệm Vụ Tân Thủ 5 Bước (Onboarding Quests) — Tự ẩn hoàn toàn sau khi hoàn tất 5 bước */}
+              {!gameState.onboardingCompleted && !contextMenu && !activePolicyDrawer ? (
                 <aside
                   data-testid="onboarding-quest-widget"
                   data-collapsed={onboardingCollapsed ? 'true' : 'false'}
@@ -2051,9 +2254,16 @@ export default function App() {
                 role="status"
                 aria-live="polite"
                 data-testid="last-event-banner"
-                className="w-fit max-w-[calc(100vw-24px)] lg:max-w-[min(720px,calc(100vw-390px))] pointer-events-none hud-container rounded-xl border border-amber-400/70 bg-[#0b1520]/96 px-3.5 py-2 text-xs font-bold text-amber-100 shadow-2xl flex items-center gap-2 toast-fade-in break-words"
+                data-tone={eventBannerTone}
+                className={`w-fit max-w-[calc(100vw-24px)] lg:max-w-[min(720px,calc(100vw-390px))] pointer-events-none hud-container rounded-xl border px-3.5 py-2 text-xs font-bold shadow-2xl flex items-center gap-2 toast-fade-in break-words ${
+                  eventBannerTone === 'emerald'
+                    ? 'border-emerald-400/80 bg-[#07201a]/96 text-emerald-100'
+                    : 'border-amber-400/70 bg-[#0b1520]/96 text-amber-100'
+                }`}
               >
-                <span aria-hidden="true" className="shrink-0">📣</span>
+                <span aria-hidden="true" className="shrink-0">
+                  {eventBannerTone === 'emerald' ? '✨' : '📣'}
+                </span>
                 <span className="leading-snug break-words">{eventBannerToast}</span>
               </div>
             )}
@@ -2093,6 +2303,7 @@ export default function App() {
             isTouchDevice={isTouchDevice || isCompactViewport}
             mobileDockPreviewVisible={mobileDockPreviewVisible}
             eventBannerToast={eventBannerToast}
+            eventBannerTone={eventBannerTone}
             onShowMobileDockPreview={handleShowMobileDockPreview}
             onDismissDockPreview={handleDismissDockPreview}
             stopHudPropagation={stopHudPropagation}
@@ -2126,6 +2337,8 @@ export default function App() {
         onRepayLoanEarly={handleRepayLoanEarly}
         onCreateDeposit={handleCreateDeposit}
         onWithdrawDepositEarly={handleWithdrawDepositEarly}
+        onSettleAndCloseDeposit={handleSettleAndCloseDeposit}
+        onClaimDisasterReliefGrant={handleClaimDisasterReliefGrant}
         onRestructureAllLoans={handleRestructureAllLoans}
         onClose={() => setBankModalOpen(false)}
       />

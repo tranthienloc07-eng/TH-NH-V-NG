@@ -12,6 +12,7 @@ import {
   generateDeterministicVietnameseDisplayName,
   getDifficultySpec,
   getPolicyUnlockRequirementLabel,
+  getRegionIdFromKey,
   getRegionName,
   getToolUnlockRequirementLabel,
   hasNeighborOfType,
@@ -36,7 +37,9 @@ import {
   calculateMacroEconomy,
   calculateRegionalTradeSummary,
   evaluateConcertEligibility,
+  evaluateImmediateCrisisClear,
   evaluatePublicInfraAndAdminStatus,
+  getRegionLaborBalance,
   getTileDetailedReport,
   GlobalLedger,
   runEndOfMonthSettlement,
@@ -53,13 +56,16 @@ import {
   BankLoan,
   CityGameState,
   CityLevel,
+  CrisisType,
   DifficultyLevel,
   GameStateMode,
   InterRegionTradeRoute,
+  LaborTierCounts,
   MacroMetrics,
   MacroPolicies,
   MonthlyCitEntry,
   RegionBiome,
+  RegionState,
   RunSnapshot,
   SeasonType,
   TileData,
@@ -71,8 +77,161 @@ export const VICTORY_POP_TARGET = 1200;
 export const VICTORY_PCI_TARGET = 75;
 export const VICTORY_MIN_REGIONS = 2;
 
+export function getRegionTradeGridMap(
+  state: Pick<CityGameState, 'activeRegion' | 'grid' | 'regionGrids' | 'regions'>
+): Record<string, TileData[][]> {
+  const activeKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const result: Record<string, TileData[][]> = {
+    ...(state.regionGrids ?? {}),
+  };
+  if (state.regions) {
+    for (const [key, reg] of Object.entries(state.regions)) {
+      if (reg && Array.isArray(reg.grid)) {
+        result[key] = reg.grid;
+      }
+    }
+  }
+  result[activeKey] = state.grid;
+  return result;
+}
+
+export function computeRegionAlerts(
+  state: Pick<
+    CityGameState,
+    'day' | 'month' | 'season' | 'isCrisis' | 'crisisTimer' | 'metrics' | 'policies'
+  >
+): string[] {
+  const alerts: string[] = [];
+  const m = state.metrics;
+  if (state.isCrisis) {
+    alerts.push(`Khủng hoảng (còn ${state.crisisTimer} tháng)`);
+  }
+  if (state.day >= 20 && (state.month === 5 || state.month === 9)) {
+    const nextLabel = state.month === 5 ? 'Mùa Mưa Bão' : 'Triều Cường';
+    alerts.push(`${nextLabel} sau ${30 - state.day}N`);
+  }
+  if (m.floodedTileCount > 0) {
+    alerts.push(`Ngập ${m.floodedTileCount} ô`);
+  }
+  if (m.isUtilityOverloaded) {
+    alerts.push(`Quá tải Điện/Nước (${m.utilityLoadPercent ?? 100}%)`);
+  }
+  if (m.labor.brainDrainActive) {
+    alerts.push('Chảy máu chất xám');
+  }
+  if (m.socialStability < 45) {
+    alerts.push(`An Sinh thấp (${m.socialStability}%)`);
+  }
+  if (m.staffShortageBuildings > 0) {
+    alerts.push(`Thiếu nhân sự (${m.staffShortageBuildings} CT)`);
+  }
+  return alerts;
+}
+
+export function buildRegionStateFromCityState(
+  state: CityGameState,
+  regionKey?: string
+): RegionState {
+  const key = regionKey ?? `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const [rxStr, rzStr] = key.split(',');
+  const rx = Number(rxStr ?? state.activeRegion.rx);
+  const rz = Number(rzStr ?? state.activeRegion.rz);
+  const slot = HORIZONTAL_REGION_SLOTS.find((s) => s.rx === rx && s.rz === rz);
+  const biome = state.regionBiomes?.[key] ?? slot?.suggestedBiome ?? 'river_delta';
+  const name = getRegionName(rx, rz, biome);
+
+  return {
+    regionId: getRegionIdFromKey(key),
+    regionKey: key,
+    rx,
+    rz,
+    name,
+    biome,
+    unlocked: state.unlockedRegions.includes(key),
+    cityLevel: state.cityLevel ?? 1,
+    grid: state.grid,
+    policies: { ...state.policies },
+    metrics: state.metrics,
+    activeConcertMonths: state.activeConcertMonths ?? 0,
+    isCrisis: Boolean(state.isCrisis),
+    crisisType: state.crisisType,
+    crisisTimer: state.crisisTimer ?? 0,
+    crisisMonthsElapsed: state.crisisMonthsElapsed ?? 0,
+    consecutiveNegativeBudgetMonths: state.consecutiveNegativeBudgetMonths ?? 0,
+    lastEmigratedCount: state.lastEmigratedCount ?? 0,
+    latestSettlementReport: state.latestSettlementReport ?? null,
+    hasUnreadSettlement: Boolean(state.hasUnreadSettlement),
+    globalLedger: [...(state.globalLedger ?? [])],
+    onboardingStep: state.onboardingStep ?? 1,
+    onboardingCompleted: Boolean(state.onboardingCompleted),
+    completedQuests: [...(state.completedQuests ?? [])],
+    nextInstanceSeq: state.nextInstanceSeq ?? 1,
+    lastDisasterGrantYear: state.lastDisasterGrantYear ?? null,
+    floodPaidThisMonth: state.floodPaidThisMonth ?? 0,
+    advisors: state.advisors ?? null,
+    alerts: state.alerts ?? computeRegionAlerts(state),
+  };
+}
+
+export function computeGlobalVictoryTotals(
+  regionGrids: Record<string, TileData[][]>,
+  unlockedRegions: string[],
+  activeRegionKey: string,
+  activeMetrics: MacroMetrics,
+  regionsMap: Record<string, RegionState> | undefined,
+  fallbackPolicies: MacroPolicies,
+  season: SeasonType,
+  treasury: number,
+  difficulty: DifficultyLevel,
+  currentMonth?: number,
+  currentYear?: number
+): {
+  totalRegionalPopulation: number;
+  totalRegionalJobs: number;
+  bestRegionalPci: number;
+} {
+  let totalRegionalPopulation = activeMetrics.population;
+  let totalRegionalJobs = activeMetrics.labor.totalEmployed;
+  let bestRegionalPci = activeMetrics.pci;
+
+  for (const key of unlockedRegions) {
+    if (key === activeRegionKey) continue;
+    const savedReg = regionsMap?.[key];
+    if (savedReg?.metrics && savedReg.grid === regionGrids[key]) {
+      totalRegionalPopulation += savedReg.metrics.population;
+      totalRegionalJobs += savedReg.metrics.labor.totalEmployed;
+      bestRegionalPci = Math.max(bestRegionalPci, savedReg.metrics.pci);
+      continue;
+    }
+    const otherGrid = savedReg?.grid ?? regionGrids[key];
+    if (!otherGrid) continue;
+    const m = calculateMacroEconomy(
+      otherGrid,
+      savedReg?.policies ?? fallbackPolicies,
+      season,
+      savedReg?.activeConcertMonths ?? 0,
+      treasury,
+      savedReg?.crisisMonthsElapsed ?? 0,
+      difficulty,
+      undefined,
+      currentMonth,
+      currentYear,
+      savedReg?.cityLevel ?? 1
+    );
+    totalRegionalPopulation += m.population;
+    totalRegionalJobs += m.labor.totalEmployed;
+    bestRegionalPci = Math.max(bestRegionalPci, m.pci);
+  }
+
+  return {
+    totalRegionalPopulation,
+    totalRegionalJobs,
+    bestRegionalPci,
+  };
+}
+
 /**
- * Tổng hợp dân số, việc làm và thu/chi hàng tháng trên toàn bộ các vùng đã mở khóa (state.unlockedRegions)
+ * Đồng bộ chỉ số giao thương liên vùng & tổng dân số mở rộng mà KHÔNG cộng gộp chỉ số kinh tế/dân số giữa các vùng
  */
 export function aggregateUnlockedRegionsMetrics(
   regionGrids: Record<string, TileData[][]>,
@@ -85,14 +244,14 @@ export function aggregateUnlockedRegionsMetrics(
   treasury: number,
   crisisMonthsElapsed: number,
   difficulty: DifficultyLevel = 'hard',
-  tradeRoutes: InterRegionTradeRoute[] = []
+  tradeRoutes: InterRegionTradeRoute[] = [],
+  regionsMap?: Record<string, RegionState>,
+  currentMonth?: number,
+  currentYear?: number,
+  activeCityLevel: CityLevel = 1
 ): MacroMetrics {
-  if (!unlockedRegions || unlockedRegions.length <= 1) {
-    return activeMetrics;
-  }
-
   const tradeSummary =
-    tradeRoutes && tradeRoutes.length > 0
+    unlockedRegions.length > 1 && tradeRoutes && tradeRoutes.length > 0
       ? calculateRegionalTradeSummary(
           regionGrids,
           unlockedRegions,
@@ -108,7 +267,7 @@ export function aggregateUnlockedRegionsMetrics(
 
   const activeGrid = regionGrids[activeRegionKey];
   const activeTradeBonus = tradeSummary?.perRegionBonuses[activeRegionKey];
-  const syncedActiveMetrics =
+  const isolatedActiveMetrics =
     tradeSummary && activeGrid
       ? calculateMacroEconomy(
           activeGrid,
@@ -118,77 +277,51 @@ export function aggregateUnlockedRegionsMetrics(
           treasury,
           crisisMonthsElapsed,
           difficulty,
-          activeTradeBonus
+          activeTradeBonus,
+          currentMonth,
+          currentYear,
+          activeCityLevel
         )
       : activeMetrics;
 
-  let totalPop = syncedActiveMetrics.population;
-  let totalHousing = syncedActiveMetrics.housingCapacity;
-  let totalRevenue = syncedActiveMetrics.monthlyRevenue;
-  let totalExpense = syncedActiveMetrics.monthlyExpense;
-  let totalNet = syncedActiveMetrics.netBalance;
-  let bestRegionalPci = syncedActiveMetrics.pci;
+  const totals = computeGlobalVictoryTotals(
+    regionGrids,
+    unlockedRegions,
+    activeRegionKey,
+    isolatedActiveMetrics,
+    regionsMap,
+    policies,
+    season,
+    treasury,
+    difficulty,
+    currentMonth,
+    currentYear
+  );
 
-  const labor = { ...syncedActiveMetrics.labor };
-
-  for (const regKey of unlockedRegions) {
-    if (regKey === activeRegionKey) continue;
-    const otherGrid = regionGrids[regKey];
-    if (!otherGrid) continue;
-    const m = calculateMacroEconomy(
-      otherGrid,
-      policies,
-      season,
-      activeConcertMonths,
-      treasury,
-      crisisMonthsElapsed,
-      difficulty,
-      tradeSummary?.perRegionBonuses[regKey]
-    );
-    totalPop += m.population;
-    totalHousing += m.housingCapacity;
-    totalRevenue = Number((totalRevenue + m.monthlyRevenue).toFixed(4));
-    totalExpense = Number((totalExpense + m.monthlyExpense).toFixed(4));
-    totalNet = Number((totalNet + m.netBalance).toFixed(4));
-    bestRegionalPci = Math.max(bestRegionalPci, m.pci);
-
-    labor.unskilled += m.labor.unskilled;
-    labor.skilled += m.labor.skilled;
-    labor.educated += m.labor.educated;
-    labor.employedUnskilled += m.labor.employedUnskilled;
-    labor.employedSkilled += m.labor.employedSkilled;
-    labor.employedEducated += m.labor.employedEducated;
-    labor.totalJobSlots += m.labor.totalJobSlots;
-    labor.totalEmployed += m.labor.totalEmployed;
-    labor.housingCapacity += m.labor.housingCapacity;
-  }
-
-  const tradeRev = tradeSummary?.totalTradeExportRevenue ?? 0;
-  const tradeFee = tradeSummary?.totalTradeImportFee ?? 0;
-  if (tradeRev > 0 || tradeFee > 0) {
-    totalRevenue = Number((totalRevenue + tradeRev).toFixed(2));
-    totalExpense = Number((totalExpense + tradeFee).toFixed(2));
-    totalNet = Number((totalRevenue - totalExpense).toFixed(2));
-  }
+  const exportRev = activeTradeBonus?.exportRevenueBillion ?? 0;
+  const importFee = activeTradeBonus?.transportFeeBillion ?? 0;
+  const adjustedRevenue = Number(
+    (isolatedActiveMetrics.monthlyRevenue + exportRev).toFixed(2)
+  );
+  const adjustedExpense = Number(
+    (isolatedActiveMetrics.monthlyExpense + importFee).toFixed(2)
+  );
 
   return {
-    ...syncedActiveMetrics,
-    pci: bestRegionalPci,
-    population: totalPop,
-    housingCapacity: totalHousing,
-    monthlyRevenue: totalRevenue,
-    monthlyExpense: totalExpense,
-    netBalance: totalNet,
-    totalRegionalPopulation: totalPop,
-    totalRegionalJobs: labor.totalEmployed,
+    ...isolatedActiveMetrics,
+    monthlyRevenue: adjustedRevenue,
+    monthlyExpense: adjustedExpense,
+    netBalance: Number((adjustedRevenue - adjustedExpense).toFixed(2)),
+    totalRegionalPopulation: totals.totalRegionalPopulation,
+    totalRegionalJobs: totals.totalRegionalJobs,
     canExpandRegion:
-      totalPop >= EXPANSION_POP_TARGET && treasury >= EXPANSION_TREASURY_TARGET,
+      totals.totalRegionalPopulation >= EXPANSION_POP_TARGET &&
+      treasury >= EXPANSION_TREASURY_TARGET,
     tradePowerPopBonus: activeTradeBonus?.importedPowerPop ?? 0,
     tradePowerBuildingsBonus: activeTradeBonus?.importedPowerBuildings ?? 0,
     tradeSupplyChainBonus: activeTradeBonus?.supplyChainBonus ?? 0,
-    tradeExportRevenue: tradeRev,
-    tradeImportFee: tradeFee,
-    labor,
+    tradeExportRevenue: exportRev,
+    tradeImportFee: importFee,
   };
 }
 
@@ -201,26 +334,31 @@ export function evaluateVictoryOutcome(
   month: number,
   year: number,
   treasury: number,
-  endlessMode?: boolean
+  endlessMode?: boolean,
+  globalOverride?: { totalPopulation: number; bestPci: number }
 ): RunSnapshot | null {
   if (endlessMode) return null;
+  const effectivePop = globalOverride
+    ? globalOverride.totalPopulation
+    : Math.max(metrics.population, metrics.totalRegionalPopulation ?? 0);
+  const effectivePci = globalOverride ? globalOverride.bestPci : metrics.pci;
   if (
-    metrics.population >= VICTORY_POP_TARGET &&
-    metrics.pci >= VICTORY_PCI_TARGET &&
+    effectivePop >= VICTORY_POP_TARGET &&
+    effectivePci >= VICTORY_PCI_TARGET &&
     unlockedRegionsCount >= VICTORY_MIN_REGIONS
   ) {
     return {
       outcome: 'victory',
-      reason: `Đại Đô Thị Thịnh Vượng: Đạt ${metrics.population.toLocaleString(
+      reason: `Đại Đô Thị Thịnh Vượng: Đạt ${effectivePop.toLocaleString(
         'vi-VN'
       )} cư dân liên vùng, chỉ số PCI ${Math.round(
-        metrics.pci
+        effectivePci
       )}/100 và mở rộng ${unlockedRegionsCount} vùng đô thị!`,
       month,
       year,
       treasury,
-      population: metrics.population,
-      pci: metrics.pci,
+      population: effectivePop,
+      pci: effectivePci,
       socialStability: metrics.socialStability,
     };
   }
@@ -558,19 +696,23 @@ export function createInitialGameState(
   const season: SeasonType = 'dry';
   const diffSpec = getDifficultySpec(difficulty);
   const startingTreasury = diffSpec.startingTreasury;
-  const metrics = calculateMacroEconomy(
+  const rawMetrics = calculateMacroEconomy(
     grid,
     policies,
     season,
     0,
     startingTreasury,
     0,
-    difficulty
+    difficulty,
+    undefined,
+    1,
+    2026,
+    1
   );
 
   GlobalLedger.length = 0;
 
-  return {
+  const initialState: CityGameState = {
     mode: startPlaying ? 'playing' : 'title',
     difficulty,
     endlessMode: false,
@@ -578,19 +720,23 @@ export function createInitialGameState(
     month: 1,
     year: 2026,
     treasury: startingTreasury,
-    bestPci: metrics.pci,
+    sharedTreasury: startingTreasury,
+    sharedClock: { day: 1, month: 1, year: 2026, season },
+    bestPci: rawMetrics.pci,
     season,
     activeConcertMonths: 0,
     selectedTool: 'road_urban',
     selectedTile: null,
     activeRegion: { rx: 4, rz: 4 },
+    activeRegionId: 1,
     unlockedRegions: [startKey],
     regionBiomes: { [startKey]: 'river_delta' },
     regionGrids: { [startKey]: grid },
+    regions: {},
     tradeRoutes: [],
     grid,
     policies,
-    metrics,
+    metrics: rawMetrics,
     lastEventBanner: `Ngân sách khởi điểm ${startingTreasury} Tỷ VNĐ (${diffSpec.label})! Hãy xây Đường [1-3] trước, sau đó phân lô Nhà ở & Công trình sát đường để cư dân di cư vào thành phố.`,
     snapshot: null,
     isCrisis: false,
@@ -609,8 +755,16 @@ export function createInitialGameState(
     completedQuests: [],
     loans: [],
     deposits: [],
+    lastDisasterGrantYear: null,
+    floodPaidThisMonth: 0,
     lastSavedAt: null,
   };
+  initialState.alerts = computeRegionAlerts(initialState);
+  initialState.advisors = generateCityAdvisorBriefing(initialState);
+  initialState.regions = {
+    [startKey]: buildRegionStateFromCityState(initialState, startKey),
+  };
+  return initialState;
 }
 
 export const AUTOSAVE_STORAGE_KEY = 'thinh_vuong_city_autosave_v1';
@@ -707,6 +861,11 @@ function normalizeGridTilesCompat(grid: TileData[][]): TileData[][] {
       return {
         ...cell,
         isUpgraded,
+        isDrainageUpgraded: Boolean(cell.isDrainageUpgraded),
+        ownershipType:
+          cell.ownershipType ??
+          (isBuiltStructure(cell.type) ? 'public_ppp' : undefined),
+        isSpontaneous: Boolean(cell.isSpontaneous),
         isCustomRenamed,
         isFlagBoulevard: cell.type === 'road_urban' ? Boolean(cell.isFlagBoulevard) : false,
         displayName,
@@ -744,14 +903,14 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
     const activeReg = parsed.activeRegion ?? { rx: 4, rz: 4 };
     const activeKey = `${activeReg.rx},${activeReg.rz}`;
 
-    // Di trú an toàn save cũ 9x9 sang giới hạn tối đa MAX_REGIONS = 5
+    // Di trú an toàn save cũ sang kiến trúc 5 Vùng Độc lập (legacy city -> Vùng 1 '4,4')
     const rawUnlocked =
       Array.isArray(parsed.unlockedRegions) && parsed.unlockedRegions.length > 0
         ? parsed.unlockedRegions
         : ['4,4'];
     const prioritized = Array.from(
       new Set(['4,4', activeKey, ...rawUnlocked])
-    ).filter((k) => parsed.regionGrids?.[k] || k === activeKey || k === '4,4');
+    ).filter((k) => parsed.regionGrids?.[k] || parsed.regions?.[k] || k === activeKey || k === '4,4');
     const normalizedUnlocked = prioritized.slice(0, MAX_REGIONS);
     if (!normalizedUnlocked.includes(activeKey)) {
       normalizedUnlocked[normalizedUnlocked.length - 1] = activeKey;
@@ -762,11 +921,12 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
     const normalizedBiomes: Record<string, RegionBiome> = {};
 
     for (const key of normalizedUnlocked) {
+      const regSourceGrid = parsed.regions?.[key]?.grid ?? parsed.regionGrids?.[key];
       const sourceGrid =
         key === activeKey
           ? normalizedGrid
-          : parsed.regionGrids?.[key]
-          ? normalizeGridTilesCompat(parsed.regionGrids[key])
+          : regSourceGrid
+          ? normalizeGridTilesCompat(regSourceGrid)
           : createBiomeGrid('river_delta', 0);
       normalizedRegionGrids[key] = sourceGrid;
 
@@ -775,7 +935,10 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
         (s) => s.rx === Number(rxStr) && s.rz === Number(rzStr)
       );
       normalizedBiomes[key] =
-        parsed.regionBiomes?.[key] ?? slot?.suggestedBiome ?? 'river_delta';
+        parsed.regions?.[key]?.biome ??
+        parsed.regionBiomes?.[key] ??
+        slot?.suggestedBiome ??
+        'river_delta';
     }
 
     const normalizedTradeRoutes: InterRegionTradeRoute[] = Array.isArray(
@@ -795,14 +958,133 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
       ...parsed.policies,
     };
     const season = parsed.season ?? 'dry';
+    const currentDay = parsed.day ?? 1;
+    const currentMonth = parsed.month ?? 1;
+    const currentYear = parsed.year ?? 2026;
+    const sharedTreasury = parsed.sharedTreasury ?? parsed.treasury;
+
+    const normalizedRegions: Record<string, RegionState> = {};
+    for (const key of normalizedUnlocked) {
+      const [rxStr, rzStr] = key.split(',');
+      const rx = Number(rxStr ?? 4);
+      const rz = Number(rzStr ?? 4);
+      const existingReg = parsed.regions?.[key];
+      const regGrid = normalizedRegionGrids[key];
+      const regPolicies = existingReg?.policies
+        ? { ...base.policies, ...existingReg.policies }
+        : key === activeKey
+        ? mergedPolicies
+        : createDefaultPolicies();
+      const regCityLevel: CityLevel =
+        existingReg?.cityLevel ??
+        (key === activeKey ? parsed.cityLevel ?? 1 : 1);
+      const regCrisisElapsed =
+        existingReg?.crisisMonthsElapsed ??
+        (key === activeKey ? parsed.crisisMonthsElapsed ?? 0 : 0);
+      const regConcert =
+        existingReg?.activeConcertMonths ??
+        (key === activeKey ? parsed.activeConcertMonths ?? 0 : 0);
+
+      const regRawMetrics = calculateMacroEconomy(
+        regGrid,
+        regPolicies,
+        season,
+        regConcert,
+        sharedTreasury,
+        regCrisisElapsed,
+        parsed.difficulty ?? 'hard',
+        undefined,
+        currentMonth,
+        currentYear,
+        regCityLevel
+      );
+
+      const tempRegionState: RegionState = {
+        regionId: getRegionIdFromKey(key),
+        regionKey: key,
+        rx,
+        rz,
+        name: existingReg?.name ?? getRegionName(rx, rz, normalizedBiomes[key]),
+        biome: normalizedBiomes[key],
+        unlocked: true,
+        cityLevel: regCityLevel,
+        grid: regGrid,
+        policies: regPolicies,
+        metrics: regRawMetrics,
+        activeConcertMonths: regConcert,
+        isCrisis:
+          existingReg?.isCrisis ?? (key === activeKey ? Boolean(parsed.isCrisis) : false),
+        crisisType:
+          existingReg?.crisisType ?? (key === activeKey ? parsed.crisisType : undefined),
+        crisisTimer:
+          existingReg?.crisisTimer ?? (key === activeKey ? parsed.crisisTimer ?? 0 : 0),
+        crisisMonthsElapsed: regCrisisElapsed,
+        consecutiveNegativeBudgetMonths:
+          existingReg?.consecutiveNegativeBudgetMonths ??
+          (key === activeKey ? parsed.consecutiveNegativeBudgetMonths ?? 0 : 0),
+        lastEmigratedCount:
+          existingReg?.lastEmigratedCount ??
+          (key === activeKey ? parsed.lastEmigratedCount ?? 0 : 0),
+        latestSettlementReport:
+          existingReg?.latestSettlementReport ??
+          (key === activeKey ? parsed.latestSettlementReport ?? null : null),
+        hasUnreadSettlement:
+          existingReg?.hasUnreadSettlement ??
+          (key === activeKey ? Boolean(parsed.hasUnreadSettlement) : false),
+        globalLedger:
+          existingReg?.globalLedger ??
+          (key === activeKey && Array.isArray(parsed.globalLedger)
+            ? parsed.globalLedger
+            : []),
+        onboardingStep:
+          existingReg?.onboardingStep ??
+          (key === activeKey ? parsed.onboardingStep ?? 1 : 1),
+        onboardingCompleted:
+          existingReg?.onboardingCompleted ??
+          (key === activeKey ? Boolean(parsed.onboardingCompleted) : false),
+        completedQuests:
+          existingReg?.completedQuests ??
+          (key === activeKey && Array.isArray(parsed.completedQuests)
+            ? parsed.completedQuests
+            : []),
+        nextInstanceSeq:
+          existingReg?.nextInstanceSeq ??
+          (key === activeKey ? parsed.nextInstanceSeq ?? 1 : 1),
+        lastDisasterGrantYear:
+          existingReg?.lastDisasterGrantYear ??
+          (key === activeKey ? parsed.lastDisasterGrantYear ?? null : null),
+        floodPaidThisMonth:
+          existingReg?.floodPaidThisMonth ??
+          (key === activeKey ? parsed.floodPaidThisMonth ?? 0 : 0),
+        advisors: null,
+        alerts: [],
+      };
+      tempRegionState.alerts = computeRegionAlerts({
+        day: currentDay,
+        month: currentMonth,
+        season,
+        isCrisis: tempRegionState.isCrisis,
+        crisisTimer: tempRegionState.crisisTimer,
+        metrics: tempRegionState.metrics,
+        policies: tempRegionState.policies,
+      });
+      normalizedRegions[key] = tempRegionState;
+    }
+
+    const activeRegionState = normalizedRegions[activeKey];
+    const activeCityLevel = activeRegionState?.cityLevel ?? parsed.cityLevel ?? 1;
     const rawMetrics = calculateMacroEconomy(
       normalizedGrid,
       mergedPolicies,
       season,
       parsed.activeConcertMonths ?? 0,
-      parsed.treasury,
+      sharedTreasury,
       parsed.crisisMonthsElapsed ?? 0,
-      parsed.difficulty ?? 'hard'
+      parsed.difficulty ?? 'hard',
+      undefined,
+      currentMonth,
+      currentYear,
+      activeCityLevel
     );
     const syncedMetrics = aggregateUnlockedRegionsMetrics(
       normalizedRegionGrids,
@@ -812,35 +1094,57 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
       mergedPolicies,
       season,
       parsed.activeConcertMonths ?? 0,
-      parsed.treasury,
+      sharedTreasury,
       parsed.crisisMonthsElapsed ?? 0,
       parsed.difficulty ?? 'hard',
-      normalizedTradeRoutes
+      normalizedTradeRoutes,
+      normalizedRegions,
+      currentMonth,
+      currentYear,
+      activeCityLevel
     );
 
-    return {
+    const clampedTickMs = Math.max(
+      MIN_DAY_TICK_MS,
+      Math.min(MAX_DAY_TICK_MS, parsed.dayTickIntervalMs ?? DEFAULT_DAY_TICK_MS)
+    );
+
+    const hydratedState: CityGameState = {
       ...base,
       ...parsed,
       difficulty: parsed.difficulty ?? 'hard',
       endlessMode: parsed.endlessMode ?? false,
+      treasury: sharedTreasury,
+      sharedTreasury,
+      sharedClock: { day: currentDay, month: currentMonth, year: currentYear, season },
+      dayTickIntervalMs: clampedTickMs,
       activeRegion: activeReg,
+      activeRegionId: getRegionIdFromKey(activeKey),
       unlockedRegions: normalizedUnlocked,
       regionBiomes: normalizedBiomes,
       regionGrids: normalizedRegionGrids,
+      regions: normalizedRegions,
       tradeRoutes: normalizedTradeRoutes,
       grid: normalizedGrid,
       policies: mergedPolicies,
       metrics: syncedMetrics,
-      cityLevel: parsed.cityLevel ?? 1,
-      onboardingStep: parsed.onboardingStep ?? 1,
-      onboardingCompleted: parsed.onboardingCompleted ?? false,
-      completedQuests: Array.isArray(parsed.completedQuests)
-        ? parsed.completedQuests
-        : [],
+      cityLevel: activeCityLevel,
+      onboardingStep: activeRegionState?.onboardingStep ?? parsed.onboardingStep ?? 1,
+      onboardingCompleted:
+        activeRegionState?.onboardingCompleted ?? parsed.onboardingCompleted ?? false,
+      completedQuests: activeRegionState?.completedQuests ?? [],
       loans: Array.isArray(parsed.loans) ? parsed.loans : [],
       deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
       lastSavedAt: parsed.lastSavedAt ?? null,
     };
+    hydratedState.alerts = computeRegionAlerts(hydratedState);
+    hydratedState.advisors = generateCityAdvisorBriefing(hydratedState);
+    if (hydratedState.regions && hydratedState.regions[activeKey]) {
+      hydratedState.regions[activeKey].metrics = syncedMetrics;
+      hydratedState.regions[activeKey].alerts = hydratedState.alerts;
+      hydratedState.regions[activeKey].advisors = hydratedState.advisors;
+    }
+    return hydratedState;
   } catch {
     return null;
   }
@@ -886,12 +1190,32 @@ export function selectOrUnlockRegion(
 
   const currentKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
   const syncedRegionGrids = { ...state.regionGrids, [currentKey]: state.grid };
+  const savedCurrentRegion = buildRegionStateFromCityState(state, currentKey);
+  const syncedRegions: Record<string, RegionState> = {
+    ...(state.regions ?? {}),
+    [currentKey]: savedCurrentRegion,
+  };
+
   const targetKey = `${rx},${rz}`;
   const isAlreadyUnlocked = state.unlockedRegions.includes(targetKey);
   const existingBiomes: Record<string, RegionBiome> = {
     '4,4': 'river_delta',
     ...(state.regionBiomes ?? {}),
   };
+
+  const globalTotalsBefore = computeGlobalVictoryTotals(
+    syncedRegionGrids,
+    state.unlockedRegions,
+    currentKey,
+    state.metrics,
+    syncedRegions,
+    state.policies,
+    state.season,
+    state.treasury,
+    state.difficulty,
+    state.month,
+    state.year
+  );
 
   if (!isAlreadyUnlocked) {
     if (state.unlockedRegions.length >= MAX_REGIONS) {
@@ -901,14 +1225,19 @@ export function selectOrUnlockRegion(
         error: `Đã mở khóa tối đa ${MAX_REGIONS}/${MAX_REGIONS} vùng đô thị liên kết!`,
       };
     }
+    const eligiblePop = Math.max(
+      state.metrics.population,
+      state.metrics.totalRegionalPopulation ?? 0,
+      globalTotalsBefore.totalRegionalPopulation
+    );
     if (
-      state.metrics.population < EXPANSION_POP_TARGET ||
+      eligiblePop < EXPANSION_POP_TARGET ||
       state.treasury < EXPANSION_TREASURY_TARGET
     ) {
       return {
         nextState: state,
         unlockedNew: false,
-        error: `Cần đạt tối thiểu ${EXPANSION_POP_TARGET.toLocaleString('vi-VN')} dân (hiện có ${state.metrics.population.toLocaleString('vi-VN')}) và ngân sách dương từ ${EXPANSION_TREASURY_TARGET} Tỷ VNĐ trở lên để mở rộng sang thành phố mới!`,
+        error: `Cần đạt tối thiểu ${EXPANSION_POP_TARGET.toLocaleString('vi-VN')} dân (hiện có ${eligiblePop.toLocaleString('vi-VN')}) và ngân sách dương từ ${EXPANSION_TREASURY_TARGET} Tỷ VNĐ trở lên để mở rộng sang thành phố mới!`,
       };
     }
 
@@ -922,28 +1251,52 @@ export function selectOrUnlockRegion(
     const nextUnlocked = [...state.unlockedRegions, targetKey];
     const nextRegionGrids = { ...syncedRegionGrids, [targetKey]: newGrid };
     const nextRegionBiomes = { ...existingBiomes, [targetKey]: chosenBiome };
+    const freshPolicies = createDefaultPolicies();
+    const freshCityLevel: CityLevel = 1;
 
     const rawMetrics = calculateMacroEconomy(
       newGrid,
-      state.policies,
+      freshPolicies,
       state.season,
-      state.activeConcertMonths,
+      0,
       nextTreasury,
-      state.crisisMonthsElapsed,
-      state.difficulty
+      0,
+      state.difficulty,
+      undefined,
+      state.month,
+      state.year,
+      freshCityLevel
     );
     const nextMetrics = aggregateUnlockedRegionsMetrics(
       nextRegionGrids,
       nextUnlocked,
       targetKey,
       rawMetrics,
-      state.policies,
+      freshPolicies,
       state.season,
-      state.activeConcertMonths,
+      0,
       nextTreasury,
-      state.crisisMonthsElapsed,
+      0,
       state.difficulty,
-      state.tradeRoutes ?? []
+      state.tradeRoutes ?? [],
+      syncedRegions,
+      state.month,
+      state.year,
+      freshCityLevel
+    );
+
+    const totalsAfter = computeGlobalVictoryTotals(
+      nextRegionGrids,
+      nextUnlocked,
+      targetKey,
+      nextMetrics,
+      syncedRegions,
+      freshPolicies,
+      state.season,
+      nextTreasury,
+      state.difficulty,
+      state.month,
+      state.year
     );
 
     const victorySnap = evaluateVictoryOutcome(
@@ -952,67 +1305,159 @@ export function selectOrUnlockRegion(
       state.month,
       state.year,
       nextTreasury,
-      state.endlessMode
+      state.endlessMode,
+      {
+        totalPopulation: totalsAfter.totalRegionalPopulation,
+        bestPci: totalsAfter.bestRegionalPci,
+      }
     );
 
-    return {
-      nextState: {
-        ...state,
-        mode: victorySnap ? 'gameover' : state.mode,
-        snapshot: victorySnap ?? state.snapshot,
-        treasury: nextTreasury,
-        activeRegion: { rx, rz },
-        unlockedRegions: nextUnlocked,
-        regionBiomes: nextRegionBiomes,
-        regionGrids: nextRegionGrids,
-        grid: newGrid,
-        selectedTile: null,
-        metrics: nextMetrics,
-        lastEventBanner: victorySnap
-          ? victorySnap.reason
-          : `Đã mở khóa vùng mới (${nextUnlocked.length}/${MAX_REGIONS}): ${getRegionName(rx, rz, chosenBiome)} · Địa hình ${REGION_BIOME_SPECS[chosenBiome].name} (-${EXPANSION_TREASURY_TARGET} Tỷ VNĐ)!`,
+    const nextState: CityGameState = {
+      ...state,
+      mode: victorySnap ? 'gameover' : state.mode,
+      snapshot: victorySnap ?? state.snapshot,
+      treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
+      sharedClock: {
+        day: state.day,
+        month: state.month,
+        year: state.year,
+        season: state.season,
       },
+      activeRegion: { rx, rz },
+      activeRegionId: getRegionIdFromKey(targetKey),
+      unlockedRegions: nextUnlocked,
+      regionBiomes: nextRegionBiomes,
+      regionGrids: nextRegionGrids,
+      grid: newGrid,
+      policies: freshPolicies,
+      cityLevel: freshCityLevel,
+      activeConcertMonths: 0,
+      isCrisis: false,
+      crisisType: undefined,
+      crisisTimer: 0,
+      crisisMonthsElapsed: 0,
+      consecutiveNegativeBudgetMonths: 0,
+      lastEmigratedCount: 0,
+      latestSettlementReport: null,
+      hasUnreadSettlement: false,
+      globalLedger: [],
+      onboardingStep: 1,
+      onboardingCompleted: false,
+      completedQuests: [],
+      nextInstanceSeq: 1,
+      lastDisasterGrantYear: null,
+      floodPaidThisMonth: 0,
+      selectedTile: null,
+      metrics: nextMetrics,
+      lastEventBanner: victorySnap
+        ? victorySnap.reason
+        : `Đã mở khóa vùng mới (${nextUnlocked.length}/${MAX_REGIONS}): ${getRegionName(rx, rz, chosenBiome)} · Địa hình ${REGION_BIOME_SPECS[chosenBiome].name} (-${EXPANSION_TREASURY_TARGET} Tỷ VNĐ)!`,
+    };
+    nextState.alerts = computeRegionAlerts(nextState);
+    nextState.advisors = generateCityAdvisorBriefing(nextState);
+    nextState.regions = {
+      ...syncedRegions,
+      [targetKey]: buildRegionStateFromCityState(nextState, targetKey),
+    };
+
+    return {
+      nextState,
       unlockedNew: true,
     };
   }
 
-  const targetBiome: RegionBiome = existingBiomes[targetKey] ?? 'river_delta';
+  const targetSaved = syncedRegions[targetKey];
+  const targetBiome: RegionBiome =
+    targetSaved?.biome ?? existingBiomes[targetKey] ?? 'river_delta';
   const existingGrid =
-    syncedRegionGrids[targetKey] ?? createBiomeGrid(targetBiome, rx * 11 + rz * 7);
+    targetSaved?.grid ??
+    syncedRegionGrids[targetKey] ??
+    createBiomeGrid(targetBiome, rx * 11 + rz * 7);
+  const targetPolicies = targetSaved?.policies
+    ? { ...targetSaved.policies }
+    : createDefaultPolicies();
+  const targetCityLevel = targetSaved?.cityLevel ?? 1;
+  const targetConcert = targetSaved?.activeConcertMonths ?? 0;
+  const targetCrisisElapsed = targetSaved?.crisisMonthsElapsed ?? 0;
+
   const rawMetrics = calculateMacroEconomy(
     existingGrid,
-    state.policies,
+    targetPolicies,
     state.season,
-    state.activeConcertMonths,
+    targetConcert,
     state.treasury,
-    state.crisisMonthsElapsed,
-    state.difficulty
+    targetCrisisElapsed,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    targetCityLevel
   );
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     syncedRegionGrids,
     state.unlockedRegions,
     targetKey,
     rawMetrics,
-    state.policies,
+    targetPolicies,
     state.season,
-    state.activeConcertMonths,
+    targetConcert,
     state.treasury,
-    state.crisisMonthsElapsed,
+    targetCrisisElapsed,
     state.difficulty,
-    state.tradeRoutes ?? []
+    state.tradeRoutes ?? [],
+    syncedRegions,
+    state.month,
+    state.year,
+    targetCityLevel
   );
 
-  return {
-    nextState: {
-      ...state,
-      activeRegion: { rx, rz },
-      regionBiomes: existingBiomes,
-      regionGrids: syncedRegionGrids,
-      grid: existingGrid,
-      selectedTile: null,
-      metrics: nextMetrics,
-      lastEventBanner: `Đã chuyển sang điều hành vùng: ${getRegionName(rx, rz, targetBiome)} (${REGION_BIOME_SPECS[targetBiome].shortBadge}).`,
+  const switchedState: CityGameState = {
+    ...state,
+    sharedTreasury: state.treasury,
+    sharedClock: {
+      day: state.day,
+      month: state.month,
+      year: state.year,
+      season: state.season,
     },
+    activeRegion: { rx, rz },
+    activeRegionId: getRegionIdFromKey(targetKey),
+    regionBiomes: existingBiomes,
+    regionGrids: { ...syncedRegionGrids, [targetKey]: existingGrid },
+    grid: existingGrid,
+    policies: targetPolicies,
+    cityLevel: targetCityLevel,
+    activeConcertMonths: targetConcert,
+    isCrisis: targetSaved?.isCrisis ?? false,
+    crisisType: targetSaved?.crisisType,
+    crisisTimer: targetSaved?.crisisTimer ?? 0,
+    crisisMonthsElapsed: targetCrisisElapsed,
+    consecutiveNegativeBudgetMonths:
+      targetSaved?.consecutiveNegativeBudgetMonths ?? 0,
+    lastEmigratedCount: targetSaved?.lastEmigratedCount ?? 0,
+    latestSettlementReport: targetSaved?.latestSettlementReport ?? null,
+    hasUnreadSettlement: targetSaved?.hasUnreadSettlement ?? false,
+    globalLedger: targetSaved?.globalLedger ?? [],
+    onboardingStep: targetSaved?.onboardingStep ?? 1,
+    onboardingCompleted: targetSaved?.onboardingCompleted ?? false,
+    completedQuests: targetSaved?.completedQuests ?? [],
+    nextInstanceSeq: targetSaved?.nextInstanceSeq ?? 1,
+    lastDisasterGrantYear: targetSaved?.lastDisasterGrantYear ?? null,
+    floodPaidThisMonth: targetSaved?.floodPaidThisMonth ?? 0,
+    selectedTile: null,
+    metrics: nextMetrics,
+    lastEventBanner: `Đã chuyển sang điều hành vùng: ${getRegionName(rx, rz, targetBiome)} (${REGION_BIOME_SPECS[targetBiome].shortBadge}).`,
+  };
+  switchedState.alerts = computeRegionAlerts(switchedState);
+  switchedState.advisors = generateCityAdvisorBriefing(switchedState);
+  switchedState.regions = {
+    ...syncedRegions,
+    [targetKey]: buildRegionStateFromCityState(switchedState, targetKey),
+  };
+
+  return {
+    nextState: switchedState,
     unlockedNew: false,
   };
 }
@@ -1030,7 +1475,11 @@ export function refreshStateWithTradeMetrics(
     state.activeConcertMonths,
     state.treasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
   );
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     syncedRegionGrids,
@@ -1043,21 +1492,33 @@ export function refreshStateWithTradeMetrics(
     state.treasury,
     state.crisisMonthsElapsed,
     state.difficulty,
-    tradeRoutes
+    tradeRoutes,
+    state.regions,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
   );
-  return {
+  const nextState: CityGameState = {
     ...state,
     regionGrids: syncedRegionGrids,
     tradeRoutes,
     metrics: nextMetrics,
   };
+  nextState.alerts = computeRegionAlerts(nextState);
+  nextState.advisors = generateCityAdvisorBriefing(nextState);
+  nextState.regions = {
+    ...(state.regions ?? {}),
+    [regKey]: buildRegionStateFromCityState(nextState, regKey),
+  };
+  return nextState;
 }
 
 export function addInterRegionTradeRoute(
   state: CityGameState,
   fromRegionKey: string,
   toRegionKey: string,
-  resourceType: TradeResourceType
+  resourceType: TradeResourceType,
+  laborTier?: keyof LaborTierCounts
 ): { nextState: CityGameState; success: boolean; message: string } {
   if (fromRegionKey === toRegionKey) {
     return {
@@ -1081,7 +1542,8 @@ export function addInterRegionTradeRoute(
     (r) =>
       r.fromRegionKey === fromRegionKey &&
       r.toRegionKey === toRegionKey &&
-      r.resourceType === resourceType
+      r.resourceType === resourceType &&
+      (resourceType !== 'labor' || (r.laborTier ?? 'skilled') === (laborTier ?? 'skilled'))
   );
   if (duplicate) {
     return {
@@ -1096,6 +1558,7 @@ export function addInterRegionTradeRoute(
     fromRegionKey,
     toRegionKey,
     resourceType,
+    laborTier: resourceType === 'labor' ? laborTier ?? 'skilled' : undefined,
     active: true,
   };
   const nextRoutes = [...existing, newRoute];
@@ -1170,8 +1633,23 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     state.activeConcertMonths,
     state.treasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
   );
+
+  // MDP-01: Rải đều chi phí khắc phục ngập úng theo từng ngày (dailyFlood = monthlyFlood / 30)
+  const dailyFlood = Number((rawMetrics.dailyFloodDamageCost ?? 0).toFixed(4));
+  const nextTreasuryAfterDailyFlood =
+    dailyFlood > 0
+      ? Number((state.treasury - dailyFlood).toFixed(4))
+      : state.treasury;
+  const nextFloodPaid = Number(
+    ((state.floodPaidThisMonth ?? 0) + dailyFlood).toFixed(4)
+  );
+
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     nextRegionGrids,
     state.unlockedRegions,
@@ -1180,16 +1658,20 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     state.policies,
     state.season,
     state.activeConcertMonths,
-    state.treasury,
+    nextTreasuryAfterDailyFlood,
     state.crisisMonthsElapsed,
     state.difficulty,
-    state.tradeRoutes ?? []
+    state.tradeRoutes ?? [],
+    state.regions,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
   );
 
   const prevLevel = state.cityLevel ?? 1;
   const nextCityLevel = computeCityLevel(
     nextMetrics.population,
-    state.treasury,
+    nextTreasuryAfterDailyFlood,
     prevLevel
   );
   const obEval = evaluateOnboardingProgress(
@@ -1209,22 +1691,57 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     banner = `Hoàn thiện thi công: ${newlyCompletedNames.slice(0, 2).join(', ')}!`;
   } else if (newImmigrants > 0) {
     banner = `Di cư tự nhiên: +${newImmigrants} người dân mới vừa dọn vào thành phố (Tổng dân số: ${nextMetrics.population.toLocaleString('vi-VN')} / ${nextMetrics.housingCapacity.toLocaleString('vi-VN')} chỗ ở).`;
+  } else if (
+    nextDay === 20 &&
+    (state.month === 5 || state.month === 9) &&
+    (nextMetrics.unprotectedUrbanTileCount ?? 0) > 0
+  ) {
+    const nextSeasonText =
+      state.month === 5 ? 'Mùa Mưa Bão (T6)' : 'Đỉnh Triều Cường (T10)';
+    banner = `⚠️ CẢNH BÁO SỚM 10 NGÀY: Sắp bước vào ${nextSeasonText}! Còn ${nextMetrics.unprotectedUrbanTileCount} ô đô thị chưa có cống bảo vệ — hãy Xây Cống Ngay [V].`;
   }
+
+  const totals = computeGlobalVictoryTotals(
+    nextRegionGrids,
+    state.unlockedRegions,
+    regKey,
+    nextMetrics,
+    state.regions,
+    state.policies,
+    state.season,
+    nextTreasuryAfterDailyFlood,
+    state.difficulty,
+    state.month,
+    state.year
+  );
 
   const victorySnap = evaluateVictoryOutcome(
     nextMetrics,
     state.unlockedRegions.length,
     state.month,
     state.year,
-    state.treasury,
-    state.endlessMode
+    nextTreasuryAfterDailyFlood,
+    state.endlessMode,
+    {
+      totalPopulation: totals.totalRegionalPopulation,
+      bestPci: totals.bestRegionalPci,
+    }
   );
 
-  const nextState: CityGameState = {
+  let nextState: CityGameState = {
     ...state,
     mode: victorySnap ? 'gameover' : state.mode,
     snapshot: victorySnap ?? state.snapshot,
     day: nextDay,
+    treasury: nextTreasuryAfterDailyFlood,
+    sharedTreasury: nextTreasuryAfterDailyFlood,
+    sharedClock: {
+      day: nextDay,
+      month: state.month,
+      year: state.year,
+      season: state.season,
+    },
+    floodPaidThisMonth: nextFloodPaid,
     bestPci: Math.max(state.bestPci, nextMetrics.pci),
     grid: nextGrid,
     regionGrids: nextRegionGrids,
@@ -1234,6 +1751,16 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     onboardingCompleted: obEval.onboardingCompleted,
     completedQuests: obEval.completedQuests,
     lastEventBanner: victorySnap ? victorySnap.reason : banner,
+  };
+
+  // CrU01: Giải trừ khủng hoảng tức thì ngay trong nhịp ngày nếu đạt điều kiện
+  const crisisRes = evaluateImmediateCrisisClear(nextState);
+  nextState = crisisRes.nextState;
+  nextState.alerts = computeRegionAlerts(nextState);
+  nextState.advisors = generateCityAdvisorBriefing(nextState);
+  nextState.regions = {
+    ...(state.regions ?? {}),
+    [regKey]: buildRegionStateFromCityState(nextState, regKey),
   };
 
   const savedAt = saveGameStateToLocalStorage(nextState);
@@ -1314,7 +1841,11 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     nextConcertMonths,
     state.treasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    nextMonth,
+    nextYear,
+    state.cityLevel ?? 1
   );
   const preMetrics = aggregateUnlockedRegionsMetrics(
     tempRegionGrids,
@@ -1327,15 +1858,29 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     state.treasury,
     state.crisisMonthsElapsed,
     state.difficulty,
-    state.tradeRoutes ?? []
+    state.tradeRoutes ?? [],
+    state.regions,
+    nextMonth,
+    nextYear,
+    state.cityLevel ?? 1
   );
 
   const fdiBonus =
     preMetrics.pci >= 75 && preMetrics.population > 0 && !state.isCrisis
       ? 2.5
       : 0;
+  // Đối soát phần phí ngập đã trừ rải theo ngày trong tháng để không trừ đúp khi chốt sổ cuối tháng
+  const alreadyDeductedDailyFlood = Math.min(
+    preMetrics.monthlyFloodDamageCost ?? 0,
+    state.floodPaidThisMonth ?? 0
+  );
   let runningTreasury = Number(
-    (state.treasury + preMetrics.netBalance + fdiBonus).toFixed(4)
+    (
+      state.treasury +
+      preMetrics.netBalance +
+      alreadyDeductedDailyFlood +
+      fdiBonus
+    ).toFixed(4)
   );
 
   // Xử lý Ngân hàng Đô thị cuối tháng: Thu trả góp vay, thanh lý tài sản đảm bảo nếu vỡ nợ đáo hạn, cộng lãi/tất toán sổ tiết kiệm
@@ -1472,6 +2017,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     nextTreasury < 0 ? state.consecutiveNegativeBudgetMonths + 1 : 0;
 
   let nextIsCrisis = state.isCrisis;
+  let nextCrisisType: CrisisType | undefined = state.crisisType;
   let nextCrisisTimer = state.crisisTimer;
   let nextCrisisMonthsElapsed = state.crisisMonthsElapsed;
   let nextEmigratedCount = 0;
@@ -1500,6 +2046,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
 
     if (recovered) {
       nextIsCrisis = false;
+      nextCrisisType = undefined;
       nextCrisisTimer = 0;
       nextCrisisMonthsElapsed = 0;
       nextConsecutiveNegBudget = nextTreasury < 0 ? 1 : 0;
@@ -1528,6 +2075,12 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
         state.difficulty
       ).initialCrisisTimer;
       nextIsCrisis = true;
+      nextCrisisType =
+        preMetrics.floodedTileCount > 0 && preMetrics.drainageCoverage < 80
+          ? 'flood'
+          : nextConsecutiveNegBudget >= 2
+          ? 'budget'
+          : 'welfare';
       nextCrisisTimer = initialTimer;
       nextCrisisMonthsElapsed = 0;
       banner = `BÁO ĐỘNG KHỦNG HOẢNG (CrisisTimer = ${initialTimer} tháng): Hạnh phúc < 30%, An sinh < 20% hoặc Ngân sách âm 2 tháng liên tiếp! Mỗi tháng tiếp theo PCI -5 điểm & Di cư +10%. Hãy tăng Trợ cấp An sinh, giảm Thuế PIT hoặc chọn Đền bù Cao 135% để đưa Hạnh phúc > 40%!`;
@@ -1535,6 +2088,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
   }
 
   const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
+  const prevLevel = state.cityLevel ?? 1;
   const rawNextMetrics = calculateMacroEconomy(
     nextGrid,
     state.policies,
@@ -1542,7 +2096,11 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     nextConcertMonths,
     nextTreasury,
     nextCrisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    nextMonth,
+    nextYear,
+    prevLevel
   );
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     nextRegionGrids,
@@ -1555,11 +2113,14 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     nextTreasury,
     nextCrisisMonthsElapsed,
     state.difficulty,
-    state.tradeRoutes ?? []
+    state.tradeRoutes ?? [],
+    state.regions,
+    nextMonth,
+    nextYear,
+    prevLevel
   );
   nextMetrics.monthlyBankNet = roundedBankNet;
 
-  const prevLevel = state.cityLevel ?? 1;
   const nextCityLevel = computeCityLevel(
     nextMetrics.population,
     nextTreasury,
@@ -1632,13 +2193,30 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
       socialStability: nextMetrics.socialStability,
     };
   } else {
+    const totals = computeGlobalVictoryTotals(
+      nextRegionGrids,
+      state.unlockedRegions,
+      regKey,
+      nextMetrics,
+      state.regions,
+      state.policies,
+      nextSeason,
+      nextTreasury,
+      state.difficulty,
+      nextMonth,
+      nextYear
+    );
     const victorySnap = evaluateVictoryOutcome(
       nextMetrics,
       state.unlockedRegions.length,
       nextMonth,
       nextYear,
       nextTreasury,
-      state.endlessMode
+      state.endlessMode,
+      {
+        totalPopulation: totals.totalRegionalPopulation,
+        bestPci: totals.bestRegionalPci,
+      }
     );
     if (victorySnap) {
       nextMode = 'gameover';
@@ -1656,6 +2234,14 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     month: nextMonth,
     year: nextYear,
     treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    sharedClock: {
+      day: 1,
+      month: nextMonth,
+      year: nextYear,
+      season: nextSeason,
+    },
+    floodPaidThisMonth: 0,
     bestPci: nextBestPci,
     season: nextSeason,
     activeConcertMonths: nextConcertMonths,
@@ -1668,6 +2254,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     lastEventBanner: banner,
     snapshot,
     isCrisis: nextIsCrisis,
+    crisisType: nextCrisisType,
     crisisTimer: nextCrisisTimer,
     crisisMonthsElapsed: nextCrisisMonthsElapsed,
     consecutiveNegativeBudgetMonths: nextConsecutiveNegBudget,
@@ -1683,6 +2270,13 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
   if (bankEventNotes.length > 0 && !nextIsCrisis) {
     nextState.lastEventBanner = `${bankEventNotes[0]} · ${nextState.lastEventBanner}`;
   }
+
+  nextState.alerts = computeRegionAlerts(nextState);
+  nextState.advisors = generateCityAdvisorBriefing(nextState);
+  nextState.regions = {
+    ...(state.regions ?? {}),
+    [regKey]: buildRegionStateFromCityState(nextState, regKey),
+  };
 
   const savedAt = saveGameStateToLocalStorage(nextState);
   nextState.lastSavedAt = savedAt;
@@ -1971,22 +2565,35 @@ export function generateCityAdvisorBriefing(
   const diagnostics: string[] = [];
   const recommendations: AdvisorRecommendation[] = [];
 
+  const laborSnapshot = getRegionLaborBalance(grid, policies);
   if (metrics.hasActivePublicAdmin) {
-    const unempUnskilled = Math.max(
-      0,
-      metrics.labor.unskilled - metrics.labor.employedUnskilled
-    );
-    const unempSkilled = Math.max(
-      0,
-      metrics.labor.skilled - metrics.labor.employedSkilled
-    );
-    const unempEducated = Math.max(
-      0,
-      metrics.labor.educated - metrics.labor.employedEducated
-    );
     diagnostics.push(
-      `Thống kê nhân lực UBND (Chưa có việc): Phổ thông ${unempUnskilled} · Trung cấp ${unempSkilled} · Bằng cấp ${unempEducated} người.`
+      `Thống kê nhân lực UBND (Chưa có việc): Phổ thông ${laborSnapshot.surplus.unskilled} · Trung cấp ${laborSnapshot.surplus.skilled} · Bằng cấp ${laborSnapshot.surplus.educated} người.`
     );
+  }
+
+  // MDP-01: Cảnh báo dự báo sớm 10 ngày trước mùa mưa bão / triều cường (N20/30 tháng 5 & tháng 9)
+  const isEarlyFloodWarningWindow =
+    state.day >= 20 && (state.month === 5 || state.month === 9);
+  if (
+    isEarlyFloodWarningWindow &&
+    ((metrics.unprotectedUrbanTileCount ?? 0) > 0 || metrics.drainageCoverage < 100)
+  ) {
+    const daysLeft = Math.max(0, 30 - state.day);
+    const nextWaterSeason =
+      state.month === 5 ? 'Mùa Mưa Bão (Tháng 6)' : 'Đỉnh Triều Cường (Tháng 10)';
+    diagnostics.push(
+      `Dự báo sớm (${daysLeft} ngày tới ${nextWaterSeason}): Có ${metrics.unprotectedUrbanTileCount ?? 0} phân khu chưa có cống bảo vệ (Độ phủ cống ${metrics.drainageCoverage}%).`
+    );
+    recommendations.push({
+      id: 'rec_early_flood_warning_n20',
+      priority: 'urgent',
+      title: `Cảnh Báo Sớm ${nextWaterSeason}: Còn ${daysLeft} Ngày`,
+      analysis: `Còn ${metrics.unprotectedUrbanTileCount ?? 0} ô đô thị có nguy cơ ngập. Hãy lắp Cống Cấp 1 (15 Triệu) hoặc nâng cấp Cống Cấp 2 (30 Triệu, phủ 1+6 ô).`,
+      actionLabel: 'Xây Cống Ngay',
+      actionType: 'select_tool',
+      toolId: 'sub_drainage',
+    });
   }
 
   // EA01 — 1. Chẩn đoán chính xác Quá tải Điện/Nước & định mức IE01 / trạm mới

@@ -31,6 +31,10 @@ export interface SupplyChainLink {
   targetType: SupplyConsumerType;
   manhattanDistance: number;
   colorHex: number;
+  deliveredUnits: number;
+  demandUnits: number;
+  fulfillmentRatio: number;
+  statusLevel: 'good' | 'warn' | 'bad';
 }
 
 export const DEFAULT_PRODUCTION_VISUAL_CONTEXT: ProductionVisualContext = {
@@ -175,7 +179,8 @@ export function findSupplyChainLinks(
   targetX: number,
   targetZ: number,
   radius = SUPPLY_CHAIN_RADIUS,
-  maxLinks = 14
+  maxLinks = 14,
+  utilityLoadPercent = 50
 ): SupplyChainLink[] {
   const target = grid[targetZ]?.[targetX];
   if (!target || !isSupplyConsumerType(target.type)) {
@@ -185,6 +190,9 @@ export function findSupplyChainLinks(
   const rows = grid.length;
   const cols = rows > 0 ? grid[0].length : 0;
   const links: SupplyChainLink[] = [];
+
+  const demandUnits =
+    target.type === 'ind_fdi' ? 24 : target.type === 'ind_food' ? 18 : 14;
 
   const minZ = Math.max(0, targetZ - radius);
   const maxZ = Math.min(rows - 1, targetZ + radius);
@@ -217,6 +225,38 @@ export function findSupplyChainLinks(
       }
 
       if (accepted) {
+        const srcRatio = computeTileCapacityRatio(src, utilityLoadPercent);
+        const upgradeBoost = src.isUpgraded ? 1.5 : 1.0;
+        const baseSupplyPower =
+          src.type === 'ind_factory'
+            ? 24
+            : src.type === 'ind_food'
+            ? 18
+            : 16;
+        const distanceEfficiency = Math.max(0.7, 1 - Math.max(0, dist - 1) * 0.05);
+        const deliveredUnits = Math.max(
+          0,
+          Math.min(
+            demandUnits,
+            Math.round(baseSupplyPower * upgradeBoost * srcRatio * distanceEfficiency)
+          )
+        );
+        const fulfillmentRatio = Number(
+          Math.min(1, deliveredUnits / Math.max(1, demandUnits)).toFixed(2)
+        );
+        const statusLevel: SupplyChainLink['statusLevel'] =
+          fulfillmentRatio >= 0.9
+            ? 'good'
+            : fulfillmentRatio >= 0.5
+            ? 'warn'
+            : 'bad';
+        const statusColorHex =
+          statusLevel === 'good'
+            ? colorHex
+            : statusLevel === 'warn'
+            ? 0xf59e0b
+            : 0xef4444;
+
         links.push({
           fromX: x,
           fromZ: z,
@@ -225,7 +265,11 @@ export function findSupplyChainLinks(
           sourceType: src.type as SupplySourceType,
           targetType: target.type,
           manhattanDistance: dist,
-          colorHex,
+          colorHex: statusColorHex,
+          deliveredUnits,
+          demandUnits,
+          fulfillmentRatio,
+          statusLevel,
         });
       }
     }

@@ -5,6 +5,9 @@ import {
   canRoadsConnect,
   classifyRoadJunction,
   computeCityLevel,
+  DRAINAGE_BUILD_COST,
+  DRAINAGE_UPGRADE_COST,
+  EMERGENCY_DRAINAGE_OVERDRAFT,
   evaluateOnboardingProgress,
   FLAG_BOULEVARD_UPGRADE_COST_BILLION,
   formatVnd,
@@ -20,11 +23,14 @@ import {
   isPublicServiceModule,
   isRoadTile,
   isToolUnlockedAtLevel,
+  PRIVATE_AUCTION_BUILDING_POOL,
   TILE_LABELS,
 } from './constants';
 import {
   calculateMacroEconomy,
   calculateRegionalTradeSummary,
+  computeDrainageCoverage,
+  evaluateImmediateCrisisClear,
   getCreditLimitInfo,
   GlobalLedger,
   renameBuildingCustomName,
@@ -38,6 +44,7 @@ import {
   LedgerEntry,
   MacroMetrics,
   PlacementRiskEvaluation,
+  PlacementStatusResult,
   RegionBiome,
   RoadConnections,
   TileData,
@@ -404,7 +411,8 @@ export function validateBuildPrerequisites(
   if (
     isRoadTile(targetType) ||
     targetType === 'agr_farm' ||
-    targetType === 'util_power_water'
+    targetType === 'util_power_water' ||
+    targetType === 'park'
   ) {
     return { allowed: true };
   }
@@ -437,7 +445,8 @@ export function validateBuildPrerequisites(
     targetType === 'pub_hospital' ||
     targetType === 'priv_hospital' ||
     targetType === 'priv_school' ||
-    targetType === 'showbiz_stadium';
+    targetType === 'showbiz_stadium' ||
+    targetType === 'infra_train_station';
 
   if (requiresMainRoad && !nearMainRoad) {
     return {
@@ -561,11 +570,7 @@ export function canPlaceToolAtTile(
   reason?: string;
 } {
   const activeTool = toolId ?? state.selectedTool;
-  if (
-    activeTool === 'inspect' ||
-    activeTool === 'act_clearance' ||
-    activeTool === 'sub_drainage'
-  ) {
+  if (activeTool === 'inspect' || activeTool === 'act_clearance') {
     return { allowed: false, isGhostBuilding: false, isColliding: false };
   }
 
@@ -579,6 +584,40 @@ export function canPlaceToolAtTile(
   }
 
   const tile = state.grid[z][x];
+
+  if (activeTool === 'sub_drainage') {
+    if (tile.type === 'river_water') {
+      return {
+        allowed: false,
+        isGhostBuilding: false,
+        isColliding: true,
+        reason: 'Không thể lắp cống thoát nước trên lòng sông.',
+      };
+    }
+    if (
+      tile.hasDrainage ||
+      (tile.drainageRemainingDays && tile.drainageRemainingDays > 0)
+    ) {
+      return {
+        allowed: false,
+        isGhostBuilding: false,
+        isColliding: false,
+        reason: 'Phân khu này đã có hoặc đang lắp đặt cống thoát nước.',
+      };
+    }
+    const creditInfo = getCreditLimitInfo(state);
+    const inflationMult = 1 + creditInfo.constructionSurchargePercent / 100;
+    const cost = Number((DRAINAGE_BUILD_COST * inflationMult).toFixed(4));
+    if (state.treasury - cost < EMERGENCY_DRAINAGE_OVERDRAFT) {
+      return {
+        allowed: false,
+        isGhostBuilding: false,
+        isColliding: false,
+        reason: `Vượt hạn mức thấu chi chống ngập (${EMERGENCY_DRAINAGE_OVERDRAFT} Tỷ VNĐ).`,
+      };
+    }
+    return { allowed: true, isGhostBuilding: false, isColliding: false };
+  }
 
   if (activeTool === 'act_reserve_land') {
     if (tile.type !== 'empty_land' && tile.type !== 'lowland_marsh') {
@@ -828,7 +867,7 @@ export function evaluatePlacementRisk(
     if (missingByTier.skilled > 0)
       tierParts.push(`${missingByTier.skilled} Trung cấp`);
     if (missingByTier.educated > 0)
-      tierParts.push(`${missingByTier.educated} Đại học/Kỹ sư`);
+      tierParts.push(`${missingByTier.educated} Bằng cấp`);
     reasons.push(
       `Thiếu ${missingWorkersTotal}/${reqTotal} nhân sự (${tierParts.join(', ')}) — công trình chỉ đạt ~${Math.round(staffedRatio * 100)}% công suất.`
     );
@@ -1077,20 +1116,6 @@ export function applyToolToTile(
     };
   }
 
-  if (state.treasury < 0) {
-    return {
-      nextState: {
-        ...state,
-        selectedTile: { x, z },
-        lastEventBanner: `Ngân sách không đủ! Ngân sách hiện đang âm (${formatVnd(state.treasury, true)}), không thể thi công công trình mới.`,
-      },
-      success: false,
-      message: 'Ngân sách không đủ',
-      costDelta: 0,
-      effectType: 'error',
-    };
-  }
-
   if (activeTool === 'sub_drainage') {
     if (tile.type === 'river_water') {
       return {
@@ -1115,13 +1140,14 @@ export function applyToolToTile(
     }
     const creditInfo = getCreditLimitInfo(state);
     const inflationMult = 1 + creditInfo.constructionSurchargePercent / 100;
-    const cost = Number((0.015 * inflationMult).toFixed(4));
-    if (state.treasury < cost) {
+    const cost = Number((DRAINAGE_BUILD_COST * inflationMult).toFixed(4));
+    const projectedTreasury = Number((state.treasury - cost).toFixed(4));
+    if (projectedTreasury < EMERGENCY_DRAINAGE_OVERDRAFT) {
       return {
         nextState: {
           ...state,
           selectedTile: { x, z },
-          lastEventBanner: `Ngân sách không đủ! Cần ${formatVnd(cost, true)} để lắp Ống Thoát Nước nhưng hiện chỉ có ${formatVnd(state.treasury, true)}.`,
+          lastEventBanner: `Vượt hạn mức thấu chi chống ngập (${EMERGENCY_DRAINAGE_OVERDRAFT} Tỷ VNĐ)! Cần ${formatVnd(cost, true)} nhưng ngân sách hiện có ${formatVnd(state.treasury, true)}.`,
         },
         success: false,
         message: 'Ngân sách không đủ',
@@ -1131,9 +1157,10 @@ export function applyToolToTile(
     }
 
     tile.drainageRemainingDays = 1;
+    tile.isDrainageUpgraded = false;
     tile.landValue = Number((tile.landValue + 0.02).toFixed(3));
 
-    const nextTreasury = Number((state.treasury - cost).toFixed(4));
+    const nextTreasury = projectedTreasury;
     const nextMetrics = calculateMacroEconomy(
       nextGrid,
       state.policies,
@@ -1141,7 +1168,11 @@ export function applyToolToTile(
       state.activeConcertMonths,
       nextTreasury,
       state.crisisMonthsElapsed,
-      state.difficulty
+      state.difficulty,
+      undefined,
+      state.month,
+      state.year,
+      state.cityLevel ?? 1
     );
     const nextCityLevel = computeCityLevel(
       nextMetrics.population,
@@ -1155,25 +1186,45 @@ export function applyToolToTile(
       state.completedQuests ?? []
     );
 
+    const overdraftNote =
+      nextTreasury < 0 ? ' (Dùng hạn mức thấu chi chống ngập tới -1,5 Tỷ)' : '';
+    const builtState: CityGameState = {
+      ...state,
+      treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
+      bestPci: Math.max(state.bestPci, nextMetrics.pci),
+      selectedTile: { x, z },
+      grid: nextGrid,
+      regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
+      metrics: nextMetrics,
+      cityLevel: nextCityLevel,
+      onboardingStep: obEval.onboardingStep,
+      onboardingCompleted: obEval.onboardingCompleted,
+      completedQuests: obEval.completedQuests,
+      lastEventBanner: `Đang lắp Ống Thoát Nước tại (${x + 1}, ${z + 1}) (-${formatVnd(cost, true)} · Hoàn thiện sau 1 ngày)${overdraftNote}.`,
+    };
+    const crisisRes = evaluateImmediateCrisisClear(builtState);
+
     return {
-      nextState: {
-        ...state,
-        treasury: nextTreasury,
-        bestPci: Math.max(state.bestPci, nextMetrics.pci),
-        selectedTile: { x, z },
-        grid: nextGrid,
-        regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
-        metrics: nextMetrics,
-        cityLevel: nextCityLevel,
-        onboardingStep: obEval.onboardingStep,
-        onboardingCompleted: obEval.onboardingCompleted,
-        completedQuests: obEval.completedQuests,
-        lastEventBanner: `Đang lắp Ống Thoát Nước tại (${x + 1}, ${z + 1}) (-${formatVnd(cost, true)} · Hoàn thiện sau 1 ngày).`,
-      },
+      nextState: crisisRes.nextState,
       success: true,
       message: 'Đang lắp đặt ống thoát nước (1 ngày)',
       costDelta: -cost,
       effectType: 'drainage',
+    };
+  }
+
+  if (state.treasury < 0) {
+    return {
+      nextState: {
+        ...state,
+        selectedTile: { x, z },
+        lastEventBanner: `Ngân sách không đủ! Ngân sách hiện đang âm (${formatVnd(state.treasury, true)}), không thể thi công công trình mới (riêng Cống thoát nước được thấu chi khẩn cấp tới -1,5 Tỷ).`,
+      },
+      success: false,
+      message: 'Ngân sách không đủ',
+      costDelta: 0,
+      effectType: 'error',
     };
   }
 
@@ -1233,7 +1284,11 @@ export function applyToolToTile(
       state.activeConcertMonths,
       nextTreasury,
       state.crisisMonthsElapsed,
-      state.difficulty
+      state.difficulty,
+      undefined,
+      state.month,
+      state.year,
+      state.cityLevel ?? 1
     );
 
     const reserveLedgerEntry: LedgerEntry = {
@@ -1272,13 +1327,14 @@ export function applyToolToTile(
       nextState: {
         ...state,
         treasury: nextTreasury,
+        sharedTreasury: nextTreasury,
         bestPci: Math.max(state.bestPci, nextMetrics.pci),
         selectedTile: { x, z },
         grid: nextGrid,
         regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
         metrics: nextMetrics,
         globalLedger: nextGlobalLedger,
-        lastEventBanner: `Đã khoanh Quỹ Đất Công tại (${x + 1}, ${z + 1}): đặt cọc -${formatVnd(reserveCost, true)} · Giảm 70% phí GPMB cho công trình công & đường bộ (chuột phải để Nhả đất/Cầm cố).`,
+        lastEventBanner: `Đã khoanh Quỹ Đất Công tại (${x + 1}, ${z + 1}): đặt cọc -${formatVnd(reserveCost, true)} · Giảm 70% phí GPMB cho công trình công & đường bộ (hoặc Đấu giá Đất Đỏ / Nhả đất / Cầm cố).`,
       },
       success: true,
       message: 'Khoanh quỹ đất công thành công',
@@ -1372,7 +1428,11 @@ export function applyToolToTile(
       state.activeConcertMonths,
       nextTreasury,
       state.crisisMonthsElapsed,
-      state.difficulty
+      state.difficulty,
+      undefined,
+      state.month,
+      state.year,
+      state.cityLevel ?? 1
     );
 
     const protestNote = clearance.isWildLandClearance
@@ -1381,17 +1441,21 @@ export function applyToolToTile(
       ? ` (Đền bù thấp gây khiếu kiện, chậm tiến độ ${clearance.protestDelayTurns} tháng!)`
       : ' (Người dân đồng thuận bàn giao mặt bằng sạch)';
 
+    const clearedState: CityGameState = {
+      ...state,
+      treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
+      bestPci: Math.max(state.bestPci, nextMetrics.pci),
+      selectedTile: { x, z },
+      grid: nextGrid,
+      regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
+      metrics: nextMetrics,
+      lastEventBanner: `Đã giải tỏa ${oldName} tại (${x + 1}, ${z + 1}): -${formatVnd(clearance.compensationCost, true)}${protestNote}`,
+    };
+    const crisisRes = evaluateImmediateCrisisClear(clearedState);
+
     return {
-      nextState: {
-        ...state,
-        treasury: nextTreasury,
-        bestPci: Math.max(state.bestPci, nextMetrics.pci),
-        selectedTile: { x, z },
-        grid: nextGrid,
-        regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
-        metrics: nextMetrics,
-        lastEventBanner: `Đã giải tỏa ${oldName} tại (${x + 1}, ${z + 1}): -${formatVnd(clearance.compensationCost, true)}${protestNote}`,
-      },
+      nextState: crisisRes.nextState,
       success: true,
       message: 'Giải tỏa mặt bằng thành công',
       costDelta: -clearance.compensationCost,
@@ -1500,6 +1564,7 @@ export function applyToolToTile(
   let reservedDiscountNote = '';
 
   // Nếu ô đã khoanh quỹ đất công và xây công trình công hoặc đường bộ: giảm 70% chi phí giải phóng mặt bằng/mặt bằng công
+  // Nếu xây công trình không phải công ích trên quỹ đất đã khoanh (ECON-03): tính thêm phần chênh lệch tăng giá đất (tối đa 40% giá xây)
   const isPublicOrRoadBuild =
     isRoadTile(targetType) ||
     isPublicServiceModule(targetType) ||
@@ -1511,6 +1576,18 @@ export function applyToolToTile(
     if (gpmbDiscount > 0) {
       totalCost = Number(Math.max(0.001, totalCost - gpmbDiscount).toFixed(4));
       reservedDiscountNote = ` · Quỹ đất công (-70% phí GPMB: tiết kiệm ${formatVnd(gpmbDiscount, true)})`;
+    }
+  } else if (wasReservedPublicLand && !isPublicOrRoadBuild) {
+    const appreciationDiff = Math.max(
+      0,
+      preBuildLandValue - (tile.reservedCostPaid ?? preBuildLandValue)
+    );
+    const appreciationSurcharge = Number(
+      Math.min(spec.costBillion * 0.4, appreciationDiff).toFixed(4)
+    );
+    if (appreciationSurcharge > 0) {
+      totalCost = Number((totalCost + appreciationSurcharge).toFixed(4));
+      reservedDiscountNote = ` · Chênh lệch tăng giá đất (+${formatVnd(appreciationSurcharge, true)})`;
     }
   }
 
@@ -1551,12 +1628,18 @@ export function applyToolToTile(
         };
       }
       initializeTileWithSpec(tile, targetType, nextSeq++);
+      tile.ownershipType = 'public_ppp';
+      tile.isSpontaneous = false;
     } else {
       initializeTileWithSpec(tile, targetType, nextSeq++);
+      tile.ownershipType = 'public_ppp';
+      tile.isSpontaneous = false;
       if (snapInfo.snappedGapTiles.length > 0) {
         for (const gap of snapInfo.snappedGapTiles) {
           const gapTile = nextGrid[gap.z][gap.x];
           initializeTileWithSpec(gapTile, targetType, nextSeq++);
+          gapTile.ownershipType = 'public_ppp';
+          gapTile.isSpontaneous = false;
           gapTile.isReservedPublicLand = false;
           gapTile.reservedCostPaid = undefined;
           totalCost = Number((totalCost + inflatedUnitRoadCost).toFixed(4));
@@ -1591,6 +1674,8 @@ export function applyToolToTile(
       };
     }
     initializeTileWithSpec(tile, targetType, nextSeq++);
+    tile.ownershipType = 'public_ppp';
+    tile.isSpontaneous = false;
   }
 
   tile.isReservedPublicLand = false;
@@ -1609,7 +1694,11 @@ export function applyToolToTile(
     state.activeConcertMonths,
     nextTreasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
   );
   if (landUseRevenue > 0) {
     nextMetrics.monthlyLandUseRevenue = Number(
@@ -1695,23 +1784,27 @@ export function applyToolToTile(
     state.completedQuests ?? []
   );
 
+  const builtState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    bestPci: Math.max(state.bestPci, nextMetrics.pci),
+    selectedTile: { x, z },
+    grid: nextGrid,
+    regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
+    metrics: nextMetrics,
+    nextInstanceSeq: nextSeq,
+    globalLedger: nextGlobalLedger,
+    cityLevel: nextCityLevel,
+    onboardingStep: obEval.onboardingStep,
+    onboardingCompleted: obEval.onboardingCompleted,
+    completedQuests: obEval.completedQuests,
+    lastEventBanner: `Khởi công ${tile.customName ?? TILE_LABELS[targetType]} [${tile.instanceId}] tại (${x + 1}, ${z + 1}): -${formatVnd(totalCost, true)} · Hoàn thiện sau ${spec.constructionDays} ngày${capNote}${snapMessage}${reservedDiscountNote}${landUseNote}.`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(builtState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      bestPci: Math.max(state.bestPci, nextMetrics.pci),
-      selectedTile: { x, z },
-      grid: nextGrid,
-      regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
-      metrics: nextMetrics,
-      nextInstanceSeq: nextSeq,
-      globalLedger: nextGlobalLedger,
-      cityLevel: nextCityLevel,
-      onboardingStep: obEval.onboardingStep,
-      onboardingCompleted: obEval.onboardingCompleted,
-      completedQuests: obEval.completedQuests,
-      lastEventBanner: `Khởi công ${tile.customName ?? TILE_LABELS[targetType]} [${tile.instanceId}] tại (${x + 1}, ${z + 1}): -${formatVnd(totalCost, true)} · Hoàn thiện sau ${spec.constructionDays} ngày${capNote}${snapMessage}${reservedDiscountNote}${landUseNote}.`,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: `Khởi công ${TILE_LABELS[targetType]}`,
     costDelta: netBuildCashflow,
@@ -1792,7 +1885,11 @@ export function unreservePublicLand(
     state.activeConcertMonths,
     nextTreasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
   );
 
   const ledgerEntry: LedgerEntry = {
@@ -1828,6 +1925,7 @@ export function unreservePublicLand(
     nextState: {
       ...state,
       treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
       grid: nextGrid,
       regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
       metrics: nextMetrics,
@@ -1921,7 +2019,11 @@ export function mortgageReservedLand(
     state.activeConcertMonths,
     nextTreasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
   );
 
   const ledgerEntry: LedgerEntry = {
@@ -1957,6 +2059,7 @@ export function mortgageReservedLand(
     nextState: {
       ...state,
       treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
       loans: nextLoans,
       metrics: nextMetrics,
       globalLedger: nextGlobalLedger,
@@ -2499,4 +2602,540 @@ export function renameBuildingAt(
   newName: string
 ): CityGameState {
   return renameBuildingCustomName(state, x, z, newName);
+}
+
+/**
+ * MDP-01: Lấy danh sách tọa độ được phủ sóng bởi 1 ô cống (1 ô tâm nếu Cấp 1, hoặc 1+6 ô nếu Cấp 2)
+ */
+export function getCulvertCoveredTiles(
+  grid: TileData[][],
+  x: number,
+  z: number,
+  includePreviewUpgrade = false
+): { x: number; z: number }[] {
+  const tile = grid[z]?.[x];
+  if (!tile || !tile.hasDrainage) return [];
+
+  const coverage = computeDrainageCoverage(grid, false);
+  const key = `${x},${z}`;
+  const existing = coverage.coverageBySource[key];
+  if (tile.isDrainageUpgraded && existing) {
+    return existing;
+  }
+
+  if (includePreviewUpgrade) {
+    // Tạo bản sao nhẹ chỉ nâng cấp ô (x, z) để xem trước phạm vi 1+6 ô trước khi bấm nâng cấp
+    const cloned = grid.map((row) =>
+      row.map((c) => ({
+        ...c,
+        isDrainageUpgraded: c.x === x && c.z === z ? true : c.isDrainageUpgraded,
+      }))
+    );
+    const previewCov = computeDrainageCoverage(cloned, false);
+    return previewCov.coverageBySource[key] ?? [{ x, z }];
+  }
+
+  return existing ?? [{ x, z }];
+}
+
+/**
+ * MDP-01 (SUP-THNV-2026-017): Nâng cấp Cống thoát nước tại chỗ Cấp 1 -> Cấp 2
+ * Chi phí 30 Triệu VNĐ (DRAINAGE_UPGRADE_COST = 0.03 Tỷ), duy trì giữ nguyên 5 Triệu/tháng,
+ * mở rộng bảo vệ tối đa 6 ô đô thị xung quanh (tổng 7 ô) và kiểm tra CrU01 tức thì.
+ */
+export function upgradeDrainageAtTile(
+  state: CityGameState,
+  x: number,
+  z: number
+): ToolActionResult {
+  if (z < 0 || z >= state.grid.length || x < 0 || x >= (state.grid[0]?.length ?? 0)) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Tọa độ không hợp lệ.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const srcTile = state.grid[z][x];
+  if (!srcTile.hasDrainage) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Phân khu này chưa hoàn thiện Cống thoát nước Cấp 1 để nâng cấp.',
+      },
+      success: false,
+      message: 'Chưa có cống thoát nước.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+  if (srcTile.isDrainageUpgraded) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: 'Cống thoát nước tại ô này đã nâng cấp lên Cấp 2 (Mở rộng 1+6 ô).',
+      },
+      success: false,
+      message: 'Cống đã nâng cấp Cấp 2.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const upgradeCost = DRAINAGE_UPGRADE_COST;
+  const nextTreasury = Number((state.treasury - upgradeCost).toFixed(4));
+  if (nextTreasury < EMERGENCY_DRAINAGE_OVERDRAFT) {
+    return {
+      nextState: {
+        ...state,
+        selectedTile: { x, z },
+        lastEventBanner: `Vượt hạn mức thấu chi chống ngập (${EMERGENCY_DRAINAGE_OVERDRAFT} Tỷ VNĐ)! Cần ${formatVnd(upgradeCost, true)} để nâng cấp Cống Mở Rộng.`,
+      },
+      success: false,
+      message: 'Ngân sách không đủ',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const nextGrid = state.grid.map((row) =>
+    row.map((cell) => ({
+      ...cell,
+      occupantsByTier: { ...cell.occupantsByTier },
+      requiredWorkers: { ...cell.requiredWorkers },
+      assignedWorkers: { ...cell.assignedWorkers },
+      citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+    }))
+  );
+
+  const tile = nextGrid[z][x];
+  tile.isDrainageUpgraded = true;
+  tile.isFlooded = false;
+  tile.landValue = Number(Math.min(180, tile.landValue + 0.03).toFixed(3));
+  const cov = computeDrainageCoverage(nextGrid, true);
+  for (const key of cov.coveredKeys) {
+    const [cxStr, czStr] = key.split(',');
+    const cx = Number(cxStr);
+    const cz = Number(czStr);
+    if (nextGrid[cz]?.[cx]) {
+      nextGrid[cz][cx].isFlooded = false;
+    }
+  }
+  const coveredList = cov.coverageBySource[`${x},${z}`] ?? [{ x, z }];
+
+  recalculateGridLandValues(nextGrid);
+
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
+  const nextMetrics = calculateMacroEconomy(
+    nextGrid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    nextTreasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
+  );
+
+  const ledgerEntry: LedgerEntry = {
+    id: `DRN-UPG-Y${state.year}-M${state.month}-D${state.day}-${x + 1}x${z + 1}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: `Nâng cấp Cống Mở Rộng Cấp 2 tại (${x + 1}, ${z + 1}): -${formatVnd(upgradeCost, true)} (Phủ ${coveredList.length}/7 ô · Duy trì giữ nguyên 5 Triệu/th)`,
+    totalRevenue: 0,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: upgradeCost,
+    buildingMaintenanceCost: 0,
+    infraMaintenanceCost: upgradeCost,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: 0,
+    monthlyBankNet: 0,
+    netIncome: Number((-upgradeCost).toFixed(4)),
+    treasuryAfter: nextTreasury,
+    roadAndDrainageTileCount: coveredList.length,
+    activeEntityCount: 1,
+    entityBreakdown: [],
+  };
+  const nextGlobalLedger = [...(state.globalLedger ?? []), ledgerEntry].slice(-60);
+  GlobalLedger.length = 0;
+  GlobalLedger.push(...nextGlobalLedger);
+
+  const upgradedState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    bestPci: Math.max(state.bestPci, nextMetrics.pci),
+    selectedTile: { x, z },
+    grid: nextGrid,
+    regionGrids: nextRegionGrids,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `Đã nâng cấp Cống Mở Rộng Cấp 2 tại (${x + 1}, ${z + 1}) (-${formatVnd(upgradeCost, true)}): bảo vệ ${coveredList.length}/7 ô · Duy trì giữ nguyên 5 Triệu/th.`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(upgradedState);
+
+  return {
+    nextState: crisisRes.nextState,
+    success: true,
+    message: `Nâng cấp Cống Cấp 2 (${coveredList.length}/7 ô)`,
+    costDelta: -upgradeCost,
+    effectType: 'drainage',
+  };
+}
+
+/**
+ * ECON-03: Đấu giá Đất Đỏ trên ô đã khoanh Quỹ đất công (`[F4]`)
+ * Thu 100% giá đất hiện tại (`tile.landValue`) vào ngân sách, sinh công trình tư nhân tự phát
+ * (`ownershipType: 'spontaneous'`, `isSpontaneous: true`) không tốn phí xây ngân sách.
+ */
+export function auctionReservedLand(
+  state: CityGameState,
+  x: number,
+  z: number,
+  forcedBuildingType?: TileType
+): ToolActionResult {
+  if (z < 0 || z >= state.grid.length || x < 0 || x >= (state.grid[0]?.length ?? 0)) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Tọa độ không hợp lệ.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const targetTile = state.grid[z][x];
+  if (!targetTile.isReservedPublicLand) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Chỉ có thể Đấu giá Đất Đỏ trên ô đã khoanh Quỹ đất công.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const isCollateralized = (state.loans ?? []).some(
+    (loan) =>
+      loan.collateralTile &&
+      loan.collateralTile.x === x &&
+      loan.collateralTile.z === z
+  );
+  if (isCollateralized) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: `Không thể đấu giá ô đất (${x + 1}, ${z + 1}) vì đang cầm cố thế chấp tại Ngân hàng Đô thị!`,
+      },
+      success: false,
+      message: 'Ô đất đang được thế chấp tại Ngân hàng.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const nextGrid = state.grid.map((row) =>
+    row.map((cell) => ({
+      ...cell,
+      occupantsByTier: { ...cell.occupantsByTier },
+      requiredWorkers: { ...cell.requiredWorkers },
+      assignedWorkers: { ...cell.assignedWorkers },
+      citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+    }))
+  );
+  const tile = nextGrid[z][x];
+
+  const nearMainRoad = hasNeighborOfType(nextGrid, x, z, [
+    'road_urban',
+    'road_ring',
+    'road_highway',
+  ]);
+  const nearAnyRoad =
+    nearMainRoad ||
+    hasNeighborOfType(nextGrid, x, z, [
+      'road_alley',
+      'road_urban',
+      'road_ring',
+      'road_highway',
+    ]);
+
+  let chosenType: TileType = 'agr_farm';
+  if (forcedBuildingType && BUILDING_SPECS[forcedBuildingType]) {
+    chosenType = forcedBuildingType;
+  } else {
+    const eligiblePool = PRIVATE_AUCTION_BUILDING_POOL.filter((t) => {
+      if (t === 'com_mall' || t === 'com_office' || t === 'res_high') {
+        return nearMainRoad;
+      }
+      if (t === 'agr_farm') return true;
+      return nearAnyRoad;
+    });
+    const finalPool =
+      eligiblePool.length > 0 ? eligiblePool : (['agr_farm'] as TileType[]);
+    const deterministicIdx =
+      (x * 7 + z * 13 + state.day + state.month) % finalPool.length;
+    chosenType = finalPool[deterministicIdx];
+  }
+
+  const auctionProceeds = Number(Math.max(0.001, tile.landValue).toFixed(4));
+  let nextSeq = state.nextInstanceSeq || 1;
+  initializeTileWithSpec(tile, chosenType, nextSeq++);
+  tile.isReservedPublicLand = false;
+  tile.reservedCostPaid = undefined;
+  tile.ownershipType = 'spontaneous';
+  tile.isSpontaneous = true;
+
+  recalculateGridLandValues(nextGrid);
+
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
+  const nextTreasury = Number((state.treasury + auctionProceeds).toFixed(4));
+  const nextMetrics = calculateMacroEconomy(
+    nextGrid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    nextTreasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
+  );
+
+  const ledgerEntry: LedgerEntry = {
+    id: `AUCTION-Y${state.year}-M${state.month}-D${state.day}-${x + 1}x${z + 1}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: `Đấu giá Đất Đỏ (${x + 1}, ${z + 1}) thu 100% giá đất (+${formatVnd(auctionProceeds, true)}) · Tư nhân khởi công ${TILE_LABELS[chosenType]} [Tự phát]`,
+    totalRevenue: auctionProceeds,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: 0,
+    buildingMaintenanceCost: 0,
+    infraMaintenanceCost: 0,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: auctionProceeds,
+    monthlyBankNet: 0,
+    netIncome: auctionProceeds,
+    treasuryAfter: nextTreasury,
+    roadAndDrainageTileCount: 0,
+    activeEntityCount: 1,
+    entityBreakdown: [],
+  };
+  const nextGlobalLedger = [...(state.globalLedger ?? []), ledgerEntry].slice(-60);
+  GlobalLedger.length = 0;
+  GlobalLedger.push(...nextGlobalLedger);
+
+  const nextCityLevel = computeCityLevel(
+    nextMetrics.population,
+    nextTreasury,
+    state.cityLevel ?? 1
+  );
+
+  const auctionState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    bestPci: Math.max(state.bestPci, nextMetrics.pci),
+    selectedTile: { x, z },
+    grid: nextGrid,
+    regionGrids: nextRegionGrids,
+    metrics: nextMetrics,
+    nextInstanceSeq: nextSeq,
+    globalLedger: nextGlobalLedger,
+    cityLevel: nextCityLevel,
+    lastEventBanner: `🔥 Đấu giá Đất Đỏ (${x + 1}, ${z + 1}): +${formatVnd(auctionProceeds, true)} (100% giá đất) · Nhà đầu tư khởi công ${TILE_LABELS[chosenType]} [Tự phát]!`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(auctionState);
+
+  return {
+    nextState: crisisRes.nextState,
+    success: true,
+    message: `Đấu giá Đất Đỏ thành công (+${formatVnd(auctionProceeds, true)})`,
+    costDelta: auctionProceeds,
+    effectType: 'build',
+  };
+}
+
+/**
+ * DeP-UI06: Hệ thống Đèn Tín hiệu Trạng thái Đặt Công trình (Xanh / Vàng / Đỏ)
+ */
+export function evaluatePlacementStatus(
+  state: CityGameState,
+  x: number,
+  z: number,
+  toolId?: ToolId,
+  bypassLevelLock = false
+): PlacementStatusResult {
+  const activeTool = toolId ?? state.selectedTool;
+  if (activeTool === 'inspect') {
+    return {
+      level: 'optimal',
+      colorHex: '#22C55E',
+      label: 'Khảo sát thông tin',
+      reason: null,
+    };
+  }
+
+  if (z < 0 || z >= state.grid.length || x < 0 || x >= (state.grid[0]?.length ?? 0)) {
+    return {
+      level: 'blocked',
+      colorHex: '#EF4444',
+      label: 'Ngoài vùng quy hoạch',
+      reason: 'Tọa độ nằm ngoài bản đồ đô thị.',
+    };
+  }
+
+  const tile = state.grid[z][x];
+
+  if (activeTool === 'act_clearance') {
+    if (tile.type === 'river_water') {
+      return {
+        level: 'blocked',
+        colorHex: '#EF4444',
+        label: 'Không thể giải tỏa',
+        reason: 'Không thể giải tỏa lòng sông tự nhiên.',
+      };
+    }
+    const clearance = calculateLandClearanceCost(
+      tile,
+      state.policies.compensationLevel,
+      state.difficulty ?? 'hard'
+    );
+    if (state.treasury < clearance.compensationCost) {
+      return {
+        level: 'blocked',
+        colorHex: '#EF4444',
+        label: 'Không đủ ngân sách',
+        reason: `Cần ${formatVnd(clearance.compensationCost, true)} đền bù giải tỏa.`,
+      };
+    }
+    if (clearance.protestDelayTurns > 0) {
+      return {
+        level: 'warning',
+        colorHex: '#F59E0B',
+        label: 'Cảnh báo khiếu kiện',
+        reason: `Đền bù Thấp (65%) sẽ gây chậm tiến độ ${clearance.protestDelayTurns} tháng.`,
+      };
+    }
+    return {
+      level: 'optimal',
+      colorHex: '#22C55E',
+      label: 'Sẵn sàng giải tỏa',
+      reason: null,
+    };
+  }
+
+  const check = canPlaceToolAtTile(state, x, z, activeTool, bypassLevelLock);
+  if (!check.allowed) {
+    return {
+      level: 'blocked',
+      colorHex: '#EF4444',
+      label: 'Không thể đặt',
+      reason: check.reason ?? 'Chưa đáp ứng điều kiện xây dựng.',
+    };
+  }
+
+  if (activeTool === 'sub_drainage') {
+    return {
+      level: 'optimal',
+      colorHex: '#22C55E',
+      label: 'Vị trí Tối ưu',
+      reason: state.treasury - DRAINAGE_BUILD_COST < 0 ? 'Sử dụng hạn mức thấu chi chống ngập (-1,5 Tỷ).' : null,
+    };
+  }
+
+  if (activeTool === 'act_reserve_land') {
+    return {
+      level: 'optimal',
+      colorHex: '#22C55E',
+      label: 'Sẵn sàng khoanh quỹ đất',
+      reason: null,
+    };
+  }
+
+  const warningReasons: string[] = [];
+  const risk = evaluatePlacementRisk(state, activeTool, x, z);
+  if (risk.hasRisk && risk.reasons.length > 0) {
+    warningReasons.push(risk.reasons[0]);
+  }
+
+  const targetType = activeTool as TileType;
+  const cov = computeDrainageCoverage(state.grid, false);
+  const isCovered = tile.hasDrainage || cov.coveredKeys.has(`${x},${z}`);
+  if (
+    isBuiltStructure(targetType) &&
+    !isRoadTile(targetType) &&
+    targetType !== 'agr_farm' &&
+    tile.elevation <= 0 &&
+    !isCovered
+  ) {
+    warningReasons.push('Đất trũng ven sông chưa có cống bảo vệ — dễ ngập mùa mưa/triều cường.');
+  }
+
+  if (targetType === 'ind_factory') {
+    let nearRes = false;
+    for (let rz = Math.max(0, z - 2); rz <= Math.min(state.grid.length - 1, z + 2); rz++) {
+      for (let rx = Math.max(0, x - 2); rx <= Math.min(state.grid[rz].length - 1, x + 2); rx++) {
+        const nb = state.grid[rz][rx];
+        if (nb.type === 'res_low' || nb.type === 'res_mid' || nb.type === 'res_high') {
+          nearRes = true;
+        }
+      }
+    }
+    if (nearRes) {
+      warningReasons.push('Đặt nhà máy công nghiệp gần khu dân cư (bán kính 2 ô) sẽ gây ô nhiễm -4 Hạnh phúc/ô.');
+    }
+  } else if (
+    targetType === 'res_low' ||
+    targetType === 'res_mid' ||
+    targetType === 'res_high'
+  ) {
+    let nearFactory = false;
+    for (let rz = Math.max(0, z - 2); rz <= Math.min(state.grid.length - 1, z + 2); rz++) {
+      for (let rx = Math.max(0, x - 2); rx <= Math.min(state.grid[rz].length - 1, x + 2); rx++) {
+        if (state.grid[rz][rx].type === 'ind_factory') {
+          nearFactory = true;
+        }
+      }
+    }
+    if (nearFactory) {
+      warningReasons.push('Gần Nhà máy công nghiệp (< 2 ô): cư dân bị trừ -4 Hạnh phúc do ô nhiễm.');
+    }
+  }
+
+  if (warningReasons.length > 0) {
+    return {
+      level: 'warning',
+      colorHex: '#F59E0B',
+      label: 'Cảnh báo quy hoạch',
+      reason: warningReasons[0],
+    };
+  }
+
+  return {
+    level: 'optimal',
+    colorHex: '#22C55E',
+    label: 'Vị trí Tối ưu',
+    reason: null,
+  };
 }

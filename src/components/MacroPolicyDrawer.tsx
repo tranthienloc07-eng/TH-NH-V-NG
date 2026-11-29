@@ -1,8 +1,11 @@
 import React from 'react';
 import { soundEngine } from '../game/audio';
 import {
+  clampWelfareForCityLevel,
   getPolicyUnlockRequirementLabel,
   isPolicyUnlockedAtLevel,
+  WELFARE_LV2_MAX,
+  WELFARE_LV2_MIN,
 } from '../game/rules';
 import {
   CityLevel,
@@ -260,10 +263,10 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
             <div>
               <label
                 htmlFor="cit-fdi-slider"
-                className="flex justify-between text-slate-300 text-[11px]"
+                className="flex items-center justify-between gap-2 text-slate-300 text-[11px]"
               >
-                <span>1. FDI & Văn phòng Tài chính (30% PCI)</span>
-                <span className="font-mono tabular-nums font-bold text-cyan-300">
+                <span className="truncate">1. FDI & Văn phòng Tài chính (30% PCI)</span>
+                <span className="shrink-0 font-mono tabular-nums font-bold text-cyan-300">
                   {policies.citFdi}%
                 </span>
               </label>
@@ -409,15 +412,20 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
           <div
             data-testid="policy-col-welfare"
             className={`rounded-lg bg-[#152231] p-3 border space-y-2.5 ${
-              compUnlocked
+              compUnlocked || welfareUnlocked
                 ? 'border-slate-700/70'
                 : 'border-slate-700/50 opacity-80'
             }`}
           >
-            <div className="font-semibold text-amber-200 flex items-center justify-between">
-              <span>Khung Đền Bù Giải Tỏa & An Sinh</span>
-              {!compUnlocked && (
-                <span className="font-mono text-slate-300">🔒 Lv.3</span>
+            <div className="font-semibold text-amber-200 flex items-center justify-between gap-2">
+              <span>Khung Đền Bù Giải Tỏa &amp; An Sinh</span>
+              {!compUnlocked && !welfareUnlocked && (
+                <span className="font-mono text-slate-300 shrink-0">🔒 Lv.2</span>
+              )}
+              {!compUnlocked && welfareUnlocked && (
+                <span className="font-mono text-[11px] text-emerald-300 shrink-0">
+                  An Sinh ✓ · Đền bù 🔒 Lv.3
+                </span>
               )}
             </div>
 
@@ -430,7 +438,7 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
               </div>
             )}
 
-            <div className="space-y-1">
+            <div className={`space-y-1 ${!compUnlocked ? 'opacity-75' : ''}`}>
               <span className="block text-slate-300">
                 Mức chi đền bù khi giải phóng mặt bằng:
               </span>
@@ -470,34 +478,60 @@ export const MacroPolicyDrawer: React.FC<MacroPolicyDrawerProps> = ({
               </p>
             </div>
 
-            <div>
-              <label
-                htmlFor="welfare-slider"
-                className="flex justify-between text-slate-300 mb-1"
-              >
-                <span>Trợ cấp An sinh & Giảm nghèo</span>
-                <span className="font-mono tabular-nums font-bold text-emerald-300">
-                  Mức {policies.welfareLevel}
-                </span>
-              </label>
-              <input
-                id="welfare-slider"
-                type="range"
-                min={10}
-                max={100}
-                disabled={!welfareUnlocked}
-                value={policies.welfareLevel}
-                onChange={(e) => {
-                  if (!welfareUnlocked) return;
-                  soundEngine.playSliderTick();
-                  onUpdatePolicy('welfareLevel', Number(e.target.value));
-                }}
-                className={`w-full accent-emerald-400 ${
-                  welfareUnlocked
-                    ? 'cursor-pointer'
-                    : 'cursor-not-allowed opacity-60'
-                }`}
-              />
+            <div className="pt-1 border-t border-slate-700/60">
+              {(() => {
+                const isLv2Capped = cityLevel === 2;
+                const welfareMin = isLv2Capped ? WELFARE_LV2_MIN : 0;
+                const welfareMax = isLv2Capped ? WELFARE_LV2_MAX : 100;
+                const effectiveWelfare = welfareUnlocked
+                  ? clampWelfareForCityLevel(policies.welfareLevel, cityLevel)
+                  : policies.welfareLevel;
+                return (
+                  <>
+                    <label
+                      htmlFor="welfare-slider"
+                      className="flex justify-between text-slate-300 mb-1"
+                    >
+                      <span>Trợ cấp An sinh &amp; Giảm nghèo</span>
+                      <span className="font-mono tabular-nums font-bold text-emerald-300">
+                        Mức {effectiveWelfare}%
+                      </span>
+                    </label>
+                    <input
+                      id="welfare-slider"
+                      type="range"
+                      min={welfareMin}
+                      max={welfareMax}
+                      disabled={!welfareUnlocked}
+                      value={effectiveWelfare}
+                      onChange={(e) => {
+                        if (!welfareUnlocked) return;
+                        soundEngine.playSliderTick();
+                        const nextVal = clampWelfareForCityLevel(
+                          Number(e.target.value),
+                          cityLevel
+                        );
+                        onUpdatePolicy('welfareLevel', nextVal);
+                      }}
+                      className={`w-full accent-emerald-400 ${
+                        welfareUnlocked
+                          ? 'cursor-pointer'
+                          : 'cursor-not-allowed opacity-60'
+                      }`}
+                    />
+                    <p
+                      data-testid="welfare-lv2-range-hint"
+                      className="text-[11px] text-slate-400 mt-1"
+                    >
+                      {!welfareUnlocked
+                        ? '🔒 Mở khóa sớm ở Level 2 (150 dân) trong biên độ 30%–60%.'
+                        : isLv2Capped
+                        ? `Mức an toàn Lv.2: ${WELFARE_LV2_MIN}%–${WELFARE_LV2_MAX}% (Mở toàn dải 0%–100% ở Lv.3)`
+                        : 'Toàn dải điều chỉnh 0%–100% (Mỗi +10% tăng An Sinh & giảm rủi ro bất mãn).'}
+                    </p>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

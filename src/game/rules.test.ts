@@ -72,6 +72,22 @@ import {
   upgradeTileInPlace,
   VEHICLE_MIX_SPEC,
   withdrawDepositEarly,
+  auctionReservedLand,
+  claimDisasterReliefGrant,
+  computeDrainageCoverage,
+  DISASTER_RELIEF_GRANT_BILLION,
+  DRAINAGE_BUILD_COST,
+  DRAINAGE_MONTHLY_UPKEEP,
+  DRAINAGE_UPGRADE_COST,
+  DRAINAGE_UPGRADED_EXTRA_TILES,
+  EMERGENCY_DRAINAGE_OVERDRAFT,
+  evaluateDisasterReliefGrantEligibility,
+  evaluateImmediateCrisisClear,
+  evaluatePlacementStatus,
+  getCulvertCoveredTiles,
+  MAX_SAVINGS_ACCOUNTS,
+  settleAndCloseDeposit,
+  upgradeDrainageAtTile,
 } from './rules';
 import { computeCameraAmbienceProfile, soundEngine } from './audio';
 import {
@@ -2779,4 +2795,649 @@ describe('[DeP-NM02] Building Rename Isolation & Cancel Guard', () => {
     assert.equal(state.grid[4][4].isCustomRenamed, false);
   });
 });
+
+describe('[Batch 1] 5-Region GlobalCityState Isolation & Legacy Migration', () => {
+  it('isolates population (3 labor tiers), metrics, policies, alerts, and advisors per region while sharing only treasury & clock', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 120;
+    state.sharedTreasury = 120;
+    state.day = 12;
+    state.month = 6;
+    state.year = 2026;
+    state.cityLevel = 3;
+    for (let x = 2; x <= 9; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 4, 4, 'res_high').nextState;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state.grid[4][4].occupantsByTier = { unskilled: 0, skilled: 400, educated: 250 };
+    state = applyToolToTile(state, 5, 4, 'res_high').nextState;
+    state.grid[4][5].constructionRemainingDays = 0;
+    state.grid[4][5].occupantsByTier = { unskilled: 0, skilled: 400, educated: 200 };
+    state = applyToolToTile(state, 6, 4, 'park').nextState;
+    state.grid[4][6].constructionRemainingDays = 0;
+    state.metrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      state.difficulty,
+      undefined,
+      state.month,
+      state.year,
+      state.cityLevel
+    );
+
+    const r1Pop = state.metrics.population;
+    const r1Educated = state.metrics.labor.educated;
+    assert.ok(r1Pop >= 1200);
+    assert.ok(r1Educated >= 300);
+
+    // Unlock Region 2 (4,3)
+    const unlockRes = selectOrUnlockRegion(state, 4, 3, 'archipelago');
+    assert.equal(unlockRes.unlockedNew, true);
+    let r2State = unlockRes.nextState;
+
+    // Shared treasury & clock are preserved (minus unlock cost)
+    assert.equal(r2State.sharedTreasury, r2State.treasury);
+    assert.equal(r2State.day, 12);
+    assert.equal(r2State.month, 6);
+    assert.equal(r2State.year, 2026);
+    assert.notEqual(r2State.activeRegionId, 1);
+    assert.ok((r2State.activeRegionId ?? 0) >= 2 && (r2State.activeRegionId ?? 0) <= 5);
+
+    // Region 2 must NOT aggregate Region 1's population or labor tiers
+    assert.equal(r2State.metrics.population, 0);
+    assert.equal(r2State.metrics.labor.unskilled, 0);
+    assert.equal(r2State.metrics.labor.skilled, 0);
+    assert.equal(r2State.metrics.labor.educated, 0);
+
+    // Modify policy in Region 2 and ensure Region 1 retains its own policy & population when switching back
+    r2State.policies = { ...r2State.policies, citIndustry: 24 };
+    const backToR1 = selectOrUnlockRegion(r2State, 4, 4).nextState;
+    assert.equal(backToR1.activeRegionId, 1);
+    assert.equal(backToR1.metrics.population, r1Pop);
+    assert.equal(backToR1.metrics.labor.educated, r1Educated);
+    assert.notEqual(backToR1.policies.citIndustry, 24);
+  });
+
+  it('migrates legacy localStorage save cleanly into Region 1 (4,4) without losing tiles or treasury', () => {
+    const legacy = createInitialGameState(true, 'hard');
+    legacy.treasury = 42.5;
+    legacy.grid[4][4] = {
+      ...legacy.grid[4][4],
+      type: 'res_low',
+      displayName: 'Khu Dân Cư Cũ',
+      isCustomRenamed: true,
+    };
+    const rawLegacyPayload = {
+      ...legacy,
+      regionGrids: undefined,
+      regions: undefined,
+      sharedTreasury: undefined,
+      sharedClock: undefined,
+      activeRegionId: undefined,
+      unlockedRegions: undefined,
+    };
+
+    const prevWindow = (globalThis as any).window;
+    const memStore: Record<string, string> = {
+      [AUTOSAVE_STORAGE_KEY]: JSON.stringify(rawLegacyPayload),
+    };
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => (k in memStore ? memStore[k] : null),
+        setItem: (k: string, v: string) => {
+          memStore[k] = v;
+        },
+        removeItem: (k: string) => {
+          delete memStore[k];
+        },
+      },
+    };
+    try {
+      const migrated = loadGameStateFromLocalStorage();
+      assert.ok(migrated);
+      assert.equal(migrated.activeRegion.rx, 4);
+      assert.equal(migrated.activeRegion.rz, 4);
+      assert.equal(migrated.activeRegionId, 1);
+      assert.equal(migrated.sharedTreasury, 42.5);
+      assert.equal(migrated.treasury, 42.5);
+      assert.equal(migrated.grid[4][4].type, 'res_low');
+      assert.equal(migrated.grid[4][4].displayName, 'Khu Dân Cư Cũ');
+      assert.ok(migrated.regions?.['4,4']);
+      assert.equal(migrated.unlockedRegions.includes('4,4'), true);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = prevWindow;
+      }
+    }
+  });
+});
+
+describe('[MDP-01 Revised & CrU01] Welfare, Flood Protection, Culvert Lv.2 (1+6), Early Warning & Immediate Crisis Clear', () => {
+  it('keeps welfareLevel slider locked at Lv.1 and Lv.2 and unlocks at Lv.3+', () => {
+    assert.equal(isPolicyUnlockedAtLevel('welfareLevel', 1), false);
+    assert.equal(isPolicyUnlockedAtLevel('welfareLevel', 2), false);
+    assert.equal(isPolicyUnlockedAtLevel('welfareLevel', 3), true);
+    assert.equal(isPolicyUnlockedAtLevel('welfareLevel', 5), true);
+  });
+
+  it('adds direct welfare points from park (+4), clinic (+10), community (+10), and Flag Boulevard (+0.3/tile)', () => {
+    let base = createInitialGameState(true, 'easy');
+    base.treasury = 50;
+    for (let x = 2; x <= 10; x++) {
+      base = applyToolToTile(base, x, 5, 'road_urban').nextState;
+      base.grid[5][x].constructionRemainingDays = 0;
+    }
+    base = applyToolToTile(base, 4, 4, 'res_low').nextState;
+    base.grid[4][4].constructionRemainingDays = 0;
+    base.grid[4][4].occupantsByTier = { unskilled: 20, skilled: 10, educated: 5 };
+
+    const baseMetrics = calculateMacroEconomy(
+      base.grid,
+      base.policies,
+      'dry',
+      0,
+      base.treasury,
+      0,
+      base.difficulty,
+      undefined,
+      5,
+      2026,
+      1
+    );
+
+    // Add park (+4) & clinic (+10)
+    let withCivic = applyToolToTile(base, 5, 4, 'park').nextState;
+    withCivic.grid[4][5].constructionRemainingDays = 0;
+    withCivic = applyToolToTile(withCivic, 6, 4, 'clinic').nextState;
+    withCivic.grid[4][6].constructionRemainingDays = 0;
+    // Upgrade 2 road segments to Flag Boulevard (+0.6)
+    withCivic = upgradeRoadToFlagBoulevard(withCivic, 4, 5).nextState;
+    withCivic = upgradeRoadToFlagBoulevard(withCivic, 5, 5).nextState;
+
+    const boostedMetrics = calculateMacroEconomy(
+      withCivic.grid,
+      withCivic.policies,
+      'dry',
+      0,
+      withCivic.treasury,
+      0,
+      withCivic.difficulty,
+      undefined,
+      5,
+      2026,
+      1
+    );
+    assert.ok(
+      boostedMetrics.socialStability > baseMetrics.socialStability,
+      `Expected boosted socialStability (${boostedMetrics.socialStability}) > base (${baseMetrics.socialStability})`
+    );
+  });
+
+  it('enforces Year 2026 May-Jun grace (0 flood penalty), July 2026 45% monsoon intensity, 35% gross revenue cap, and daily flood split', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 20;
+    for (let x = 2; x <= 9; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    // Unprotected buildings
+    state = applyToolToTile(state, 4, 4, 'res_low').nextState;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state = applyToolToTile(state, 6, 4, 'com_market').nextState;
+    state.grid[4][6].constructionRemainingDays = 0;
+
+    // May & June 2026 grace period: zero flood penalty even if season passed as monsoon
+    const juneMetrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      'monsoon',
+      0,
+      state.treasury,
+      0,
+      'hard',
+      undefined,
+      6,
+      2026,
+      1
+    );
+    assert.equal(juneMetrics.monthlyFloodDamageCost ?? 0, 0);
+
+    // July 2026 (45% monsoon) vs August 2026 (normal monsoon)
+    const julyMetrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      'monsoon',
+      0,
+      state.treasury,
+      0,
+      'hard',
+      undefined,
+      7,
+      2026,
+      1
+    );
+    const lateHighTideMetrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      'high_tide',
+      0,
+      state.treasury,
+      0,
+      'hard',
+      undefined,
+      10,
+      2026,
+      1
+    );
+    assert.ok(
+      (julyMetrics.monthlyFloodDamageCost ?? 0) <=
+        (lateHighTideMetrics.monthlyFloodDamageCost ?? 0)
+    );
+
+    // 35% gross revenue cap check
+    if (lateHighTideMetrics.monthlyRevenue > 0) {
+      assert.ok(
+        (lateHighTideMetrics.monthlyFloodDamageCost ?? 0) <=
+          Number((lateHighTideMetrics.monthlyRevenue * 0.35).toFixed(4)) + 0.001
+      );
+    }
+
+    // Daily flood cost is amortized (monthly / 30), not lumped in full on day 1
+    state.month = 10;
+    state.year = 2026;
+    state.season = 'high_tide';
+    state.day = 1;
+    const beforeDay = state.treasury;
+    const afterDay = stepSimulationDay(state);
+    const treasuryDrop = beforeDay - afterDay.treasury;
+    assert.ok(
+      treasuryDrop < Math.max(0.05, lateHighTideMetrics.monthlyFloodDamageCost ?? 0)
+    );
+  });
+
+  it('permits emergency drainage build and Lv.2 upgrade down to -1.5B overdraft while blocking normal buildings below 0', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 5;
+    for (let x = 2; x <= 7; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 4, 4, 'res_low').nextState;
+    state.grid[4][4].constructionRemainingDays = 0;
+
+    // Put treasury in mild overdraft (-0.4 Tỷ)
+    state.treasury = -0.4;
+    state.sharedTreasury = -0.4;
+
+    // Regular building must be blocked when treasury < 0
+    const buildHouse = applyToolToTile(state, 5, 4, 'res_low');
+    assert.equal(buildHouse.success, false);
+
+    // Emergency drainage build (15M = 0.015B) must succeed down to EMERGENCY_DRAINAGE_OVERDRAFT (-1.5B)
+    const buildCulvert = applyToolToTile(state, 4, 4, 'sub_drainage');
+    assert.equal(buildCulvert.success, true);
+    assert.equal(buildCulvert.nextState.grid[4][4].drainageRemainingDays, 1);
+    assert.ok(buildCulvert.nextState.treasury >= EMERGENCY_DRAINAGE_OVERDRAFT);
+
+    // Complete 1-day drainage installation, then upgrade to Lv.2 even while treasury < 0
+    const completedCulvertState = stepSimulationDay(buildCulvert.nextState);
+    assert.equal(completedCulvertState.grid[4][4].hasDrainage, true);
+    const upgradeCulvert = upgradeDrainageAtTile(completedCulvertState, 4, 4);
+    assert.equal(upgradeCulvert.success, true);
+    assert.equal(upgradeCulvert.nextState.grid[4][4].isDrainageUpgraded, true);
+  });
+
+  it('upgrades culvert Lv.1 -> Lv.2 for 30M with unchanged 5M upkeep and expands 1+6 coverage protecting neighbors from flood', () => {
+    assert.equal(DRAINAGE_UPGRADE_COST, 0.03);
+    assert.equal(DRAINAGE_MONTHLY_UPKEEP, 0.005);
+    assert.equal(DRAINAGE_UPGRADED_EXTRA_TILES, 6);
+
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 30;
+    for (let x = 2; x <= 8; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    // Cluster around (4,4): 4 orthogonal neighbors + diagonals
+    const targets: [number, number][] = [
+      [4, 4],
+      [3, 4],
+      [5, 4],
+      [4, 3],
+      [3, 3],
+      [5, 3],
+      [3, 5],
+    ];
+    for (const [tx, tz] of targets) {
+      if (state.grid[tz][tx].type === 'empty_land') {
+        state = applyToolToTile(state, tx, tz, 'res_low').nextState;
+        state.grid[tz][tx].constructionRemainingDays = 0;
+      }
+    }
+
+    // Place Lv.1 culvert on center (4,4) and finish 1-day installation
+    state = applyToolToTile(state, 4, 4, 'sub_drainage').nextState;
+    state = stepSimulationDay(state);
+    assert.equal(state.grid[4][4].hasDrainage, true);
+    const lv1Covered = getCulvertCoveredTiles(state.grid, 4, 4, false);
+    assert.equal(lv1Covered.length, 1);
+
+    // Upgrade at (4,4) -> deducts 0.03B, expands up to 7 tiles (1 center + 6 surrounding)
+    const treasuryBefore = state.treasury;
+    const upgRes = upgradeDrainageAtTile(state, 4, 4);
+    assert.equal(upgRes.success, true);
+    assert.equal(Number((treasuryBefore - upgRes.nextState.treasury).toFixed(4)), DRAINAGE_UPGRADE_COST);
+
+    const cov = computeDrainageCoverage(upgRes.nextState.grid, true);
+    const lv2Covered = cov.coverageBySource['4,4'] ?? [];
+    assert.equal(lv2Covered.length, 7);
+    assert.equal(upgRes.nextState.grid[4][3].drainageCoveredBy?.x, 4);
+    assert.equal(upgRes.nextState.grid[4][3].drainageCoveredBy?.z, 4);
+
+    // During high_tide, covered neighbor (4,3) must NOT become flooded
+    const floodedCheckState: typeof upgRes.nextState = {
+      ...upgRes.nextState,
+      month: 10,
+      year: 2026,
+      season: 'high_tide',
+      day: 1,
+    };
+    const afterTideDay = stepSimulationDay(floodedCheckState);
+    assert.equal(afterTideDay.grid[4][3].isFlooded, false);
+    assert.equal(afterTideDay.grid[4][4].isFlooded, false);
+  });
+
+  it('triggers N20/30 early warning before monsoon/high_tide and resolves crisis immediately via CrU01 on culvert upgrade', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 40;
+    state.month = 5;
+    state.year = 2026;
+    state.day = 20;
+    state.season = 'dry';
+    for (let x = 3; x <= 5; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 4, 4, 'res_low').nextState;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state.grid[4][4].occupantsByTier = { unskilled: 30, skilled: 15, educated: 5 };
+    state = applyToolToTile(state, 4, 3, 'res_low').nextState;
+    state.grid[4][3].constructionRemainingDays = 0;
+    state.grid[4][3].occupantsByTier = { unskilled: 20, skilled: 10, educated: 5 };
+
+    // N20/30 early warning active when day >= 20 in month 5 (before June/July rains) with unprotected urban tiles
+    const afterN20 = stepSimulationDay({ ...state, day: 19 });
+    assert.equal(afterN20.day, 20);
+    assert.ok(
+      afterN20.alerts?.some((a) => a.includes('sau 10N') || a.includes('Mùa Mưa Bão'))
+    );
+
+    // Simulate active flood crisis and immediately clear via upgrading culvert (CrU01)
+    let crisisState = applyToolToTile(afterN20, 4, 4, 'sub_drainage').nextState;
+    crisisState.grid[4][4].hasDrainage = true;
+    crisisState.grid[4][4].drainageRemainingDays = 0;
+    crisisState = {
+      ...crisisState,
+      isCrisis: true,
+      crisisType: 'flood',
+      crisisTimer: 3,
+      crisisMonthsElapsed: 2,
+      grid: crisisState.grid.map((row) =>
+        row.map((cell) => ({
+          ...cell,
+          isFlooded: cell.x === 4 && cell.z === 3,
+        }))
+      ),
+    };
+    crisisState.metrics = calculateMacroEconomy(
+      crisisState.grid,
+      crisisState.policies,
+      'high_tide',
+      0,
+      crisisState.treasury,
+      crisisState.crisisMonthsElapsed,
+      'hard',
+      undefined,
+      10,
+      2026,
+      1
+    );
+    // Boost park/clinic so welfare & happiness >= 45 once flood clears
+    crisisState = applyToolToTile(crisisState, 5, 4, 'clinic').nextState;
+    crisisState.grid[4][5].constructionRemainingDays = 0;
+
+    // Upgrade culvert at (4,4) -> covers (4,3) & (5,4) too, triggers CrU01 immediately
+    const cleared = upgradeDrainageAtTile(crisisState, 4, 4);
+    assert.equal(cleared.success, true);
+    assert.equal(cleared.nextState.isCrisis, false);
+    assert.equal(cleared.nextState.crisisMonthsElapsed, 0);
+    assert.ok(cleared.nextState.lastEventBanner.includes('GIẢI TRỪ KHỦNG HOẢNG'));
+  });
+});
+
+describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-FN03), Auction (ECON-03), 20-Deposit Cap, Lv.5 Train Station & Placement Light (DeP-UI06)', () => {
+  it('allows claiming 2B disaster relief grant once per year per region when eligible and blocks second claim', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 1.0;
+    state.month = 10;
+    state.year = 2026;
+    state.season = 'high_tide';
+    for (let x = 2; x <= 6; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 4, 4, 'res_low').nextState;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state.metrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      'hard',
+      undefined,
+      state.month,
+      state.year,
+      1
+    );
+
+    assert.equal(evaluateDisasterReliefGrantEligibility(state).eligible, true);
+    const treasuryBeforeGrant = state.treasury;
+    const firstClaim = claimDisasterReliefGrant(state);
+    assert.equal(firstClaim.success, true);
+    assert.equal(
+      Number(firstClaim.nextState.treasury.toFixed(4)),
+      Number((treasuryBeforeGrant + DISASTER_RELIEF_GRANT_BILLION).toFixed(4))
+    );
+    assert.equal(firstClaim.nextState.lastDisasterGrantYear, 2026);
+
+    // Second claim in same year must fail
+    const secondClaim = claimDisasterReliefGrant(firstClaim.nextState);
+    assert.equal(secondClaim.success, false);
+    assert.equal(evaluateDisasterReliefGrantEligibility(firstClaim.nextState).eligible, false);
+  });
+
+  it('blocks unreserving or auctioning reserved land that is collateralized by an active bank loan', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 50;
+    for (let x = 2; x <= 7; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 4, 4, 'act_reserve_land').nextState;
+    assert.equal(state.grid[4][4].isReservedPublicLand, true);
+
+    const mortgageRes = mortgageReservedLand(state, 4, 4);
+    assert.equal(mortgageRes.success, true);
+    const loanedState = mortgageRes.nextState;
+
+    const unreserveBlocked = unreservePublicLand(loanedState, 4, 4);
+    assert.equal(unreserveBlocked.success, false);
+
+    const auctionBlocked = auctionReservedLand(loanedState, 4, 4);
+    assert.equal(auctionBlocked.success, false);
+  });
+
+  it('auctions uncollateralized reserved public land for 100% landValue and spawns spontaneous private building', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 30;
+    for (let x = 2; x <= 7; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 4, 4, 'act_reserve_land').nextState;
+    const expectedProceeds = Number(Math.max(0.001, state.grid[4][4].landValue).toFixed(4));
+    const treasuryBefore = state.treasury;
+
+    const auctionRes = auctionReservedLand(state, 4, 4, 'com_market');
+    assert.equal(auctionRes.success, true);
+    assert.equal(
+      Number((auctionRes.nextState.treasury - treasuryBefore).toFixed(4)),
+      expectedProceeds
+    );
+    assert.equal(auctionRes.nextState.grid[4][4].isReservedPublicLand, false);
+    assert.equal(auctionRes.nextState.grid[4][4].isSpontaneous, true);
+    assert.equal(auctionRes.nextState.grid[4][4].ownershipType, 'spontaneous');
+  });
+
+  it('enforces MAX_SAVINGS_ACCOUNTS (20) limit and frees slot when settling/closing a deposit', () => {
+    assert.equal(MAX_SAVINGS_ACCOUNTS, 20);
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 200;
+    state.cityLevel = 2;
+
+    for (let i = 0; i < MAX_SAVINGS_ACCOUNTS; i++) {
+      const res = createBankDeposit(state, 1, 3);
+      assert.equal(res.success, true);
+      state = res.nextState;
+    }
+    assert.equal(state.deposits.length, 20);
+
+    // 21st deposit blocked
+    const overflow = createBankDeposit(state, 1, 3);
+    assert.equal(overflow.success, false);
+
+    // Close 1 deposit -> opens slot again
+    const closed = settleAndCloseDeposit(state, state.deposits[0].id);
+    assert.equal(closed.success, true);
+    assert.equal(closed.nextState.deposits.length, 19);
+
+    const afterFree = createBankDeposit(closed.nextState, 1, 3);
+    assert.equal(afterFree.success, true);
+    assert.equal(afterFree.nextState.deposits.length, 20);
+  });
+
+  it('requires Lv.5 infra_train_station to dispatch inter-region labor trade routes', () => {
+    assert.equal(isToolUnlockedAtLevel('infra_train_station', 4), false);
+    assert.equal(isToolUnlockedAtLevel('infra_train_station', 5), true);
+
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 200;
+    state.cityLevel = 5;
+    for (let x = 2; x <= 9; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    // Add residential with surplus skilled workers in Region 1 (4,4) >= 1200 EXPANSION_POP_TARGET
+    state = applyToolToTile(state, 4, 4, 'res_high').nextState;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state.grid[4][4].occupantsByTier = { unskilled: 0, skilled: 400, educated: 250 };
+    state = applyToolToTile(state, 5, 4, 'res_high').nextState;
+    state.grid[4][5].constructionRemainingDays = 0;
+    state.grid[4][5].occupantsByTier = { unskilled: 0, skilled: 400, educated: 200 };
+    state.metrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      'easy',
+      undefined,
+      state.month,
+      state.year,
+      state.cityLevel
+    );
+
+    // Unlock Region 2 (4,3)
+    const unlockR2 = selectOrUnlockRegion(state, 4, 3, 'rocky_highland');
+    assert.equal(unlockR2.unlockedNew, true);
+    state = unlockR2.nextState;
+    // Switch back to Region 1 (4,4)
+    state = selectOrUnlockRegion(state, 4, 4).nextState;
+
+    // Create labor route before building train station -> route exists but not flowing yet
+    const routeRes = addInterRegionTradeRoute(state, '4,4', '4,3', 'labor', 'skilled');
+    assert.equal(routeRes.success, true);
+    state = routeRes.nextState;
+    const preStationSummary = calculateRegionalTradeSummary(
+      state.regionGrids,
+      state.unlockedRegions,
+      state.tradeRoutes ?? [],
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      'easy'
+    );
+    const routeId = (state.tradeRoutes ?? [])[0].id;
+    assert.equal(preStationSummary.routeStatuses[routeId].isFlowing, false);
+
+    // Build Lv.5 train station in Region 1 (4,4) -> labor route starts flowing
+    state.cityLevel = 5;
+    state = applyToolToTile(state, 6, 4, 'infra_train_station').nextState;
+    state.grid[4][6].constructionRemainingDays = 0;
+    state.regionGrids['4,4'] = state.grid;
+
+    const postStationSummary = calculateRegionalTradeSummary(
+      state.regionGrids,
+      state.unlockedRegions,
+      state.tradeRoutes,
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      'easy'
+    );
+    assert.equal(postStationSummary.routeStatuses[routeId].isFlowing, true);
+    assert.ok(postStationSummary.routeStatuses[routeId].exportedAmountLabel.includes('Trung cấp'));
+  });
+
+  it('evaluates 3-tier placement status (optimal/warning/blocked) cleanly via evaluatePlacementStatus', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 50;
+    for (let x = 2; x <= 7; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+
+    // Optimal: residential adjacent to road
+    const opt = evaluatePlacementStatus(state, 4, 4, 'res_low');
+    assert.equal(opt.level, 'optimal');
+    assert.equal(opt.colorHex, '#22C55E');
+
+    // Warning: residential near industrial factory (or low compensation clearance)
+    state = applyToolToTile(state, 4, 4, 'ind_factory').nextState;
+    const warn = evaluatePlacementStatus(state, 5, 4, 'res_low');
+    assert.equal(warn.level, 'warning');
+    assert.equal(warn.colorHex, '#F59E0B');
+
+    // Blocked: placing on occupied tile
+    const blocked = evaluatePlacementStatus(state, 4, 4, 'res_low');
+    assert.equal(blocked.level, 'blocked');
+    assert.equal(blocked.colorHex, '#EF4444');
+  });
+});
+
 

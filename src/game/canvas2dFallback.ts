@@ -12,6 +12,7 @@ import {
   BUILDING_SPECS,
   canPlaceToolAtTile,
   detectRoadProximitySnap,
+  getCulvertCoveredTiles,
   getRoadConnections,
   GRID_SIZE,
   isBuiltStructure,
@@ -67,6 +68,10 @@ const TILE_COLORS: Record<TileType, { base: string; roof: string; height: number
   pub_school: { base: '#fef08a', roof: '#dc2626', height: 28 },
   priv_school: { base: '#bae6fd', roof: '#f59e0b', height: 36 },
   pub_security: { base: '#bfdbfe', roof: '#1d4ed8', height: 24 },
+  park: { base: '#4ade80', roof: '#16a34a', height: 10 },
+  clinic: { base: '#f8fafc', roof: '#ef4444', height: 22 },
+  community: { base: '#fde68a', roof: '#dc2626', height: 20 },
+  infra_train_station: { base: '#94a3b8', roof: '#0284c7', height: 28 },
   util_power_water: { base: '#bae6fd', roof: '#0369a1', height: 26 },
   showbiz_stadium: { base: '#e9d5ff', roof: '#9333ea', height: 44 },
   gateway_port: { base: '#475569', roof: '#0ea5e9', height: 24 },
@@ -787,6 +792,20 @@ export function mountIsometricCanvasFallback({
             if (conn.west) drawArm(-1, 0);
             if (conn.east) drawArm(1, 0);
           }
+
+          if (tile.hasDrainage && tile.type !== 'river_water') {
+            const { wx, wz } = getTileCenterWorld(x, z);
+            const dPt = projectIso(wx - TILE_WORLD_SIZE * 0.28, 0.3, wz + TILE_WORLD_SIZE * 0.28);
+            ctx.beginPath();
+            ctx.arc(dPt.x, dPt.y, (tile.isDrainageUpgraded ? 4.4 : 3) * zoom, 0, Math.PI * 2);
+            ctx.fillStyle = tile.isDrainageUpgraded ? '#14b8a6' : '#06b6d4';
+            ctx.fill();
+            if (tile.isDrainageUpgraded) {
+              ctx.strokeStyle = '#99f6e4';
+              ctx.lineWidth = 1.5 * zoom;
+              ctx.stroke();
+            }
+          }
         }
       }
 
@@ -942,6 +961,25 @@ export function mountIsometricCanvasFallback({
           0,
           '#38bdf8'
         );
+        const selTile = state.grid[state.selectedTile.z]?.[state.selectedTile.x];
+        if (selTile?.hasDrainage) {
+          const covTiles = getCulvertCoveredTiles(
+            state.grid,
+            state.selectedTile.x,
+            state.selectedTile.z,
+            !selTile.isDrainageUpgraded
+          );
+          for (const ct of covTiles) {
+            drawTilePrism(
+              ct.x,
+              ct.z,
+              'rgba(20, 184, 166, 0.24)',
+              'rgba(45, 212, 191, 0.3)',
+              0,
+              '#14b8a6'
+            );
+          }
+        }
       }
 
       pulseEffects = pulseEffects.filter((p) => {

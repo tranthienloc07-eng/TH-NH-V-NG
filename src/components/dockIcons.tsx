@@ -179,6 +179,31 @@ export function renderMinimalistDockIcon(iconId: string): React.ReactNode {
           <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
         </svg>
       );
+    case 'park':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 22v-7M12 15c-3.5 0-6-2.5-6-5.5C6 6.5 8.5 3 12 3s6 3.5 6 6.5c0 3-2.5 5.5-6 5.5zM5 22h14" />
+        </svg>
+      );
+    case 'clinic':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 21V9l8-5 8 5v12H4zM12 10v6M9 13h6" />
+        </svg>
+      );
+    case 'community':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 21h18M4 11l8-6 8 6M6 11v10M18 11v10M10 21v-5a2 2 0 0 1 4 0v5" />
+        </svg>
+      );
+    case 'infra_train_station':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="5" y="3" width="14" height="14" rx="2" />
+          <path d="M5 11h14M9 17l-2 4M15 17l2 4M9 14h.01M15 14h.01" />
+        </svg>
+      );
 
     // Special tools
     case 'sub_drainage':

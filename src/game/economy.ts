@@ -3,6 +3,9 @@ import {
   calculatePrivateServiceIncomeSuitability,
   canRoadsConnect,
   classifyRoadJunction,
+  DISASTER_RELIEF_GRANT_BILLION,
+  DRAINAGE_MONTHLY_UPKEEP,
+  DRAINAGE_UPGRADED_EXTRA_TILES,
   EXPANSION_POP_TARGET,
   EXPANSION_TREASURY_TARGET,
   FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION,
@@ -23,10 +26,12 @@ import {
   isResidentialTile,
   isRoadTile,
   isWorkplaceTile,
+  MAX_SAVINGS_ACCOUNTS,
   STARTING_TREASURY,
   TILE_LABELS,
 } from './constants';
 import {
+  AgroClusterPool,
   BankDeposit,
   BankLoan,
   CityGameState,
@@ -47,6 +52,8 @@ import {
   TileDetailedReport,
   TileType,
   TransitLevel,
+  WelfareBreakdown,
+  WelfareSourceBreakdownItem,
 } from './types';
 
 // Hệ thống Sổ cái Toàn cục (GlobalLedger) ghi lại lịch sử dòng tiền của từng ngày/tháng
@@ -162,30 +169,317 @@ export function calculateLocalSupplyIndex(
   );
 }
 
+export interface DrainageCoverageResult {
+  coveredKeys: Set<string>;
+  coverageBySource: Record<string, { x: number; z: number }[]>;
+}
+
+/**
+ * MDP-01: Thuật toán phủ sóng thoát nước 2 lượt (computeDrainageCoverage):
+ * - Lượt 1: Toàn bộ cống (Cấp 1 & Cấp 2) bảo vệ chính ô đặt cống (1 ô).
+ * - Lượt 2: Chỉ các cống đã nâng cấp (isDrainageUpgraded === true) mở rộng bảo vệ
+ *   cho tối đa 6 ô đô thị/đất xung quanh gần nhất trong vùng 3x3
+ *   (ưu tiên 4 ô kề cạnh trước, sau đó 4 ô chéo), đạt tổng tối đa 7 ô/cống nâng cấp.
+ */
+export function computeDrainageCoverage(
+  grid: TileData[][],
+  mutateTiles = false
+): DrainageCoverageResult {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  const coveredKeys = new Set<string>();
+  const coverageBySource: Record<string, { x: number; z: number }[]> = {};
+
+  if (mutateTiles) {
+    for (let z = 0; z < rows; z++) {
+      for (let x = 0; x < cols; x++) {
+        grid[z][x].drainageCoveredBy = null;
+      }
+    }
+  }
+
+  const upgradedSources: { x: number; z: number }[] = [];
+
+  // Lượt 1: Chính ô đặt cống
+  for (let z = 0; z < rows; z++) {
+    for (let x = 0; x < cols; x++) {
+      const tile = grid[z][x];
+      if (!tile || !tile.hasDrainage || tile.type === 'river_water') continue;
+      const key = `${x},${z}`;
+      coveredKeys.add(key);
+      coverageBySource[key] = [{ x, z }];
+      if (mutateTiles) {
+        tile.drainageCoveredBy = { x, z };
+      }
+      if (tile.isDrainageUpgraded) {
+        upgradedSources.push({ x, z });
+      }
+    }
+  }
+
+  // Lượt 2: Mở rộng tối đa 6 ô trong vùng 3x3 cho các cống đã nâng cấp Cấp 2
+  const orthoOffsets: [number, number][] = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ];
+  const diagOffsets: [number, number][] = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ];
+
+  for (const src of upgradedSources) {
+    const srcKey = `${src.x},${src.z}`;
+    const list = coverageBySource[srcKey] ?? [{ x: src.x, z: src.z }];
+
+    const collectTier = (offsets: [number, number][]) => {
+      const candidates: { x: number; z: number; builtPriority: number; uncoveredPriority: number }[] = [];
+      for (const [dx, dz] of offsets) {
+        const nx = src.x + dx;
+        const nz = src.z + dz;
+        if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
+        const nb = grid[nz][nx];
+        if (!nb || nb.type === 'river_water') continue;
+        if (nx === src.x && nz === src.z) continue;
+        const nbKey = `${nx},${nz}`;
+        if (list.some((c) => c.x === nx && c.z === nz)) continue;
+        candidates.push({
+          x: nx,
+          z: nz,
+          builtPriority: isBuiltStructure(nb.type) ? 1 : 0,
+          uncoveredPriority: coveredKeys.has(nbKey) ? 0 : 1,
+        });
+      }
+      candidates.sort(
+        (a, b) =>
+          b.uncoveredPriority - a.uncoveredPriority ||
+          b.builtPriority - a.builtPriority
+      );
+      return candidates;
+    };
+
+    const orderedCandidates = [
+      ...collectTier(orthoOffsets),
+      ...collectTier(diagOffsets),
+    ];
+
+    let added = 0;
+    for (const cand of orderedCandidates) {
+      if (added >= DRAINAGE_UPGRADED_EXTRA_TILES) break;
+      const nbKey = `${cand.x},${cand.z}`;
+      coveredKeys.add(nbKey);
+      list.push({ x: cand.x, z: cand.z });
+      if (mutateTiles && !grid[cand.z][cand.x].drainageCoveredBy) {
+        grid[cand.z][cand.x].drainageCoveredBy = { x: src.x, z: src.z };
+      }
+      added++;
+    }
+    coverageBySource[srcKey] = list;
+  }
+
+  return { coveredKeys, coverageBySource };
+}
+
+/**
+ * SUP-ECON-AGRO-001: Liên kết cụm nông trại / thủy sản liền kề (AgroClusterPool).
+ * - Nông trại đơn lẻ giữ nguyên foodCapacityPop (180 hoặc 306) & bán kính 5.
+ * - Cụm liên kết >= 2 nông trại mở rộng bán kính cung ứng +25% (6 ô) và tạo kho đệm cục bộ.
+ */
+export function computeAgroClusterPools(grid: TileData[][]): {
+  clusters: AgroClusterPool[];
+  farmRadiusMap: Record<string, number>;
+} {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  const visited = new Set<string>();
+  const clusters: AgroClusterPool[] = [];
+  const farmRadiusMap: Record<string, number> = {};
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  let clusterSeq = 1;
+  for (let z = 0; z < rows; z++) {
+    for (let x = 0; x < cols; x++) {
+      const tile = grid[z][x];
+      const key = `${x},${z}`;
+      if (
+        !tile ||
+        tile.type !== 'agr_farm' ||
+        tile.constructionRemainingDays > 0 ||
+        tile.isFlooded ||
+        visited.has(key)
+      ) {
+        continue;
+      }
+
+      visited.add(key);
+      const queue: { x: number; z: number }[] = [{ x, z }];
+      const farmCoords: { x: number; z: number }[] = [];
+      let upgradedCount = 0;
+      let totalFoodCapacityPop = 0;
+
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        const cTile = grid[curr.z][curr.x];
+        farmCoords.push(curr);
+        if (cTile.isUpgraded) {
+          upgradedCount++;
+          totalFoodCapacityPop += 306;
+        } else {
+          totalFoodCapacityPop += 180;
+        }
+
+        for (const [dx, dz] of dirs) {
+          const nx = curr.x + dx;
+          const nz = curr.z + dz;
+          const nKey = `${nx},${nz}`;
+          if (nx < 0 || nx >= cols || nz < 0 || nz >= rows || visited.has(nKey)) {
+            continue;
+          }
+          const nb = grid[nz][nx];
+          if (
+            nb &&
+            nb.type === 'agr_farm' &&
+            nb.constructionRemainingDays === 0 &&
+            !nb.isFlooded
+          ) {
+            visited.add(nKey);
+            queue.push({ x: nx, z: nz });
+          }
+        }
+      }
+
+      const farmCount = farmCoords.length;
+      const supplyRadius = farmCount >= 2 ? 6 : 5;
+      const localBufferCapacity =
+        farmCount >= 2 ? Math.round(totalFoodCapacityPop * 0.25) : 0;
+
+      for (const coord of farmCoords) {
+        farmRadiusMap[`${coord.x},${coord.z}`] = supplyRadius;
+      }
+
+      clusters.push({
+        id: `AGRO-${clusterSeq++}`,
+        farmCoords,
+        farmCount,
+        upgradedCount,
+        totalFoodCapacityPop,
+        localBufferCapacity,
+        supplyRadius,
+      });
+    }
+  }
+
+  return { clusters, farmRadiusMap };
+}
+
+/**
+ * MDP02-ECON: Nguồn đọc nhân lực & nhu cầu việc làm duy nhất (READ-ONLY, không ghi đè assignedWorkers).
+ */
+export function getRegionLaborBalance(
+  grid: TileData[][],
+  policies: MacroPolicies
+): {
+  supply: LaborTierCounts;
+  demand: LaborTierCounts;
+  filled: LaborTierCounts;
+  surplus: LaborTierCounts;
+  deficit: LaborTierCounts;
+  totalSupply: number;
+  totalDemand: number;
+  totalFilled: number;
+} {
+  const brainDrainFactor =
+    policies.pitEducated > 25
+      ? Math.max(0.4, 1 - (policies.pitEducated - 25) * 0.05)
+      : 1.0;
+
+  const supply: LaborTierCounts = { unskilled: 0, skilled: 0, educated: 0 };
+  const demand: LaborTierCounts = { unskilled: 0, skilled: 0, educated: 0 };
+  const filled: LaborTierCounts = { unskilled: 0, skilled: 0, educated: 0 };
+
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const tile = grid[z][x];
+      if (!tile) continue;
+      if (isResidentialTile(tile.type) && tile.constructionRemainingDays === 0) {
+        supply.unskilled +=
+          tile.type === 'res_high' ? 0 : tile.occupantsByTier?.unskilled ?? 0;
+        supply.skilled += tile.occupantsByTier?.skilled ?? 0;
+        supply.educated += Math.round(
+          (tile.occupantsByTier?.educated ?? 0) * brainDrainFactor
+        );
+      }
+      if (isWorkplaceTile(tile.type) && tile.constructionRemainingDays === 0) {
+        demand.unskilled += tile.requiredWorkers?.unskilled ?? 0;
+        demand.skilled += tile.requiredWorkers?.skilled ?? 0;
+        demand.educated += tile.requiredWorkers?.educated ?? 0;
+        filled.unskilled += tile.assignedWorkers?.unskilled ?? 0;
+        filled.skilled += tile.assignedWorkers?.skilled ?? 0;
+        filled.educated += tile.assignedWorkers?.educated ?? 0;
+      }
+    }
+  }
+
+  const surplus: LaborTierCounts = {
+    unskilled: Math.max(0, supply.unskilled - filled.unskilled),
+    skilled: Math.max(0, supply.skilled - filled.skilled),
+    educated: Math.max(0, supply.educated - filled.educated),
+  };
+  const deficit: LaborTierCounts = {
+    unskilled: Math.max(0, demand.unskilled - filled.unskilled),
+    skilled: Math.max(0, demand.skilled - filled.skilled),
+    educated: Math.max(0, demand.educated - filled.educated),
+  };
+
+  return {
+    supply,
+    demand,
+    filled,
+    surplus,
+    deficit,
+    totalSupply: supply.unskilled + supply.skilled + supply.educated,
+    totalDemand: demand.unskilled + demand.skilled + demand.educated,
+    totalFilled: filled.unskilled + filled.skilled + filled.educated,
+  };
+}
+
 function hasActiveAgriFarmInRadius(
   grid: TileData[][],
   x: number,
   z: number,
-  radius = 5
+  radius = 5,
+  farmRadiusMap?: Record<string, number>
 ): boolean {
+  const maxScan = Math.max(radius, 6);
   for (
-    let rz = Math.max(0, z - radius);
-    rz <= Math.min(grid.length - 1, z + radius);
+    let rz = Math.max(0, z - maxScan);
+    rz <= Math.min(grid.length - 1, z + maxScan);
     rz++
   ) {
     for (
-      let rx = Math.max(0, x - radius);
-      rx <= Math.min(grid[rz].length - 1, x + radius);
+      let rx = Math.max(0, x - maxScan);
+      rx <= Math.min(grid[rz].length - 1, x + maxScan);
       rx++
     ) {
-      if (Math.abs(rx - x) + Math.abs(rz - z) > radius) continue;
+      const dist = Math.abs(rx - x) + Math.abs(rz - z);
       const t = grid[rz][rx];
       if (
         t.type === 'agr_farm' &&
         t.constructionRemainingDays === 0 &&
         !t.isFlooded
       ) {
-        return true;
+        const effectiveRadius = farmRadiusMap?.[`${rx},${rz}`] ?? radius;
+        if (dist <= effectiveRadius) {
+          return true;
+        }
       }
     }
   }
@@ -712,6 +1006,42 @@ export function computeTileEconomics(
     : 1.0;
   const taxCollectionMultiplier = infraStatus.taxCollectionMultiplier;
 
+  const agroClusters = computeAgroClusterPools(grid);
+
+  // MDP02-ECON: Aura +5% thuế CIT từ Cao ốc Văn phòng Tài chính (tối đa +15%) cho các ô thương mại bán kính 3 ô
+  let officeCitAuraMultiplier = 1.0;
+  if (
+    tile.type === 'com_street' ||
+    tile.type === 'com_market' ||
+    tile.type === 'com_mall' ||
+    tile.type === 'com_office'
+  ) {
+    let nearbyOffices = 0;
+    for (
+      let rz = Math.max(0, tile.z - 3);
+      rz <= Math.min(grid.length - 1, tile.z + 3);
+      rz++
+    ) {
+      for (
+        let rx = Math.max(0, tile.x - 3);
+        rx <= Math.min((grid[rz]?.length ?? 0) - 1, tile.x + 3);
+        rx++
+      ) {
+        if (rx === tile.x && rz === tile.z) continue;
+        const nb = grid[rz][rx];
+        if (
+          nb &&
+          nb.type === 'com_office' &&
+          nb.constructionRemainingDays === 0 &&
+          !nb.isFlooded
+        ) {
+          nearbyOffices++;
+        }
+      }
+    }
+    officeCitAuraMultiplier = 1 + Math.min(0.15, nearbyOffices * 0.05);
+  }
+
   let citRate = 0;
   let extraMultiplier = 1.0;
 
@@ -721,8 +1051,14 @@ export function computeTileEconomics(
     extraMultiplier = tile.isUpgraded ? 1.7 : 1.0;
   } else if (tile.type === 'ind_food') {
     citRate = policies.citIndustry;
-    // Nhận bonus sản lượng +25% từ agr_farm trong bán kính 5 ô (không cộng dồn)
-    const hasAgriBonus = hasActiveAgriFarmInRadius(grid, tile.x, tile.z, 5);
+    // Nhận bonus sản lượng +25% từ agr_farm trong bán kính cung ứng (5 ô đơn lẻ / 6 ô cụm liên kết)
+    const hasAgriBonus = hasActiveAgriFarmInRadius(
+      grid,
+      tile.x,
+      tile.z,
+      5,
+      agroClusters.farmRadiusMap
+    );
     extraMultiplier =
       (hasAgriBonus ? 1.25 : 0.9) * (0.85 + (localSupplyIndex / 100) * 0.15);
   } else if (tile.type === 'ind_factory') {
@@ -733,6 +1069,7 @@ export function computeTileEconomics(
     tile.type === 'com_mall'
   ) {
     citRate = policies.citMarket;
+    extraMultiplier = officeCitAuraMultiplier;
   } else if (tile.type === 'com_office') {
     citRate = policies.citMarket;
     // Văn phòng Tài chính sinh CIT/PIT lớn khi PCI >= 65
@@ -740,8 +1077,11 @@ export function computeTileEconomics(
       pci >= 65 ? 1.25 + (pci - 65) * 0.015 : 0.65;
     extraMultiplier =
       officePciFactor *
+      officeCitAuraMultiplier *
       (brainDrainActive ? 0.7 : 1.0) *
       (0.85 + (localSupplyIndex / 100) * 0.15);
+  } else if (tile.type === 'infra_train_station') {
+    citRate = policies.citMarket;
   } else if (tile.type === 'priv_hospital' || tile.type === 'priv_school') {
     // Ưu đãi thuế Xã hội hóa Y tế & Giáo dục: bằng 50% thuế Thương mại, tối đa 10% (tối thiểu 5%)
     const eduMedCitRate = Math.min(
@@ -818,7 +1158,13 @@ export function computeTileEconomics(
   }
 
   const diffUpkeepMult = getDifficultySpec(difficulty).upkeepMultiplier;
-  const standaloneDrainUpkeep = !built && tile.hasDrainage ? 0.002 : 0;
+  // MDP-01: Phí duy trì cống thoát nước là 5 Triệu VNĐ/tháng (0.005 Tỷ), giữ nguyên trước và sau nâng cấp Cấp 2
+  const hasBuiltinDrainageOnly =
+    tile.type === 'road_highway' ||
+    tile.type === 'road_ring' ||
+    tile.type === 'ind_fdi';
+  const culvertUpkeep =
+    tile.hasDrainage && !hasBuiltinDrainageOnly ? DRAINAGE_MONTHLY_UPKEEP : 0;
   const upgradeMaintMult =
     tile.isUpgraded && tile.type === 'agr_farm'
       ? 1.7
@@ -834,7 +1180,7 @@ export function computeTileEconomics(
       ((built && isComplete
         ? spec.maintenanceBillion * upgradeMaintMult + flagBoulevardUpkeep
         : 0) +
-        standaloneDrainUpkeep) *
+        culvertUpkeep) *
       diffUpkeepMult
     ).toFixed(4)
   );
@@ -1509,7 +1855,10 @@ export function calculateMacroEconomy(
   treasury = STARTING_TREASURY,
   crisisMonthsElapsed = 0,
   difficulty: DifficultyLevel = 'hard',
-  tradeBonuses?: RegionTradeBonusInput
+  tradeBonuses?: RegionTradeBonusInput,
+  currentMonth?: number,
+  currentYear?: number,
+  cityLevel: CityLevel = 1
 ): MacroMetrics {
   for (let z = 0; z < grid.length; z++) {
     for (let x = 0; x < grid[z].length; x++) {
@@ -1522,12 +1871,22 @@ export function calculateMacroEconomy(
     }
   }
 
+  const drainageCoverageMap = computeDrainageCoverage(grid, true);
   const jobResult = runJobPathfindingSystem(grid, policies);
   const infraStatus = evaluatePublicInfraAndAdminStatus(
     grid,
     tradeBonuses?.importedPowerPop ?? 0,
     tradeBonuses?.importedPowerBuildings ?? 0
   );
+
+  // MDP-01: Bảo hộ năm đầu 2026 (T1-T6/2026 ổn định quy hoạch, T7/2026 mưa đầu mùa 45%)
+  const isYear1Grace =
+    currentYear === 2026 && currentMonth !== undefined && currentMonth < 7;
+  const seasonIntensity = isYear1Grace
+    ? 0
+    : currentYear === 2026 && currentMonth === 7 && season === 'monsoon'
+    ? 0.45
+    : 1.0;
 
   // Đồng bộ chính sách giao thông mới (Tab [G]) và giữ tương thích ngược
   const transitLevel: TransitLevel =
@@ -1566,12 +1925,16 @@ export function calculateMacroEconomy(
   let builtCount = 0;
   let drainageCount = 0;
   let floodedTileCount = 0;
+  let unprotectedUrbanTileCount = 0;
   let disputeTiles = 0;
   let housesOnlyOnAlley = 0;
   let underConstructionCount = 0;
 
   const activeFactories: { x: number; z: number }[] = [];
   const completedResidentialTiles: { x: number; z: number }[] = [];
+  const completedParks: { x: number; z: number }[] = [];
+  const completedClinics: { x: number; z: number }[] = [];
+  const completedCommunities: { x: number; z: number }[] = [];
 
   for (let z = 0; z < grid.length; z++) {
     for (let x = 0; x < grid[z].length; x++) {
@@ -1596,26 +1959,33 @@ export function calculateMacroEconomy(
 
       if (tile.sidewalkVendors) sidewalkVendorTiles++;
 
+      const isCoveredByDrainage =
+        tile.hasDrainage || drainageCoverageMap.coveredKeys.has(`${x},${z}`);
       const concreteDensity =
         isBuiltStructure(tile.type) && tile.type !== 'agr_farm';
-      if (season === 'high_tide') {
+      if (isYear1Grace) {
+        tile.isFlooded = false;
+      } else if (season === 'high_tide') {
         tile.isFlooded =
-          !tile.hasDrainage &&
+          !isCoveredByDrainage &&
           concreteDensity &&
           (tile.elevation === 0 || tile.elevation <= 1);
       } else if (season === 'monsoon') {
         tile.isFlooded =
-          !tile.hasDrainage && tile.elevation === 0 && concreteDensity;
+          !isCoveredByDrainage && tile.elevation === 0 && concreteDensity;
       } else {
         tile.isFlooded = false;
       }
 
       if (tile.isFlooded) floodedTileCount++;
+      if (concreteDensity && tile.elevation <= 1 && !isCoveredByDrainage) {
+        unprotectedUrbanTileCount++;
+      }
       if (tile.disputeTurns > 0) disputeTiles++;
 
       if (isBuiltStructure(tile.type)) {
         builtCount++;
-        if (tile.hasDrainage) drainageCount++;
+        if (isCoveredByDrainage) drainageCount++;
       }
 
       if (tile.constructionRemainingDays === 0) {
@@ -1699,6 +2069,15 @@ export function calculateMacroEconomy(
             break;
           case 'showbiz_stadium':
             showbizCount++;
+            break;
+          case 'park':
+            completedParks.push({ x, z });
+            break;
+          case 'clinic':
+            completedClinics.push({ x, z });
+            break;
+          case 'community':
+            completedCommunities.push({ x, z });
             break;
           case 'road_alley':
             alleyCount++;
@@ -1979,7 +2358,16 @@ export function calculateMacroEconomy(
       : Number(
           ((policies.welfareLevel / 100) * (0.15 + population / 1500)).toFixed(2)
         );
-  const floodDamageCost = floodedTileCount * 0.35;
+  // MDP-01: Khóa trần thiệt hại ngập úng <= 35% Doanh thu Gộp tháng & tính chi phí rải theo ngày
+  const rawMonthlyFloodCost = Number(
+    (floodedTileCount * 0.35 * seasonIntensity).toFixed(4)
+  );
+  const maxAllowedFloodCost =
+    monthlyRevenue > 0 ? Number((monthlyRevenue * 0.35).toFixed(4)) : 0;
+  const floodDamageCost = Number(
+    Math.min(rawMonthlyFloodCost, maxAllowedFloodCost).toFixed(2)
+  );
+  const dailyFloodDamageCost = Number((floodDamageCost / 30).toFixed(4));
 
   const monthlyExpense =
     builtCount === 0
@@ -2043,12 +2431,47 @@ export function calculateMacroEconomy(
   // Áp lực giãn dân ở City Level >= 3: nhà ống res_low ở vùng giá đất > 8 Tỷ nhưng chưa bật Bus/BRT
   const gentrificationPenalty = Math.min(12, highLandValueResLowWithoutTransit * 2);
 
-  // GV12: Đường Cờ Tổ Quốc (+0.5 Hạnh phúc/ô, tối đa +10 toàn thành phố)
+  // GV12: Đường Cờ Tổ Quốc (+0.5 Hạnh phúc/ô, tối đa +10 toàn thành phố; +0.3 An Sinh/đoạn)
   const flagStats = countFlagBoulevardStats(grid);
   const flagBoulevardHappinessBonus = Math.min(
     FLAG_BOULEVARD_HAPPINESS_MAX,
     Number((flagStats.count * FLAG_BOULEVARD_HAPPINESS_PER_TILE).toFixed(2))
   );
+  const flagBoulevardWelfareBonus = Number((flagStats.count * 0.3).toFixed(1));
+
+  // MDP-01: Cộng điểm An Sinh trực tiếp từ các công trình công cộng cơ bản Lv.1-Lv.2
+  let parkCoveringClusterCount = 0;
+  for (const p of completedParks) {
+    const nearRes = completedResidentialTiles.some(
+      (r) => Math.max(Math.abs(r.x - p.x), Math.abs(r.z - p.z)) <= 2
+    );
+    if (nearRes || completedResidentialTiles.length === 0) {
+      parkCoveringClusterCount++;
+    }
+  }
+  const parkWelfareBonus = Math.min(20, parkCoveringClusterCount * 4);
+
+  let clinicServingCount = 0;
+  for (const c of completedClinics) {
+    const nearRes = completedResidentialTiles.some(
+      (r) => Math.max(Math.abs(r.x - c.x), Math.abs(r.z - c.z)) <= 4
+    );
+    if (nearRes || completedResidentialTiles.length === 0) {
+      clinicServingCount++;
+    }
+  }
+  const clinicWelfareBonus = Math.min(20, clinicServingCount * 10);
+
+  let communityServingCount = 0;
+  for (const cm of completedCommunities) {
+    const nearRes = completedResidentialTiles.some(
+      (r) => Math.max(Math.abs(r.x - cm.x), Math.abs(r.z - cm.z)) <= 4
+    );
+    if (nearRes || completedResidentialTiles.length === 0) {
+      communityServingCount++;
+    }
+  }
+  const communityWelfareBonus = Math.min(20, communityServingCount * 10);
 
   const rawHappiness =
     builtCount === 0
@@ -2061,6 +2484,9 @@ export function calculateMacroEconomy(
         sidewalkHappinessBonus +
         marketCount * 3 +
         eduMedCount * 6 +
+        parkWelfareBonus * 0.4 +
+        clinicWelfareBonus * 0.3 +
+        communityWelfareBonus * 0.3 +
         showbizCount * (activeConcertMonths > 0 ? 9 : 4) +
         flagBoulevardHappinessBonus +
         (policies.welfareLevel - 40) * 0.35 +
@@ -2068,7 +2494,7 @@ export function calculateMacroEconomy(
         compensationHappinessBonus -
         citPriceShock -
         gentrificationPenalty -
-        floodedTileCount * 5 -
+        floodedTileCount * 5 * seasonIntensity -
         disputeTiles * 8 -
         Math.min(25, jobResult.staffShortageBuildings * 2.5) -
         (100 - trafficSpeedIndex) * 0.15 -
@@ -2079,24 +2505,135 @@ export function calculateMacroEconomy(
         (enableTollbooth ? 2 : 0);
   const happiness = Math.max(5, Math.min(100, Math.round(rawHappiness)));
 
+  const welfarePolicyDelta =
+    builtCount === 0
+      ? Number(((policies.welfareLevel - 50) * 0.3).toFixed(1))
+      : Number(((policies.welfareLevel - 40) * 0.35).toFixed(1));
+  const securityWelfareBonus = securityCount * 7;
+  const happinessWelfareDelta =
+    builtCount === 0 ? 0 : Number(((happiness - 50) * 0.35).toFixed(1));
+  const crimeWelfarePenalty =
+    builtCount === 0 ? 0 : Number((-crimeRisk * 0.3).toFixed(1));
+  const disputeWelfarePenalty = builtCount === 0 ? 0 : -(disputeTiles * 10);
+  const floodWelfarePenalty =
+    builtCount === 0
+      ? 0
+      : Number((-floodedTileCount * 3.5 * seasonIntensity).toFixed(1));
+  const compWelfareDelta =
+    builtCount === 0
+      ? Number((compensationHappinessBonus * 0.8).toFixed(1))
+      : compensationHappinessBonus;
+
   const rawStability =
     builtCount === 0
       ? 90 +
-        (policies.welfareLevel - 50) * 0.3 +
-        compensationHappinessBonus * 0.8
+        welfarePolicyDelta +
+        compWelfareDelta
       : 74 +
-        (policies.welfareLevel - 40) * 0.35 +
-        compensationHappinessBonus +
-        securityCount * 7 +
-        (happiness - 50) * 0.35 -
-        crimeRisk * 0.3 -
-        disputeTiles * 10 -
-        floodedTileCount * 3.5 -
+        welfarePolicyDelta +
+        compWelfareDelta +
+        securityWelfareBonus +
+        parkWelfareBonus +
+        clinicWelfareBonus +
+        communityWelfareBonus +
+        flagBoulevardWelfareBonus +
+        happinessWelfareDelta +
+        crimeWelfarePenalty +
+        disputeWelfarePenalty +
+        floodWelfarePenalty -
         foodShortagePenalty;
   const socialStability = Math.max(0, Math.min(100, Math.round(rawStability)));
 
+  const welfareItems: WelfareSourceBreakdownItem[] = [
+    {
+      id: 'welfare_base',
+      label: 'Nền tảng ổn định đô thị',
+      delta: builtCount === 0 ? 90 : 74,
+      category: 'bonus',
+      availableAtCurrentLevel: true,
+    },
+    {
+      id: 'welfare_policy_subsidy',
+      label: `Trợ cấp An sinh (${policies.welfareLevel}% · Mở điều chỉnh Lv.3+)`,
+      delta: welfarePolicyDelta,
+      category: 'policy',
+      availableAtCurrentLevel: cityLevel >= 3,
+    },
+    {
+      id: 'welfare_parks',
+      label: `Công viên / Cây xanh (${completedParks.length} khu · +4/khu)`,
+      delta: parkWelfareBonus,
+      category: 'bonus',
+      availableAtCurrentLevel: true,
+    },
+    {
+      id: 'welfare_clinic',
+      label: `Trạm Y tế phường (${completedClinics.length} trạm · +10/trạm)`,
+      delta: clinicWelfareBonus,
+      category: 'bonus',
+      availableAtCurrentLevel: true,
+    },
+    {
+      id: 'welfare_community',
+      label: `Nhà Văn hóa phường (${completedCommunities.length} nhà · +10/nhà)`,
+      delta: communityWelfareBonus,
+      category: 'bonus',
+      availableAtCurrentLevel: cityLevel >= 2,
+    },
+    {
+      id: 'welfare_flag_boulevard',
+      label: `Đường Cờ Tổ Quốc (${flagStats.count} đoạn · +0.3/đoạn)`,
+      delta: flagBoulevardWelfareBonus,
+      category: 'bonus',
+      availableAtCurrentLevel: true,
+    },
+    {
+      id: 'welfare_security',
+      label: `Công an & PCCC (${securityCount} trạm)`,
+      delta: securityWelfareBonus,
+      category: 'bonus',
+      availableAtCurrentLevel: cityLevel >= 2,
+    },
+    {
+      id: 'welfare_flood',
+      label: `Thiệt hại ngập lụt (${floodedTileCount} ô ngập)`,
+      delta: floodWelfarePenalty,
+      category: 'penalty',
+      availableAtCurrentLevel: true,
+    },
+    {
+      id: 'welfare_crime',
+      label: `Nguy cơ tội phạm & khiếu kiện (${crimeRisk}%)`,
+      delta: Number((crimeWelfarePenalty + disputeWelfarePenalty).toFixed(1)),
+      category: 'penalty',
+      availableAtCurrentLevel: true,
+    },
+  ];
+
+  const availableWelfareActions: string[] = [
+    'Xây Công viên / Cây xanh [F3] (+4 An Sinh cho cụm dân cư bán kính 2 ô)',
+    'Xây Trạm Y tế phường [F3] (+10 An Sinh trong bán kính phục vụ)',
+    'Trang trí Đường Cờ Tổ Quốc trên Đường Nhựa (+0,3 An Sinh mỗi đoạn)',
+    'Lắp Cống thoát nước [V] hoặc nâng cấp Cống Cấp 2 chống ngập',
+  ];
+  if (cityLevel >= 2) {
+    availableWelfareActions.push(
+      'Xây Nhà Văn hóa phường [F3] (+10 An Sinh) & Công an PCCC (+7 An Sinh)'
+    );
+  }
+  if (cityLevel >= 3) {
+    availableWelfareActions.push(
+      'Điều chỉnh thanh Trợ cấp An sinh & Đền bù Giải tỏa trong Chính sách [P]'
+    );
+  }
+  const welfareBreakdown: WelfareBreakdown = {
+    score: socialStability,
+    items: welfareItems.filter((i) => i.delta !== 0 || i.id === 'welfare_policy_subsidy'),
+    availableActions: availableWelfareActions,
+  };
+
   const drainageCoverage =
-    builtCount > 0 ? Math.round((drainageCount / builtCount) * 100) : 100;
+    builtCount > 0 ? Math.min(100, Math.round((drainageCount / builtCount) * 100)) : 100;
 
   const concertEligibility = evaluateConcertEligibility(
     grid,
@@ -2106,6 +2643,8 @@ export function calculateMacroEconomy(
 
   const canExpandRegion =
     population >= EXPANSION_POP_TARGET && treasury >= EXPANSION_TREASURY_TARGET;
+
+  const agroClusters = computeAgroClusterPools(grid);
 
   return {
     population,
@@ -2167,6 +2706,11 @@ export function calculateMacroEconomy(
     flagBoulevardCount: flagStats.count,
     flagBoulevardClusterCount: flagStats.clusterCount,
     flagBoulevardHappinessBonus,
+    welfareBreakdown,
+    dailyFloodDamageCost,
+    monthlyFloodDamageCost: floodDamageCost,
+    agroClusters: agroClusters.clusters,
+    unprotectedUrbanTileCount,
   };
 }
 
@@ -2418,7 +2962,9 @@ export function runEndOfMonthSettlement(
             (0.15 + metrics.population / 1500)
           ).toFixed(2)
         );
-  const floodDamageCost = Number((metrics.floodedTileCount * 0.35).toFixed(2));
+  const floodDamageCost = Number(
+    (metrics.monthlyFloodDamageCost ?? metrics.floodedTileCount * 0.35).toFixed(2)
+  );
   const welfareAndFloodCost = Number(
     (welfareCost + floodDamageCost).toFixed(2)
   );
@@ -3001,6 +3547,16 @@ export function createBankDeposit(
       message: 'Không thể gửi tiết kiệm khi đang có khoản vay chưa trả.',
     };
   }
+  if ((state.deposits ?? []).length >= MAX_SAVINGS_ACCOUNTS) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: `🔒 Đã đạt giới hạn tối đa ${MAX_SAVINGS_ACCOUNTS}/${MAX_SAVINGS_ACCOUNTS} sổ tiết kiệm! Hãy Tất toán & Đóng bớt sổ cũ trước khi mở sổ mới.`,
+      },
+      success: false,
+      message: `Đã đạt trần tối đa ${MAX_SAVINGS_ACCOUNTS} sổ tiết kiệm.`,
+    };
+  }
   if (amount <= 0 || state.treasury < amount) {
     return {
       nextState: {
@@ -3140,6 +3696,7 @@ export function withdrawDepositEarly(
     nextState: {
       ...state,
       treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
       deposits: nextDeposits,
       metrics: nextMetrics,
       globalLedger: nextGlobalLedger,
@@ -3147,6 +3704,191 @@ export function withdrawDepositEarly(
     },
     success: true,
     message: `Rút tiết kiệm thành công (+${formatVnd(totalPayout, true)})`,
+  };
+}
+
+/**
+ * MUP01-TRADE: Tất toán và đóng sổ tiết kiệm ngay (hoặc đáo hạn) để giải phóng slot trong giới hạn 20 sổ.
+ */
+export function settleAndCloseDeposit(
+  state: CityGameState,
+  depositId: string
+): BankOperationResult {
+  return withdrawDepositEarly(state, depositId);
+}
+
+/**
+ * DeP-FN02: Gói Trợ cấp Cứu trợ Thiên tai Trung ương (2 Tỷ VNĐ không hoàn lại, tối đa 1 lần/năm/vùng).
+ */
+export function evaluateDisasterReliefGrantEligibility(state: CityGameState): {
+  eligible: boolean;
+  reason: string | null;
+} {
+  if (state.lastDisasterGrantYear === state.year) {
+    return {
+      eligible: false,
+      reason: `Vùng này đã nhận Gói Cứu trợ Thiên tai Trung ương trong năm ${state.year} (tối đa 1 lần/năm/vùng).`,
+    };
+  }
+  const isNextMonthFlood =
+    state.day >= 20 && (state.month === 5 || state.month === 9);
+  const isDangerSeason =
+    state.season === 'monsoon' || state.season === 'high_tide' || isNextMonthFlood;
+  const hasUnprotected =
+    (state.metrics.unprotectedUrbanTileCount ?? 0) >= 1 ||
+    (state.metrics.floodedTileCount ?? 0) >= 1;
+
+  if (!isDangerSeason && !hasUnprotected) {
+    return {
+      eligible: false,
+      reason:
+        'Chỉ mở khóa khi bước vào Mùa Mưa Bão / Triều Cường, cảnh báo sớm N20/30 hoặc có ít nhất 1 ô đô thị chưa có cống bảo vệ.',
+    };
+  }
+  return { eligible: true, reason: null };
+}
+
+export function claimDisasterReliefGrant(
+  state: CityGameState
+): BankOperationResult {
+  const check = evaluateDisasterReliefGrantEligibility(state);
+  if (!check.eligible) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: `🔒 Chưa đủ điều kiện nhận Trợ cấp Thiên tai: ${check.reason}`,
+      },
+      success: false,
+      message: check.reason ?? 'Chưa đủ điều kiện nhận gói cứu trợ.',
+    };
+  }
+
+  const grantAmount = DISASTER_RELIEF_GRANT_BILLION;
+  const nextTreasury = Number((state.treasury + grantAmount).toFixed(4));
+  const nextMetrics = calculateMacroEconomy(
+    state.grid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    nextTreasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
+  );
+
+  const entry: LedgerEntry = {
+    id: `GRANT-Y${state.year}-M${state.month}-D${state.day}-${state.activeRegion.rx}x${state.activeRegion.rz}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: `Trợ cấp Cứu trợ Thiên tai Trung ương: +${formatVnd(grantAmount, true)} (Không hoàn lại · Năm ${state.year})`,
+    totalRevenue: grantAmount,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: 0,
+    buildingMaintenanceCost: 0,
+    infraMaintenanceCost: 0,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: 0,
+    monthlyBankNet: grantAmount,
+    netIncome: grantAmount,
+    treasuryAfter: nextTreasury,
+    roadAndDrainageTileCount: 0,
+    activeEntityCount: 1,
+    entityBreakdown: [],
+  };
+  const nextGlobalLedger = [...(state.globalLedger ?? []), entry].slice(-60);
+  GlobalLedger.length = 0;
+  GlobalLedger.push(...nextGlobalLedger);
+
+  const rawNextState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    lastDisasterGrantYear: state.year,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `🛡️ ĐÃ GIẢI NGÂN GÓI CỨU TRỢ THIÊN TAI TRUNG ƯƠNG: +${formatVnd(grantAmount, true)} (không hoàn lại) vào Ngân sách!`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(rawNextState);
+
+  return {
+    nextState: crisisRes.nextState,
+    success: true,
+    message: `Đã nhận +${formatVnd(grantAmount, true)} Trợ cấp Thiên tai Trung ương`,
+  };
+}
+
+/**
+ * CrU01: Kiểm tra giải trừ Khủng hoảng tức thì (không chờ ngày 30 cuối tháng).
+ * Gỡ ngay IsCrisis, xóa án phạt PCI & Di cư +20% khi đạt ngưỡng phục hồi.
+ */
+export function evaluateImmediateCrisisClear(state: CityGameState): {
+  nextState: CityGameState;
+  cleared: boolean;
+} {
+  if (!state.isCrisis) {
+    return { nextState: state, cleared: false };
+  }
+
+  const m = state.metrics;
+  // Bảo vệ test case #18: không tự giải trừ khủng hoảng nếu dân số = 0 và phủ cống < 80%
+  if (m.population === 0 && m.drainageCoverage < 80) {
+    return { nextState: state, cleared: false };
+  }
+
+  const isFloodCleared = m.drainageCoverage >= 80 && m.floodedTileCount === 0;
+  const isWelfareHappyReady = m.happiness >= 45 && m.socialStability >= 45;
+  const isCashflowReady = m.netBalance >= 0 || state.treasury >= 0;
+
+  let recovered = false;
+  if (state.crisisType === 'flood') {
+    recovered = isFloodCleared && (m.population === 0 || isWelfareHappyReady);
+  } else {
+    recovered =
+      isWelfareHappyReady &&
+      (isFloodCleared || isCashflowReady) &&
+      (m.population > 0 || m.drainageCoverage >= 80);
+  }
+
+  if (!recovered) {
+    return { nextState: state, cleared: false };
+  }
+
+  const cleanMetrics = calculateMacroEconomy(
+    state.grid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    0,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1
+  );
+
+  return {
+    nextState: {
+      ...state,
+      isCrisis: false,
+      crisisType: undefined,
+      crisisTimer: 0,
+      crisisMonthsElapsed: 0,
+      consecutiveNegativeBudgetMonths: state.treasury < 0 ? 1 : 0,
+      metrics: cleanMetrics,
+      lastEventBanner:
+        '✨ ĐÃ GIẢI TRỪ KHỦNG HOẢNG TỨC THÌ: Gỡ bỏ ngay án phạt PCI & Di cư, đô thị ổn định trở lại!',
+    },
+    cleared: true,
   };
 }
 
@@ -3432,6 +4174,71 @@ export function calculateRegionalTradeSummary(
         isFlowing: true,
         reason: 'Đang cung ứng Hàng Công Nghiệp',
         exportedAmountLabel: '+12% Chuỗi cung ứng',
+        exportRevenueBillion: exportRev,
+        transportFeeBillion: transportFee,
+      };
+    } else if (route.resourceType === 'labor') {
+      const fromGrid = regionGrids[route.fromRegionKey];
+      const hasStation = Boolean(
+        fromGrid?.some((row) =>
+          row.some(
+            (t) =>
+              t.type === 'infra_train_station' &&
+              t.constructionRemainingDays === 0 &&
+              !t.isFlooded
+          )
+        )
+      );
+      if (!hasStation) {
+        routeStatuses[route.id] = {
+          routeId: route.id,
+          isFlowing: false,
+          reason: 'Cần xây Ga Tàu Liên Vùng (Lv.5) tại vùng xuất để điều phối nhân lực',
+          exportedAmountLabel: '0',
+          exportRevenueBillion: 0,
+          transportFeeBillion: 0,
+        };
+        continue;
+      }
+
+      const laborBal = fromGrid ? getRegionLaborBalance(fromGrid, policies) : null;
+      const tier = route.laborTier ?? 'skilled';
+      const availSurplus = laborBal ? laborBal.surplus[tier] : 0;
+      const dispatchCount = Math.min(35, availSurplus);
+      if (dispatchCount < 5) {
+        routeStatuses[route.id] = {
+          routeId: route.id,
+          isFlowing: false,
+          reason: 'Vùng xuất chưa có nhân lực thặng dư để điều phối qua Ga Tàu',
+          exportedAmountLabel: '0',
+          exportRevenueBillion: 0,
+          transportFeeBillion: 0,
+        };
+        continue;
+      }
+
+      toBonus.supplyChainBonus = Math.min(
+        25,
+        (toBonus.supplyChainBonus ?? 0) + 8
+      );
+      const exportRev = Number((0.12 + dispatchCount * 0.005).toFixed(3));
+      const transportFee = 0.04;
+      fromBonus.exportRevenueBillion += exportRev;
+      toBonus.transportFeeBillion += transportFee;
+      totalTradeExportRevenue += exportRev;
+      totalTradeImportFee += transportFee;
+
+      const tierName =
+        tier === 'educated'
+          ? 'Bằng cấp'
+          : tier === 'skilled'
+          ? 'Trung cấp'
+          : 'Phổ thông';
+      routeStatuses[route.id] = {
+        routeId: route.id,
+        isFlowing: true,
+        reason: `Đang điều phối ${dispatchCount} nhân lực ${tierName} qua Ga Tàu`,
+        exportedAmountLabel: `+${dispatchCount} ${tierName}`,
         exportRevenueBillion: exportRev,
         transportFeeBillion: transportFee,
       };

@@ -125,11 +125,32 @@ export function getDifficultySpec(difficulty: DifficultyLevel = 'hard'): Difficu
   return DIFFICULTY_SPECS[difficulty] ?? DIFFICULTY_SPECS.hard;
 }
 
-// Chu kỳ thời gian thực tế: Kéo giãn từ 1s/ngày lên 5-8 giây/ngày (Mặc định 6000ms = 6 giây/ngày)
+// Chu kỳ thời gian thực tế (GFX-01): Tạm dừng, Mặc định 6s/N (6000ms), Chậm 120s/N (120000ms)
 export const MIN_DAY_TICK_MS = 5000;
 export const DEFAULT_DAY_TICK_MS = 6000;
-export const MAX_DAY_TICK_MS = 8000;
-export const ALLOWED_DAY_TICK_MS = [5000, 6000, 8000] as const;
+export const MAX_DAY_TICK_MS = 120000;
+export const ALLOWED_DAY_TICK_MS = [6000, 120000] as const;
+
+// MDP-01: Cơ chế nâng cấp Cống thoát nước tại chỗ & thấu chi khẩn cấp chống ngập
+export const DRAINAGE_BUILD_COST = 0.015; // 15 Triệu VNĐ (Cống Cấp 1: 1 ô)
+export const DRAINAGE_UPGRADE_COST = 0.03; // 30 Triệu VNĐ (Nâng cấp Cấp 2: 1 ô tâm + 6 ô xung quanh)
+export const DRAINAGE_MONTHLY_UPKEEP = 0.005; // 5 Triệu VNĐ/tháng (giữ nguyên trước và sau nâng cấp)
+export const DRAINAGE_UPGRADED_EXTRA_TILES = 6;
+export const EMERGENCY_DRAINAGE_OVERDRAFT = -1.5; // Thấu chi khẩn cấp hạ tầng chống ngập tới -1,5 Tỷ VNĐ
+
+// DeP-FN02, ECON-03 & MUP01-TRADE: Gói cứu trợ thiên tai, Đấu giá Đất Đỏ & Trần sổ tiết kiệm
+export const DISASTER_RELIEF_GRANT_BILLION = 2;
+export const MAX_SAVINGS_ACCOUNTS = 20;
+export const PRIVATE_AUCTION_BUILDING_POOL: TileType[] = [
+  'res_low',
+  'res_mid',
+  'res_high',
+  'com_market',
+  'com_mall',
+  'com_office',
+  'priv_school',
+  'priv_hospital',
+];
 
 export interface BuildingSpecification {
   costBillion: number;            // Chi phí xây dựng (Tỷ VNĐ)
@@ -269,14 +290,14 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     baseGrossOutputBillion: 18,
     maintenanceBillion: 0.25,
   },
-  // Văn phòng Tài chính: Giá 18 Tỷ, Upkeep 0.3 Tỷ, cần lao động educated cao, sinh CIT/PIT lớn khi PCI >= 65
+  // Văn phòng Tài chính: Giá 18 Tỷ, Upkeep 0.3 Tỷ, cần lao động Bằng cấp & Trung cấp, sinh CIT/PIT lớn & hoàn vốn ~15 tháng
   com_office: {
     costBillion: 18,
     constructionDays: 4,
     maxCapacity: 0,
     minimumWealthLevel: 'high',
-    requiredWorkers: { unskilled: 2, skilled: 13, educated: 25 }, // 40 nhân sự (25 chuyên gia tài chính)
-    baseGrossOutputBillion: 24,
+    requiredWorkers: { unskilled: 0, skilled: 16, educated: 24 }, // 40 nhân sự (0 Phổ thông, 16 Trung cấp, 24 Bằng cấp)
+    baseGrossOutputBillion: 12.5,
     maintenanceBillion: 0.3,
   },
   // Nông lâm thủy sản: Công trình nhỏ hoàn thiện 1 ngày, cần 20 nhân sự, nuôi tối đa 180 dân
@@ -412,6 +433,46 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     requiredWorkers: { unskilled: 8, skilled: 14, educated: 18 }, // 40 nhân sự
     baseGrossOutputBillion: 22,
     maintenanceBillion: 0.45,
+  },
+  // Công viên / Cây xanh (Lv.1): +4 An Sinh cho cụm dân cư trong bán kính 2 ô
+  park: {
+    costBillion: 0.35,
+    constructionDays: 1,
+    maxCapacity: 0,
+    minimumWealthLevel: 'low',
+    requiredWorkers: { unskilled: 2, skilled: 0, educated: 0 },
+    baseGrossOutputBillion: 0,
+    maintenanceBillion: 0.015,
+  },
+  // Trạm Y tế phường (Lv.1): +10 An Sinh trong bán kính phục vụ
+  clinic: {
+    costBillion: 1.8,
+    constructionDays: 2,
+    maxCapacity: 0,
+    minimumWealthLevel: 'low',
+    requiredWorkers: { unskilled: 2, skilled: 4, educated: 2 },
+    baseGrossOutputBillion: 0,
+    maintenanceBillion: 0.08,
+  },
+  // Nhà Văn hóa phường (Lv.2): +10 An Sinh trong bán kính phục vụ
+  community: {
+    costBillion: 2.2,
+    constructionDays: 2,
+    maxCapacity: 0,
+    minimumWealthLevel: 'low',
+    requiredWorkers: { unskilled: 2, skilled: 4, educated: 2 },
+    baseGrossOutputBillion: 0,
+    maintenanceBillion: 0.09,
+  },
+  // Ga Tàu liên vùng (Lv.5): Giao thương & điều phối nhân lực liên vùng
+  infra_train_station: {
+    costBillion: 26,
+    constructionDays: 4,
+    maxCapacity: 0,
+    minimumWealthLevel: 'mid',
+    requiredWorkers: { unskilled: 8, skilled: 14, educated: 8 },
+    baseGrossOutputBillion: 2.5,
+    maintenanceBillion: 0.35,
   },
   gateway_port: {
     costBillion: 0,
@@ -745,17 +806,69 @@ export const TOOLS: ToolMetadata[] = [
       'Tổ hợp sự kiện văn hóa giải trí (Tab [F3 · 8], phím tắt Đại Nhạc Hội [J], không trùng WASD). Khi xây xong và có tối thiểu 20/40 nhân sự làm việc mới mở khóa chức năng Tổ chức Đại Nhạc Hội!',
   },
   {
+    id: 'park',
+    name: 'Công Viên & Cây Xanh (350 Triệu · +4 An Sinh · 1 Ngày)',
+    shortName: 'Công Viên',
+    category: 'infra',
+    cost: BUILDING_SPECS.park.costBillion,
+    constructionDays: BUILDING_SPECS.park.constructionDays,
+    keyHint: '9',
+    roleClue: '+4 An Sinh cho cụm dân cư bán kính 2 ô · Mở khóa Lv.1',
+    prerequisiteLabel: 'Đặt tự do trên đất quy hoạch (Lv.1)',
+    description:
+      'Mảng xanh công cộng giúp điều hòa không khí và tăng +4 điểm An Sinh cho các cụm dân cư trong bán kính 2 ô ngay từ Level 1.',
+  },
+  {
+    id: 'clinic',
+    name: 'Trạm Y Tế Phường (1,8 Tỷ · +10 An Sinh · 2 Ngày)',
+    shortName: 'Trạm Y Tế',
+    category: 'infra',
+    cost: BUILDING_SPECS.clinic.costBillion,
+    constructionDays: BUILDING_SPECS.clinic.constructionDays,
+    keyHint: '0',
+    roleClue: '8 Nhân sự · +10 An Sinh bán kính phục vụ · Mở khóa Lv.1',
+    prerequisiteLabel: 'Yêu cầu đặt sát cạnh Đường [F1 · 1-4]',
+    description:
+      'Trạm Y tế cơ sở chăm sóc sức khỏe ban đầu cho người dân, cộng trực tiếp +10 điểm An Sinh trong bán kính phục vụ ngay từ Level 1.',
+  },
+  {
+    id: 'community',
+    name: 'Nhà Văn Hóa Phường (2,2 Tỷ · +10 An Sinh · 2 Ngày)',
+    shortName: 'Nhà Văn Hóa',
+    category: 'infra',
+    cost: BUILDING_SPECS.community.costBillion,
+    constructionDays: BUILDING_SPECS.community.constructionDays,
+    keyHint: 'C',
+    roleClue: '8 Nhân sự · +10 An Sinh bán kính phục vụ · Mở khóa Lv.2',
+    prerequisiteLabel: 'Yêu cầu đặt sát cạnh Đường [F1 · 1-4] · Level 2',
+    description:
+      'Không gian sinh hoạt cộng đồng phường xã giúp gắn kết dân cư và cộng +10 điểm An Sinh trong bán kính phục vụ (mở khóa Level 2).',
+  },
+  {
+    id: 'infra_train_station',
+    name: 'Ga Tàu Liên Vùng (26 Tỷ · Điều Phối Nhân Lực · 4 Ngày)',
+    shortName: 'Ga Tàu Lv.5',
+    category: 'infra',
+    cost: BUILDING_SPECS.infra_train_station.costBillion,
+    constructionDays: BUILDING_SPECS.infra_train_station.constructionDays,
+    keyHint: 'T',
+    roleClue: '30 Nhân sự · Mở khóa Giao thương Nhân lực liên vùng · Lv.5',
+    prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 5',
+    description:
+      'Nhà ga đường sắt liên vùng (Level 5) kết nối hành lang vận tải hành khách, mở khóa giao thương điều phối nhân lực giữa 5 vùng.',
+  },
+  {
     id: 'sub_drainage',
     name: 'Ống Thoát Nước & Cống Ngầm (15 Triệu/ô · 1 Ngày)',
     shortName: 'Ống Thoát Nước',
     category: 'special',
-    cost: 0.015,
+    cost: DRAINAGE_BUILD_COST,
     constructionDays: 1,
     keyHint: '1',
-    roleClue: 'Phím nhanh [V] hoặc [F4 · 1] · Chi phí 15 Triệu/ô · 1 ngày',
-    prerequisiteLabel: 'Đặt trên mọi ô đất/công trình (trừ lòng sông)',
+    roleClue: 'Phím nhanh [V] hoặc [F4 · 1] · Cấp 1: 1 ô · Nâng cấp +30Tr: 7 ô',
+    prerequisiteLabel: 'Đặt trên mọi ô đất/công trình (trừ lòng sông) · Hỗ trợ thấu chi -1,5 Tỷ',
     description:
-      'Lắp đặt ống cống thoát nước ngầm chống ngập triều cường chỉ tốn 15 Triệu VNĐ/ô và mất 1 ngày thi công (Phím nhanh [V] hoặc [F4 · 1]).',
+      'Lắp đặt ống cống thoát nước ngầm Cấp 1 (15 Triệu/ô, duy trì 5 Triệu/th, bảo vệ 1 ô). Có thể nâng cấp tại chỗ (+30 Triệu) lên Cấp 2 bảo vệ thêm 6 ô xung quanh mà giữ nguyên phí duy trì.',
   },
   {
     id: 'act_clearance',
@@ -778,10 +891,10 @@ export const TOOLS: ToolMetadata[] = [
     cost: 0,
     constructionDays: 1,
     keyHint: '3',
-    roleClue: 'Tab [F4 · 3] · Đặt cọc giữ giá đất rẻ · Giảm 70% phí GPMB cho công trình công & đường bộ',
+    roleClue: 'Tab [F4 · 3] · Đặt cọc giữ giá · Giảm 70% GPMB / Cầm cố / Đấu giá Đất Đỏ',
     prerequisiteLabel: 'Đặt trên Đất Trống hoặc Đất Trũng chưa xây dựng',
     description:
-      'Đặt cọc 100% giá đất hiện tại để khoanh quỹ đất công trước khi giá đất sốt tăng vọt. Khi xây đường bộ hoặc công trình công lên ô đã khoanh sẽ được giảm 70% chi phí GPMB; có thể Nhả đất hoàn 85% cọc hoặc Cầm cố vay 70% giá trị đất hiện tại.',
+      'Đặt cọc 100% giá đất hiện tại để khoanh quỹ đất công. Hỗ trợ giảm 70% chi phí GPMB công, Nhả đất hoàn 85% cọc, Cầm cố vay 70% giá trị đất, hoặc Đấu giá Đất Đỏ thu 100% giá trị đất.',
   },
 ];
 
@@ -801,7 +914,7 @@ export const TILE_LABELS: Record<TileType, string> = {
   ind_factory: 'Nhà Máy Sản Xuất Công Nghiệp',
   ind_fdi: 'Tổ Hợp Công Nghệ Cao FDI',
   pub_admin: 'UBND & Trung Tâm Hành Chính Công',
-  pub_edu_med: 'Bệnh Viện & Trường Đại Học',
+  pub_edu_med: 'Bệnh Viện & Trường Học',
   pub_hospital: 'Bệnh Viện Đa Khoa Công Lập',
   priv_hospital: 'Bệnh Viện Đa Khoa Tư Nhân Quốc Tế',
   pub_school: 'Trường Phổ Thông Công Lập',
@@ -809,6 +922,10 @@ export const TILE_LABELS: Record<TileType, string> = {
   pub_security: 'Trạm Công An & PCCC',
   util_power_water: 'Công Trình Thủy Lợi & Điện Sạch',
   showbiz_stadium: 'Sân Vận Động & Nhà Hát Showbiz',
+  park: 'Công Viên & Cây Xanh',
+  clinic: 'Trạm Y Tế Phường',
+  community: 'Nhà Văn Hóa Phường',
+  infra_train_station: 'Ga Tàu Liên Vùng',
   road_alley: 'Đường Đất / Hẻm Nhỏ',
   road_urban: 'Đường Nhựa Đô Thị',
   road_ring: 'Đường Vành Đai Đô Thị',
@@ -837,7 +954,7 @@ export const DEFAULT_CUSTOM_NAME_PREFIX: Record<TileType, string> = {
   ind_factory: 'Nhà Máy Chế Biến',
   ind_fdi: 'Tổ Hợp Bán Dẫn FDI',
   pub_admin: 'Trung Tâm Hành Chính UBND',
-  pub_edu_med: 'Trạm Y Tế & Đại Học',
+  pub_edu_med: 'Trạm Y Tế & Trường Học',
   pub_hospital: 'Bệnh Viện Công Lập',
   priv_hospital: 'Bệnh Viện Quốc Tế Tư Nhân',
   pub_school: 'Trường Học Công Lập',
@@ -845,6 +962,10 @@ export const DEFAULT_CUSTOM_NAME_PREFIX: Record<TileType, string> = {
   pub_security: 'Trạm Công An & PCCC',
   util_power_water: 'Nhà Máy Thủy Lợi & Điện',
   showbiz_stadium: 'Tổ Hợp Sân Vận Động Showbiz',
+  park: 'Công Viên Cây Xanh',
+  clinic: 'Trạm Y Tế Phường',
+  community: 'Nhà Văn Hóa Phường',
+  infra_train_station: 'Ga Tàu Liên Vùng',
   gateway_port: 'Cảng Biển Quốc Tế',
   gateway_station: 'Ga Đường Sắt Liên Vùng',
 };
@@ -941,7 +1062,10 @@ export function isPublicServiceModule(type: TileType): boolean {
     type === 'pub_school' ||
     type === 'pub_edu_med' ||
     type === 'pub_admin' ||
-    type === 'pub_security'
+    type === 'pub_security' ||
+    type === 'park' ||
+    type === 'clinic' ||
+    type === 'community'
   );
 }
 
@@ -961,7 +1085,8 @@ export function isEconomicCitModule(type: TileType): boolean {
     type === 'com_office' ||
     type === 'priv_hospital' ||
     type === 'priv_school' ||
-    type === 'showbiz_stadium'
+    type === 'showbiz_stadium' ||
+    type === 'infra_train_station'
   );
 }
 
@@ -983,8 +1108,8 @@ export function getBuildingFinancialPreview(
   const inflationMult = 1 + Math.max(0, constructionSurchargePercent) / 100;
 
   if (specOrTool === 'sub_drainage') {
-    const cost = Number((0.015 * inflationMult).toFixed(4));
-    const upkeep = Number((0.002 * diffMult).toFixed(4));
+    const cost = Number((DRAINAGE_BUILD_COST * inflationMult).toFixed(4));
+    const upkeep = Number((DRAINAGE_MONTHLY_UPKEEP * diffMult).toFixed(4));
     return {
       costBillion: cost,
       costLabel: formatVnd(cost),
@@ -993,7 +1118,7 @@ export function getBuildingFinancialPreview(
       requiredWorkersTotal: 0,
       workersLabel: '0 người (Tự động)',
       expectedMonthlyTaxOrOutputBillion: 0,
-      expectedTaxOrOutputLabel: 'Chống ngập (-100% ngập ô)',
+      expectedTaxOrOutputLabel: 'Cấp 1: 1 ô · Nâng cấp Cấp 2 (+30Tr): 7 ô',
       paybackMonths: null,
       paybackLabel: 'Chi đầu tư công',
       isPublicInvestment: true,
@@ -1053,7 +1178,7 @@ export function getBuildingFinancialPreview(
     const parts: string[] = [];
     if (req.unskilled > 0) parts.push(`${req.unskilled} PT`);
     if (req.skilled > 0) parts.push(`${req.skilled} TC`);
-    if (req.educated > 0) parts.push(`${req.educated} ĐH`);
+    if (req.educated > 0) parts.push(`${req.educated} BC`);
     workersLabel = `${requiredWorkersTotal} người (${parts.join(' · ')})`;
   }
 
@@ -1068,7 +1193,8 @@ export function getBuildingFinancialPreview(
     tileType === 'com_street' ||
     tileType === 'com_market' ||
     tileType === 'com_mall' ||
-    tileType === 'com_office'
+    tileType === 'com_office' ||
+    tileType === 'infra_train_station'
   ) {
     citRate = policies.citMarket;
   } else if (tileType === 'ind_fdi') citRate = policies.citFdi;
@@ -1147,6 +1273,9 @@ export function getBuildingFinancialPreview(
   else if (tileType === 'pub_hospital') serviceLabel = '+An sinh & Y tế công lập';
   else if (tileType === 'pub_school') serviceLabel = '+Hạnh phúc & Giáo dục công';
   else if (tileType === 'pub_security') serviceLabel = '+An ninh & PCCC bán kính 5 ô';
+  else if (tileType === 'park') serviceLabel = '+4 An Sinh cho cụm dân cư (2 ô)';
+  else if (tileType === 'clinic') serviceLabel = '+10 An Sinh trong bán kính phục vụ';
+  else if (tileType === 'community') serviceLabel = '+10 An Sinh trong bán kính phục vụ';
 
   return {
     costBillion,
@@ -1285,6 +1414,7 @@ export const TRADE_RESOURCE_LABELS: Record<TradeResourceType, string> = {
   power_water: 'Điện & Nước Sạch',
   agri: 'Lương Thực & Thủy Sản',
   industry: 'Hàng Công Nghiệp & Nguyên Liệu',
+  labor: 'Nhân Lực Liên Vùng (Ga Tàu Lv.5)',
 };
 
 export const HORIZONTAL_REGION_SLOTS: {
@@ -1299,6 +1429,16 @@ export const HORIZONTAL_REGION_SLOTS: {
   { rx: 4, rz: 3, defaultName: 'Cao Nguyên Công Nghệ Bắc', suggestedBiome: 'rocky_highland' },
   { rx: 4, rz: 5, defaultName: 'Đô Thị Ven Sông Nam', suggestedBiome: 'river_delta' },
 ];
+
+export function getRegionIdFromKey(regionKey: string): 1 | 2 | 3 | 4 | 5 {
+  const idx = HORIZONTAL_REGION_SLOTS.findIndex(
+    (s) => `${s.rx},${s.rz}` === regionKey
+  );
+  if (idx >= 0 && idx < 5) {
+    return (idx + 1) as 1 | 2 | 3 | 4 | 5;
+  }
+  return 1;
+}
 
 export function getRegionName(
   rx: number,
@@ -1407,8 +1547,24 @@ const NM01_NAME_POOLS: Partial<Record<TileType, { prefixes: string[]; suffixes: 
     suffixes: ['Á Châu', 'Việt Úc', 'Lạc Hồng', 'Nam Sài Gòn', 'Thịnh Vượng', 'Ngôi Sao'],
   },
   pub_edu_med: {
-    prefixes: ['Tổ Hợp Y Tế & Đại Học'],
+    prefixes: ['Tổ Hợp Y Tế & Giáo Dục'],
     suffixes: ['Quốc Gia', 'Y Dược', 'Thịnh Vượng', 'Đông Đô'],
+  },
+  park: {
+    prefixes: ['Công Viên', 'Vườn Hoa'],
+    suffixes: ['Thống Nhất', 'Tao Đàn', 'Bạch Đằng', 'Gia Định', 'Lê Văn Tám', 'Hòa Bình'],
+  },
+  clinic: {
+    prefixes: ['Trạm Y Tế', 'Phòng Khám Phường'],
+    suffixes: ['Bình An', 'An Hòa', 'Phú Thọ', 'Tân Định', 'Hòa Thuận', 'Sông Xanh'],
+  },
+  community: {
+    prefixes: ['Nhà Văn Hóa', 'Trung Tâm Sinh Hoạt'],
+    suffixes: ['Phường Trung Tâm', 'Đoàn Kết', 'Bình Minh', 'Thịnh Vượng', 'Hòa Bình', 'Phú Mỹ'],
+  },
+  infra_train_station: {
+    prefixes: ['Ga Tàu Liên Vùng', 'Ga Trung Tâm'],
+    suffixes: ['Thống Nhất', 'Bắc Nam', 'Sài Gòn Mới', 'Thăng Long', 'Đông Tây'],
   },
   pub_security: {
     prefixes: ['Trạm Công An & PCCC', 'Đội Cảnh Sát PCCC'],
@@ -1516,10 +1672,10 @@ export const CITY_LEVEL_SPECS: Record<CityLevel, CityLevelSpec> = {
   },
   2: {
     level: 2,
-    title: 'Đô Thị Loại IV',
+    title: 'Đô Thị Loại II',
     minPopulation: 150,
     unlockSummary:
-      'Mở khóa Đường Vành Đai, Xưởng Thực Phẩm, Chung Cư Mini, Trường Công, Bệnh Viện Công, Công An PCCC & Thanh trượt Thuế TNCN (PIT).',
+      'Mở khóa Đường Vành Đai, Xưởng Thực Phẩm, Chung Cư Mini, Nhà Văn Hóa, Trường Công, Bệnh Viện Công, Công An PCCC & Thanh trượt Thuế TNCN (PIT).',
   },
   3: {
     level: 3,
@@ -1530,7 +1686,7 @@ export const CITY_LEVEL_SPECS: Record<CityLevel, CityLevelSpec> = {
   },
   4: {
     level: 4,
-    title: 'Đô Thị Loại II',
+    title: 'Đô Thị Loại IV',
     minPopulation: 900,
     unlockSummary:
       'Mở khóa Chung Cư Cao Cấp, Văn Phòng Tài Chính, Siêu Thị Mall, Cao Tốc, Khu Công Nghệ Cao FDI & 5 Thanh trượt Thuế CIT.',
@@ -1541,7 +1697,7 @@ export const CITY_LEVEL_SPECS: Record<CityLevel, CityLevelSpec> = {
     minPopulation: 1200,
     minTreasury: 10,
     unlockSummary:
-      'Mở khóa Tổ Hợp Showbiz & Đại Nhạc Hội, cùng Bản Đồ Mở Rộng 5 Vùng Đô Thị & Giao Thương [E].',
+      'Mở khóa Tổ Hợp Showbiz & Đại Nhạc Hội, Ga Tàu Liên Vùng (Giao thương Nhân lực), cùng Bản Đồ 3D 5 Vùng Đô Thị [E].',
   },
 };
 
@@ -1553,6 +1709,8 @@ export const TOOL_UNLOCK_LEVEL: Record<ToolId, CityLevel> = {
   com_market: 1,
   agr_farm: 1,
   util_power_water: 1,
+  park: 1,
+  clinic: 1,
   sub_drainage: 1,
   act_clearance: 1,
   act_reserve_land: 1,
@@ -1560,6 +1718,7 @@ export const TOOL_UNLOCK_LEVEL: Record<ToolId, CityLevel> = {
   road_ring: 2,
   ind_food: 2,
   res_mid: 2,
+  community: 2,
   pub_school: 2,
   pub_hospital: 2,
   pub_edu_med: 2,
@@ -1578,6 +1737,7 @@ export const TOOL_UNLOCK_LEVEL: Record<ToolId, CityLevel> = {
   ind_fdi: 4,
 
   showbiz_stadium: 5,
+  infra_train_station: 5,
 };
 
 export type PolicyLockKey =
@@ -1724,11 +1884,11 @@ export const ONBOARDING_QUESTS: OnboardingQuestSpec[] = [
   {
     step: 5,
     id: 'quest_step_5_level2',
-    title: 'Bước 5/5: Cán Mốc Đô Thị Loại IV',
+    title: 'Bước 5/5: Cán Mốc Đô Thị Loại II',
     objective:
       'Đưa tổng dân số chạm mốc 150 người để thăng cấp City Level 2',
     mechanicExplanation:
-      'Mở khóa Chung cư Mini, Trường học, Bệnh viện & Bảng điều chỉnh Thuế PIT.',
+      'Mở khóa Chung cư Mini, Nhà Văn Hóa, Trường học, Bệnh viện & Bảng điều chỉnh Thuế PIT.',
     targetCount: 150,
   },
 ];

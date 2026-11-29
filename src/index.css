@@ -115,6 +115,29 @@
   animation: hudBudgetShake 0.48s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
+@keyframes hud-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-4px, 0, 0);
+  }
+  40% {
+    transform: translate3d(4px, 0, 0);
+  }
+  60% {
+    transform: translate3d(-4px, 0, 0);
+  }
+  80% {
+    transform: translate3d(4px, 0, 0);
+  }
+}
+
+.animate-hud-shake {
+  animation: hud-shake 0.4s ease-in-out both;
+}
+
 /* Hiệu ứng fade-in mượt mà khi xuất hiện và fade-out khi ẩn đi cho Toast (không ghi đè transform căn giữa) */
 @keyframes toastFadeIn {
   0% {

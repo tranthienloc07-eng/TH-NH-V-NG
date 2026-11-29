@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import { soundEngine } from '../game/audio';
 import {
+  DISASTER_RELIEF_GRANT_BILLION,
+  EMERGENCY_DRAINAGE_OVERDRAFT,
+  evaluateDisasterReliefGrantEligibility,
   evaluateNewLoanEligibility,
   formatVnd,
   getCreditLimitInfo,
   getCreditRatingByPci,
   getPolicyUnlockRequirementLabel,
   isPolicyUnlockedAtLevel,
+  MAX_SAVINGS_ACCOUNTS,
 } from '../game/rules';
 import { CityGameState } from '../game/types';
 
@@ -18,6 +22,8 @@ interface BankModalProps {
   onRestructureAllLoans?: () => void;
   onCreateDeposit: (amount: number, months: 3 | 6) => void;
   onWithdrawDepositEarly: (depositId: string) => void;
+  onSettleAndCloseDeposit?: (depositId: string) => void;
+  onClaimDisasterReliefGrant?: () => void;
   onClose: () => void;
 }
 
@@ -32,6 +38,8 @@ export const BankModal: React.FC<BankModalProps> = ({
   onRestructureAllLoans,
   onCreateDeposit,
   onWithdrawDepositEarly,
+  onSettleAndCloseDeposit,
+  onClaimDisasterReliefGrant,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'loan' | 'deposit'>('loan');
@@ -41,11 +49,13 @@ export const BankModal: React.FC<BankModalProps> = ({
   if (!open) return null;
 
   const bankUnlocked = isPolicyUnlockedAtLevel('bank', gameState.cityLevel ?? 1);
+  const reliefEligibility = evaluateDisasterReliefGrantEligibility(gameState);
   const rating = getCreditRatingByPci(gameState.metrics.pci);
   const creditInfo = getCreditLimitInfo(gameState);
   const loans = gameState.loans ?? [];
   const deposits = gameState.deposits ?? [];
   const hasActiveLoans = loans.length > 0;
+  const atDepositCap = deposits.length >= MAX_SAVINGS_ACCOUNTS;
   const totalDebt = creditInfo.totalDebt;
   const totalDeposit = deposits.reduce((acc, d) => acc + d.amount, 0);
   const debtRatioPercent = Math.min(
@@ -100,6 +110,50 @@ export const BankModal: React.FC<BankModalProps> = ({
           >
             Đóng [Esc]
           </button>
+        </div>
+
+        {/* DeP-FN02: Gói Hỗ Trợ Chống Ngập & Cứu Trợ Thiên Tai Trung Ương (+2 Tỷ VNĐ) */}
+        <div
+          data-testid="bank-relief-grant-card"
+          className="mb-3 rounded-xl border border-cyan-500/50 bg-cyan-950/35 p-3 text-xs flex flex-wrap items-center justify-between gap-2.5"
+        >
+          <div className="space-y-0.5 max-w-md">
+            <div className="font-extrabold text-cyan-200 flex items-center gap-1.5">
+              <span>🛡️ Gói Hỗ Trợ Chống Ngập Trung Ương (+{DISASTER_RELIEF_GRANT_BILLION} Tỷ VNĐ)</span>
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-mono">
+                Không hoàn lại · 1 lần/năm/vùng
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-snug">
+              Hạn mức thấu chi hạ tầng Cống [V] khẩn cấp: tối đa{' '}
+              <span className="font-mono font-bold text-amber-300">
+                {EMERGENCY_DRAINAGE_OVERDRAFT} Tỷ VNĐ
+              </span>
+              . Gói cứu trợ +{DISASTER_RELIEF_GRANT_BILLION} Tỷ giúp lắp cống khẩn cấp khi Mùa Mưa Bão / Triều Cường hoặc có ô chưa bảo vệ.
+            </p>
+            {!reliefEligibility.eligible && reliefEligibility.reason && (
+              <div className="text-[10px] text-amber-300 font-semibold">
+                🔒 {reliefEligibility.reason}
+              </div>
+            )}
+          </div>
+          {onClaimDisasterReliefGrant && (
+            <button
+              type="button"
+              data-testid="bank-claim-relief-grant-btn"
+              disabled={!reliefEligibility.eligible}
+              onClick={onClaimDisasterReliefGrant}
+              className={`px-3 py-2 rounded-lg font-extrabold text-xs shrink-0 transition ${
+                reliefEligibility.eligible
+                  ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer shadow-lg'
+                  : 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+              }`}
+            >
+              {reliefEligibility.eligible
+                ? `Nhận Hỗ Trợ +${DISASTER_RELIEF_GRANT_BILLION} Tỷ`
+                : 'Đã nhận / Chưa mở'}
+            </button>
+          )}
         </div>
 
         {!bankUnlocked ? (
@@ -389,7 +443,7 @@ export const BankModal: React.FC<BankModalProps> = ({
                           className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900/90 border border-slate-700/80 px-3 py-2"
                         >
                           <div>
-                            <div className="font-semibold text-slate-100 flex items-center gap-2">
+                            <div className="font-semibold text-slate-100 flex flex-wrap items-center gap-2">
                               <span>
                                 Gốc ban đầu {formatVnd(loan.principal)} · Còn nợ{' '}
                                 <span className="text-rose-300 font-mono">
@@ -397,8 +451,11 @@ export const BankModal: React.FC<BankModalProps> = ({
                                 </span>
                               </span>
                               {loan.collateralTile && (
-                                <span className="px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-300 text-[10px]">
-                                  Thế chấp đất ({loan.collateralTile.x + 1},{loan.collateralTile.z + 1})
+                                <span
+                                  data-testid={`loan-collateral-badge-${loan.id}`}
+                                  className="px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-300 text-[10px]"
+                                >
+                                  Thế chấp đất ({loan.collateralTile.x + 1},{loan.collateralTile.z + 1}) · Gốc vay 70% giá đất · Lãi {loan.monthlyRatePercent}%/th
                                 </span>
                               )}
                             </div>
@@ -436,14 +493,33 @@ export const BankModal: React.FC<BankModalProps> = ({
                   </div>
                 )}
 
+                {atDepositCap && (
+                  <div
+                    data-testid="bank-deposit-cap-warning"
+                    className="rounded-xl border border-amber-500/50 bg-amber-950/40 p-3 text-amber-200 font-semibold"
+                  >
+                    ⚠️ Đã đạt trần tối đa {MAX_SAVINGS_ACCOUNTS} sổ tiết kiệm đang mở. Hãy bấm &quot;Tất toán và Đóng sổ&quot; ở bên dưới để giải phóng hạn mức gửi mới.
+                  </div>
+                )}
+
                 <div
                   className={`rounded-xl bg-[#13202e] border border-slate-700/80 p-3 space-y-2.5 ${
-                    hasActiveLoans ? 'opacity-65' : ''
+                    hasActiveLoans || atDepositCap ? 'opacity-65' : ''
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-emerald-200">
-                      Gửi Tiết Kiệm Có Kỳ Hạn (Sinh lời cuối kỳ)
+                    <div className="font-semibold text-emerald-200 flex items-center gap-2">
+                      <span>Gửi Tiết Kiệm Có Kỳ Hạn (Sinh lời cuối kỳ)</span>
+                      <span
+                        data-testid="bank-deposit-cap-badge"
+                        className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
+                          atDepositCap
+                            ? 'bg-rose-950/70 border-rose-400 text-rose-200'
+                            : 'bg-slate-900 border-emerald-500/40 text-emerald-300'
+                        }`}
+                      >
+                        Đang gửi: {deposits.length} / {MAX_SAVINGS_ACCOUNTS} sổ
+                      </span>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] text-slate-400">Kỳ hạn:</span>
@@ -478,7 +554,9 @@ export const BankModal: React.FC<BankModalProps> = ({
                       const maturityInterest =
                         amount * (rate / 100) * selectedDepositMonths;
                       const canAfford =
-                        !hasActiveLoans && gameState.treasury >= amount;
+                        !hasActiveLoans &&
+                        !atDepositCap &&
+                        gameState.treasury >= amount;
                       return (
                         <div
                           key={amount}
@@ -508,7 +586,7 @@ export const BankModal: React.FC<BankModalProps> = ({
                                 : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                             }`}
                           >
-                            Gửi {amount} Tỷ
+                            {atDepositCap ? 'Đạt trần 20 sổ' : `Gửi ${amount} Tỷ`}
                           </button>
                         </div>
                       );
@@ -519,7 +597,7 @@ export const BankModal: React.FC<BankModalProps> = ({
                 {/* Active Deposits Table */}
                 <div className="rounded-xl bg-[#13202e] border border-slate-700/80 p-3">
                   <div className="font-semibold text-slate-200 mb-2">
-                    Sổ Tiết Kiệm Đang Gửi ({deposits.length})
+                    Sổ Tiết Kiệm Đang Gửi ({deposits.length}/{MAX_SAVINGS_ACCOUNTS})
                   </div>
                   {deposits.length === 0 ? (
                     <div className="text-xs text-slate-400 italic py-2">
@@ -553,17 +631,30 @@ export const BankModal: React.FC<BankModalProps> = ({
                               </div>
                               <div className="text-[11px] text-slate-400">
                                 Lãi suất +{dep.monthlyRatePercent}%/tháng · Còn{' '}
-                                {dep.remainingMonths}/{dep.totalMonths} tháng (Rút sớm chỉ nhận lãi 0,1%/th = +{formatVnd(earlyInterest)})
+                                {dep.remainingMonths}/{dep.totalMonths} tháng (Rút sớm nhận lãi 0,1%/th = +{formatVnd(earlyInterest)})
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              data-testid={`bank-withdraw-btn-${dep.id}`}
-                              onClick={() => onWithdrawDepositEarly(dep.id)}
-                              className="px-3 py-1.5 rounded text-xs font-bold bg-amber-600 hover:bg-amber-500 text-slate-950 border border-amber-400 cursor-pointer transition"
-                            >
-                              Rút trước hạn
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`bank-withdraw-btn-${dep.id}`}
+                                onClick={() => onWithdrawDepositEarly(dep.id)}
+                                className="px-2.5 py-1.5 rounded text-xs font-bold bg-amber-600 hover:bg-amber-500 text-slate-950 border border-amber-400 cursor-pointer transition"
+                              >
+                                Rút trước hạn
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`bank-settle-close-btn-${dep.id}`}
+                                onClick={() =>
+                                  (onSettleAndCloseDeposit ??
+                                    onWithdrawDepositEarly)(dep.id)
+                                }
+                                className="px-2.5 py-1.5 rounded text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-emerald-300 cursor-pointer transition"
+                              >
+                                Tất toán và Đóng sổ
+                              </button>
+                            </div>
                           </div>
                         );
                       })}

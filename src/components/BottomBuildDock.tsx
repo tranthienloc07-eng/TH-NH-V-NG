@@ -50,6 +50,7 @@ export interface BottomBuildDockProps {
   isTouchDevice: boolean;
   mobileDockPreviewVisible?: boolean;
   eventBannerToast?: string | null;
+  eventBannerTone?: 'amber' | 'emerald';
   onShowMobileDockPreview?: (tooltip: DockTooltipInfo) => void;
   onDismissDockPreview?: () => void;
   stopHudPropagation: (e: React.SyntheticEvent) => void;
@@ -86,7 +87,7 @@ const CATEGORY_TABS: {
     id: 'infra',
     iconId: 'cat_infra',
     title: 'Hạ Tầng Công & Tư',
-    shortcut: 'F3 · 1-8',
+    shortcut: 'F3 · 1-0',
     tabKey: 'F3',
   },
   {
@@ -120,6 +121,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   isTouchDevice,
   mobileDockPreviewVisible = false,
   eventBannerToast = null,
+  eventBannerTone = 'amber',
   onShowMobileDockPreview,
   onDismissDockPreview,
   stopHudPropagation,
@@ -222,9 +224,16 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               role="status"
               aria-live="polite"
               data-testid="last-event-banner"
-              className="w-fit max-w-[calc(100vw-24px)] lg:max-w-[min(720px,calc(100vw-390px))] pointer-events-none hud-container rounded-xl border border-amber-400/70 bg-[#0b1520]/96 px-3.5 py-2 text-xs font-bold text-amber-100 shadow-2xl flex items-center gap-2 toast-fade-in break-words"
+              data-tone={eventBannerTone}
+              className={`w-fit max-w-[calc(100vw-24px)] lg:max-w-[min(720px,calc(100vw-390px))] pointer-events-none hud-container rounded-xl border px-3.5 py-2 text-xs font-bold shadow-2xl flex items-center gap-2 toast-fade-in break-words ${
+                eventBannerTone === 'emerald'
+                  ? 'border-emerald-400/80 bg-[#07201a]/96 text-emerald-100'
+                  : 'border-amber-400/70 bg-[#0b1520]/96 text-amber-100'
+              }`}
             >
-              <span aria-hidden="true" className="shrink-0">📣</span>
+              <span aria-hidden="true" className="shrink-0">
+                {eventBannerTone === 'emerald' ? '✨' : '📣'}
+              </span>
               <span className="leading-snug break-words">{eventBannerToast}</span>
             </div>
           )}
@@ -276,7 +285,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                 </div>
               )}
 
-              {/* Tầng mở rộng chi tiết (khi bấm nút [i]): 5 chỉ số tài chính + phân tầng PT/TC/ĐH */}
+              {/* Tầng mở rộng chi tiết (khi bấm nút [i]): 5 chỉ số tài chính + phân tầng PT/TC/BC */}
               {previewExpanded && showFinancialPreviewBar && activeFinancialPreview && (
                 <div
                   data-testid="build-financial-preview-bar"
@@ -365,7 +374,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                       type="button"
                       data-testid="dock-preview-expand-btn"
                       aria-expanded={previewExpanded}
-                      aria-label="Xem chi tiết PT/TC/ĐH và 5 chỉ số tài chính"
+                      aria-label="Xem chi tiết PT/TC/BC và 5 chỉ số tài chính"
                       onClick={(e) => {
                         e.stopPropagation();
                         soundEngine.playClick();
@@ -507,7 +516,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
 
             {/* 2. Nhóm Icon Công Trình Trong Phân Mục Đang Chọn */}
             {filteredTools.map((tool, idx) => {
-              const slotKey = idx === 9 ? '0' : String(idx + 1);
+              const slotKey = idx === 9 ? '0' : idx < 9 ? String(idx + 1) : '';
               const isSelected = gameState.selectedTool === tool.id;
               const unlocked = isToolUnlockedAtLevel(
                 tool.id,
@@ -592,7 +601,7 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   }`}
                 >
                   {renderMinimalistDockIcon(tool.id)}
-                  {!isCoarsePointer && (
+                  {!isCoarsePointer && slotKey && (
                     <span
                       data-testid={`tool-hotkey-badge-${tool.id}`}
                       className="hidden lg:inline-block absolute -bottom-1 -right-1 rounded bg-slate-950/95 border border-amber-500/50 px-0.5 text-[7px] font-mono font-extrabold text-amber-200 leading-tight pointer-events-none"

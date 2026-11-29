@@ -45,6 +45,10 @@ export type TileType =
   | 'pub_security'     // Trạm Công an & Cứu hỏa PCCC
   | 'util_power_water' // Công trình Thủy lợi, Điện sạch & Xử lý rác
   | 'showbiz_stadium'  // Tổ hợp Sân vận động & Nhà hát Showbiz
+  | 'park'             // Công viên / Cây xanh (+4 An Sinh bán kính 2 ô)
+  | 'clinic'           // Trạm Y tế phường (+10 An Sinh bán kính 4 ô)
+  | 'community'        // Nhà Văn hóa phường (+10 An Sinh bán kính 4 ô)
+  | 'infra_train_station' // Ga Tàu liên vùng Lv.5 (Giao thương & điều phối nhân lực liên vùng)
   | 'road_alley'       // Đường đất / Đường hẻm nhỏ (5 - 10 Triệu VNĐ / ô)
   | 'road_urban'       // Đường nhựa nhỏ / đô thị (50 - 80 Triệu VNĐ / ô)
   | 'road_ring'        // Đường Vành Đai (0.22 Tỷ / ô, Upkeep 0.01 Tỷ / ô / tháng, không nối trực tiếp road_alley)
@@ -74,6 +78,10 @@ export type ToolId =
   | 'pub_security'
   | 'util_power_water'
   | 'showbiz_stadium'
+  | 'park'
+  | 'clinic'
+  | 'community'
+  | 'infra_train_station'
   | 'road_alley'
   | 'road_urban'
   | 'road_ring'
@@ -185,7 +193,11 @@ export interface TileData {
   reservedCostPaid?: number;      // Số tiền đặt cọc đã chi khi khoanh quỹ đất công (Tỷ VNĐ)
   hasDrainage: boolean;     // Đã hoàn thiện cống ngầm thoát nước chưa
   drainageRemainingDays?: number; // Thời gian thi công lắp ống thoát nước (1 ngày)
+  isDrainageUpgraded?: boolean;   // Cống nâng cấp tại chỗ Cấp 2 (1 ô tâm + 6 ô xung quanh)
+  drainageCoveredBy?: { x: number; z: number } | null; // Tọa độ cống Cấp 2 đang bảo vệ ô này
   isFlooded: boolean;       // Đang bị ngập do mưa bão / triều cường
+  ownershipType?: 'public_ppp' | 'spontaneous'; // Phân loại Công - Tư vs Tự phát (đấu giá đất)
+  isSpontaneous?: boolean;  // Công trình tư nhân tự phát từ Đấu giá Đất Đỏ
   sidewalkVendors: boolean; // Có hàng quán vỉa hè tự phát hay không
   disputeTurns: number;     // Số tháng chậm tiến độ do khiếu kiện đền bù thấp
   supplyRatio: number;      // Tỷ lệ nhận đủ hàng từ chuỗi cung ứng (0.0 - 1.0)
@@ -368,6 +380,46 @@ export interface MacroMetrics {
   flagBoulevardCount?: number;          // GV12: Tổng số ô Đường Cờ Tổ Quốc
   flagBoulevardClusterCount?: number;   // GV12: Số cụm Đường Cờ Tổ Quốc liền kề >= 6 ô (+1 PCI mỗi cụm)
   flagBoulevardHappinessBonus?: number; // GV12: Điểm cộng Hạnh phúc từ Đường Cờ Tổ Quốc (tối đa +10)
+  welfareBreakdown?: WelfareBreakdown;  // MDP-01: Phân rã nguồn cộng/trừ An Sinh
+  dailyFloodDamageCost?: number;        // MDP-01: Chi phí khắc phục ngập úng rải đều theo ngày
+  monthlyFloodDamageCost?: number;      // MDP-01: Tổng chi phí ngập tháng đã khóa trần 35% doanh thu gộp
+  agroClusters?: AgroClusterPool[];     // SUP-ECON-AGRO-001: Cụm nông thủy sản liên kết
+  unprotectedUrbanTileCount?: number;   // Số ô đô thị chưa được cống bảo vệ
+}
+
+export type CrisisType = 'welfare' | 'budget' | 'flood' | 'composite';
+
+export type PlacementStatusLevel = 'optimal' | 'warning' | 'blocked';
+
+export interface PlacementStatusResult {
+  level: PlacementStatusLevel;
+  colorHex: string;
+  label: string;
+  reason: string | null;
+}
+
+export interface AgroClusterPool {
+  id: string;
+  farmCoords: { x: number; z: number }[];
+  farmCount: number;
+  upgradedCount: number;
+  totalFoodCapacityPop: number;
+  localBufferCapacity: number;
+  supplyRadius: number;
+}
+
+export interface WelfareSourceBreakdownItem {
+  id: string;
+  label: string;
+  delta: number;
+  category: 'bonus' | 'penalty' | 'policy';
+  availableAtCurrentLevel: boolean;
+}
+
+export interface WelfareBreakdown {
+  score: number;
+  items: WelfareSourceBreakdownItem[];
+  availableActions: string[];
 }
 
 export interface BuildingFinancialPreview {
@@ -429,13 +481,14 @@ export type RegionBiome =
   | 'lowland_valley'
   | 'rocky_highland';
 
-export type TradeResourceType = 'power_water' | 'agri' | 'industry';
+export type TradeResourceType = 'power_water' | 'agri' | 'industry' | 'labor';
 
 export interface InterRegionTradeRoute {
   id: string;
   fromRegionKey: string;
   toRegionKey: string;
   resourceType: TradeResourceType;
+  laborTier?: keyof LaborTierCounts;
   active: boolean;
 }
 
@@ -447,6 +500,57 @@ export interface RegionSector {
   unlocked: boolean;
   population: number;
   grid: TileData[][];
+}
+
+export type RegionId = 1 | 2 | 3 | 4 | 5;
+
+export interface SharedClock {
+  day: number;
+  month: number;
+  year: number;
+  season: SeasonType;
+}
+
+export interface RegionState {
+  regionId: RegionId;
+  regionKey: string;
+  rx: number;
+  rz: number;
+  name: string;
+  biome: RegionBiome;
+  unlocked: boolean;
+  cityLevel: CityLevel;
+  grid: TileData[][];
+  policies: MacroPolicies;
+  metrics: MacroMetrics;
+  activeConcertMonths: number;
+  isCrisis: boolean;
+  crisisType?: CrisisType;
+  crisisTimer: number;
+  crisisMonthsElapsed: number;
+  consecutiveNegativeBudgetMonths: number;
+  lastEmigratedCount: number;
+  latestSettlementReport: LedgerEntry | null;
+  hasUnreadSettlement: boolean;
+  globalLedger: LedgerEntry[];
+  onboardingStep: number;
+  onboardingCompleted: boolean;
+  completedQuests: string[];
+  nextInstanceSeq: number;
+  lastDisasterGrantYear?: number | null;
+  floodPaidThisMonth?: number;
+  advisors?: AdvisorBriefing | null;
+  alerts?: string[];
+}
+
+export interface GlobalCityState {
+  sharedTreasury: number;
+  sharedClock: SharedClock;
+  activeRegionId: RegionId;
+  regions: Record<string, RegionState>;
+  tradeRoutes: InterRegionTradeRoute[];
+  loans: BankLoan[];
+  deposits: BankDeposit[];
 }
 
 export type CityLevel = 1 | 2 | 3 | 4 | 5;
@@ -477,16 +581,20 @@ export interface CityGameState {
   month: number;
   year: number;
   treasury: number; // Ngân sách thành phố (Tỷ VNĐ, khởi điểm 50 Tỷ VNĐ)
+  sharedTreasury?: number; // Ngân sách dùng chung 5 vùng (đồng bộ với treasury)
+  sharedClock?: SharedClock; // Đồng hồ thời gian dùng chung 5 vùng
   bestPci: number;
   season: SeasonType;
   activeConcertMonths: number;
   selectedTool: ToolId;
   selectedTile: { x: number; z: number } | null;
   activeRegion: { rx: number; rz: number }; // Tọa độ vùng đang điều hành (mặc định 4,4)
+  activeRegionId?: RegionId;                // ID vùng đang điều hành (1..5)
   unlockedRegions: string[];                // Danh sách khóa "rx,rz" đã mở (tối đa MAX_REGIONS = 5)
   regionBiomes?: Record<string, RegionBiome>; // Quần xã địa hình của từng vùng đã mở
   regionGrids: Record<string, TileData[][]>;
-  tradeRoutes?: InterRegionTradeRoute[];  // Các tuyến giao thương liên vùng (CE02)
+  regions?: Record<string, RegionState>;    // Dữ liệu độc lập hoàn toàn cho từng vùng (1..5)
+  tradeRoutes?: InterRegionTradeRoute[];    // Các tuyến giao thương liên vùng (CE02 / MUP01-TRADE)
   grid: TileData[][];
   policies: MacroPolicies;
   metrics: MacroMetrics;
@@ -495,6 +603,7 @@ export interface CityGameState {
 
   // --- Hệ thống Cảnh báo Khủng hoảng Cuối Tháng (End-of-Month Crisis & Grace Period) ---
   isCrisis: boolean;                        // Đang trong trạng thái Khủng hoảng (IsCrisis)
+  crisisType?: CrisisType;                  // Phân loại khủng hoảng để CrU01 kiểm tra phục hồi tức thì
   crisisTimer: number;                      // Bộ đếm ngược số tháng Khủng hoảng (CrisisTimer: 3 -> 0)
   crisisMonthsElapsed: number;              // Số tháng khủng hoảng đã trôi qua (mỗi tháng PCI -5, Emigration +10%)
   consecutiveNegativeBudgetMonths: number;  // Số tháng liên tiếp Ngân sách < 0 (đạt 2 tháng sẽ kích hoạt Crisis)
@@ -505,7 +614,7 @@ export interface CityGameState {
   globalLedger: LedgerEntry[];              // Mảng dữ liệu toàn cục lưu lịch sử dòng tiền ngày/tháng
   latestSettlementReport: LedgerEntry | null; // Báo cáo Quyết toán Cuối tháng mới nhất
   hasUnreadSettlement: boolean;             // Có dữ liệu quyết toán mới chưa đọc (hiển thị Chấm than đỏ trên Icon HUD)
-  dayTickIntervalMs: number;                // Thời gian trôi 1 ngày trong game (5000ms - 8000ms thực tế, mặc định 6000ms = 6 giây/ngày)
+  dayTickIntervalMs: number;                // Thời gian trôi 1 ngày trong game (6000ms = 6 giây/ngày hoặc 120000ms)
 
   // --- Hệ thống Cấp Độ Thành Phố (City Level 1-5), Mở Khóa Tính Năng & Nhiệm Vụ Tân Thủ (Onboarding Quests) ---
   cityLevel: CityLevel;                     // Cấp độ đô thị hiện tại (1..5), khởi tạo = 1
@@ -514,6 +623,10 @@ export interface CityGameState {
   completedQuests: string[];                // Danh sách ID các nhiệm vụ đã hoàn thành
   loans: BankLoan[];                        // Danh sách khoản vay Ngân hàng Đô thị đang hoạt động
   deposits: BankDeposit[];                  // Danh sách sổ tiết kiệm Ngân hàng Đô thị đang gửi
+  lastDisasterGrantYear?: number | null;    // DeP-FN02: Năm gần nhất đã nhận Trợ cấp Cứu trợ Thiên tai TW tại vùng này
+  floodPaidThisMonth?: number;              // MDP-01: Tổng chi phí ngập úng đã trừ rải đều trong tháng hiện tại
+  advisors?: AdvisorBriefing | null;        // Cố vấn độc lập của vùng hiện tại
+  alerts?: string[];                        // Danh sách cảnh báo độc lập của vùng hiện tại
   lastSavedAt?: string | null;              // Thời điểm Auto-Save gần nhất
 }
 

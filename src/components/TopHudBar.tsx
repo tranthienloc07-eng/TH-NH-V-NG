@@ -19,6 +19,7 @@ export interface TopHudBarProps {
   nextLevelSpec: CityLevelSpec | null;
   seasonLabel: string;
   isTreasuryShaking: boolean;
+  isTreasuryFlashing?: boolean;
   region9x9Unlocked: boolean;
   heatmapMode: HeatmapMode;
   advisorBriefing: AdvisorBriefing;
@@ -27,6 +28,7 @@ export interface TopHudBarProps {
   isMuted: boolean;
   isTouchDevice?: boolean;
   macroPopoverOpen: boolean;
+  welfarePopoverOpen: boolean;
   timeMenuOpen: boolean;
   toolsMenuOpen: boolean;
   stopHudPropagation: (e: React.SyntheticEvent) => void;
@@ -45,6 +47,8 @@ export interface TopHudBarProps {
   onToggleMute: () => void;
   onTogglePause: () => void;
   onToggleMacroPopover: () => void;
+  onToggleWelfarePopover: () => void;
+  onQuickSelectDrainage: () => void;
   onToggleTimeMenu: () => void;
   onToggleToolsMenu: () => void;
   onCloseHudMenus: () => void;
@@ -62,6 +66,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   nextLevelSpec,
   seasonLabel,
   isTreasuryShaking,
+  isTreasuryFlashing = false,
   region9x9Unlocked,
   heatmapMode,
   advisorBriefing,
@@ -70,6 +75,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   isMuted,
   isTouchDevice = false,
   macroPopoverOpen,
+  welfarePopoverOpen,
   timeMenuOpen,
   toolsMenuOpen,
   stopHudPropagation,
@@ -88,6 +94,8 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   onToggleMute,
   onTogglePause,
   onToggleMacroPopover,
+  onToggleWelfarePopover,
+  onQuickSelectDrainage,
   onToggleTimeMenu,
   onToggleToolsMenu,
   onCloseHudMenus,
@@ -180,10 +188,29 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
       : gameState.season === 'monsoon'
       ? 'high_tide'
       : 'dry';
+  const anSinhRounded = Math.round(metrics.socialStability);
+  const anSinhBadgeClass =
+    anSinhRounded < 45
+      ? 'border-rose-400/75 bg-rose-500/20 text-rose-300'
+      : anSinhRounded < 60
+      ? 'border-amber-400/75 bg-amber-500/20 text-amber-300'
+      : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300';
+  const showEarlyFloodWarning =
+    gameState.day >= 20 &&
+    (gameState.month === 5 || gameState.month === 9) &&
+    (metrics.unprotectedUrbanTileCount ?? 0) > 0;
+  const earlyFloodSeasonLabel =
+    gameState.month === 5 ? 'Mùa Mưa Bão' : 'Đỉnh Triều Cường';
+  const daysUntilFloodSeason = Math.max(1, 30 - gameState.day);
+  const welfareBreakdown = metrics.welfareBreakdown ?? {
+    score: anSinhRounded,
+    items: [],
+    availableActions: [],
+  };
 
   return (
     <div className="w-full flex flex-col gap-1 lg:flex-row lg:flex-wrap lg:items-start lg:justify-between">
-      {/* ═══════════ CỤM TRÁI — 3 CHỈ SỐ SỐNG CÒN ═══════════ */}
+      {/* ═══════════ CỤM TRÁI — 3 CHỈ SỐ SỐNG CÒN + BADGE AN SINH ═══════════ */}
       <div
         {...stopHandlers}
         data-hud-menu-root="left"
@@ -194,7 +221,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
           data-testid="hud-treasury-card"
           className={`rounded-md px-1.5 py-0.5 transition-colors ${
             isTreasuryShaking
-              ? 'hud-budget-shake bg-rose-500/25 border border-rose-400/70'
+              ? 'animate-hud-shake hud-budget-shake bg-rose-500/35 border border-rose-400'
+              : isTreasuryFlashing
+              ? 'bg-rose-500/35 border border-rose-400'
               : ''
           }`}
         >
@@ -229,7 +258,112 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
           </div>
         </div>
 
-        {/* 3. Sức khỏe Đô thị — mở Popover "Tổng quan Vĩ mô" */}
+        {/* 3. An Sinh tách riêng nổi bật trên HUD chính (MDP-01 + DeP-UI05) */}
+        <div className="relative rounded-md pl-1 border-l border-slate-700/70 flex items-center">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-an-sinh-badge"
+            aria-expanded={welfarePopoverOpen}
+            aria-label={`Chỉ số An Sinh ${anSinhRounded}%`}
+            title="Bấm để xem phân rã nguồn cộng/trừ An Sinh và cách tăng ở cấp đô thị hiện tại"
+            onClick={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
+              updateMobileMenuTop(e.currentTarget);
+              onToggleWelfarePopover();
+            }}
+            className={`rounded-md border px-2 py-0.5 flex flex-col items-start cursor-pointer transition-colors ${anSinhBadgeClass}`}
+          >
+            <span className="text-[10px] lg:text-[8px] leading-tight font-bold uppercase tracking-tight opacity-85 whitespace-nowrap">
+              An Sinh ▾
+            </span>
+            <span className="hero-numeral text-xs leading-tight font-extrabold whitespace-nowrap">
+              An Sinh: {anSinhRounded}%
+            </span>
+          </button>
+
+          {welfarePopoverOpen && (
+            <div
+              data-testid="hud-welfare-popover"
+              role="dialog"
+              aria-label="Phân rã chỉ số An Sinh"
+              style={
+                {
+                  '--mobile-menu-top': `${mobileMenuTop}px`,
+                  WebkitOverflowScrolling: 'touch',
+                } as React.CSSProperties
+              }
+              onTouchMove={(e) => e.stopPropagation()}
+              onWheel={(e) => e.stopPropagation()}
+              className="fixed left-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-0 lg:top-full lg:mt-1 z-[1300] w-[290px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-72px)] [max-height:calc(100dvh-72px)] overflow-y-auto touch-pan-y overscroll-contain custom-scrollbar rounded-xl border border-emerald-400/60 bg-[#0b1520]/98 px-2.5 pb-2.5 pt-0 text-slate-100 shadow-2xl toast-fade-in"
+            >
+              <div className="sticky top-0 z-10 bg-[#0b1520]/98 pt-2.5 pb-1.5 mb-2 flex items-center justify-between border-b border-slate-700/80">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  Phân Rã An Sinh ({anSinhRounded}%)
+                </span>
+                <button
+                  type="button"
+                  onClick={onCloseHudMenus}
+                  aria-label="Đóng bảng phân rã An Sinh"
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold text-slate-300 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="space-y-1 text-[11px]">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Nguồn cộng / trừ hiện tại
+                </div>
+                {welfareBreakdown.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded bg-slate-900/75 px-2 py-1 border border-slate-800/80"
+                  >
+                    <span className="text-slate-200 leading-snug">
+                      {item.label}
+                    </span>
+                    <span
+                      className={`font-mono font-extrabold shrink-0 ${
+                        item.delta > 0
+                          ? 'text-emerald-300'
+                          : item.delta < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {item.delta > 0
+                        ? `+${Number(item.delta.toFixed(1))}`
+                        : Number(item.delta.toFixed(1))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-2.5 pt-2 border-t border-slate-700/80 space-y-1 text-[11px]">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  Cách tăng An Sinh khả dụng (Lv.{gameState.cityLevel})
+                </div>
+                {welfareBreakdown.availableActions.map((act, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded bg-[#112030] border border-cyan-500/25 px-2 py-1 text-[10px] text-cyan-100 leading-snug"
+                  >
+                    • {act}
+                  </div>
+                ))}
+                {gameState.cityLevel < 3 && (
+                  <div className="rounded bg-slate-900/90 border border-amber-500/35 px-2 py-1 text-[10px] text-amber-200 font-semibold">
+                    🔒 Thanh trượt Trợ cấp An sinh mở khóa điều chỉnh từ Level 3 (450 dân).
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 4. Sức khỏe Đô thị — mở Popover "Tổng quan Vĩ mô" */}
         <div className="relative rounded-md px-1.5 py-0.5 border-l border-slate-700/70">
           <button
             type="button"
@@ -237,7 +371,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
             data-testid="hud-urban-health-btn"
             aria-expanded={macroPopoverOpen}
             aria-label="Mở Tổng quan Vĩ mô"
-            title="Sức khỏe Đô thị — Bấm để xem Tổng quan Vĩ mô (PCI, Giao thông, An sinh, Điện/Nước, Cấp Đô Thị)"
+            title="Sức khỏe Đô thị — Bấm để xem Tổng quan Vĩ mô (PCI, Giao thông, Điện/Nước, Cấp Đô Thị)"
             onClick={(e) => {
               e.stopPropagation();
               e.currentTarget.blur();
@@ -270,8 +404,15 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
               data-testid="hud-macro-popover"
               role="dialog"
               aria-label="Tổng quan Vĩ mô"
-              style={{ '--mobile-menu-top': `${mobileMenuTop}px` } as React.CSSProperties}
-              className="fixed left-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-0 lg:top-full lg:mt-1 z-[1300] w-[248px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-2.5 text-slate-100 shadow-2xl toast-fade-in"
+              style={
+                {
+                  '--mobile-menu-top': `${mobileMenuTop}px`,
+                  WebkitOverflowScrolling: 'touch',
+                } as React.CSSProperties
+              }
+              onTouchMove={(e) => e.stopPropagation()}
+              onWheel={(e) => e.stopPropagation()}
+              className="fixed left-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-0 lg:top-full lg:mt-1 z-[1300] w-[248px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-72px)] [max-height:calc(100dvh-72px)] overflow-y-auto touch-pan-y overscroll-contain rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-2.5 text-slate-100 shadow-2xl toast-fade-in"
             >
               <div className="flex items-center justify-between border-b border-slate-700/80 pb-1.5 mb-1.5">
                 <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
@@ -304,18 +445,6 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                     }`}
                   >
                     {Math.round(metrics.trafficSpeedIndex)}%
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400 font-sans">An sinh</span>
-                  <span
-                    className={`font-extrabold ${
-                      metrics.socialStability < 35
-                        ? 'text-rose-400'
-                        : 'text-emerald-300'
-                    }`}
-                  >
-                    {Math.round(metrics.socialStability)}%
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -410,6 +539,33 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
             </button>
           </div>
 
+          {showEarlyFloodWarning && (
+            <div
+              data-testid="hud-early-flood-warning"
+              role="status"
+              aria-live="polite"
+              className="rounded-full border border-cyan-400/80 bg-cyan-950/85 px-2 py-0.5 text-xs lg:text-[10px] leading-tight font-bold text-cyan-100 flex items-center gap-1.5"
+            >
+              <span>
+                🌊 Còn {daysUntilFloodSeason}N tới {earlyFloodSeasonLabel} ({metrics.unprotectedUrbanTileCount} ô chưa có cống)
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-quick-drainage-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  soundEngine.playClick();
+                  onQuickSelectDrainage();
+                }}
+                className="rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 px-1.5 py-0.5 text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
+              >
+                Xây Cống Ngay
+              </button>
+            </div>
+          )}
+
           {warnings.length > 0 && (
             <div
               data-testid="hud-warning-pill"
@@ -439,7 +595,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
               tabIndex={-1}
               data-testid="hud-day-tick-selector"
               aria-expanded={timeMenuOpen}
-              title="Thời gian: Tạm dừng / 1x / 2x / +1 Ngày / +1 Tháng"
+              title="Thời gian: Tạm dừng / 1x (6s/N) / Chậm (120s/N) / +1 Ngày / +1 Tháng"
               onClick={(e) => {
                 e.stopPropagation();
                 e.currentTarget.blur();
@@ -448,7 +604,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
               }}
               className={`${toolbarBtnBase} bg-slate-900/90 hover:bg-slate-800 border border-amber-400/50 font-mono text-amber-300 cursor-pointer`}
             >
-              ▶ {dayTickSeconds}s/N ▾
+              ▶ {dayTickSeconds >= 120 ? 'Chậm (120s/N)' : `${dayTickSeconds}s/N`} ▾
             </button>
 
             {timeMenuOpen && (
@@ -457,7 +613,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                 role="menu"
                 aria-label="Điều khiển thời gian"
                 style={{ '--mobile-menu-top': `${mobileMenuTop}px` } as React.CSSProperties}
-                className="fixed left-3 sm:left-auto sm:right-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-auto lg:right-0 lg:top-full lg:mt-1 z-[1300] w-[190px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
+                className="fixed left-3 sm:left-auto sm:right-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-auto lg:right-0 lg:top-full lg:mt-1 z-[1300] w-[198px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/60 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
               >
                 <button
                   type="button"
@@ -475,8 +631,8 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   )}
                 </button>
                 {[
-                  { label: '1x', ms: 6000, hint: '6s/N' },
-                  { label: '2x', ms: 3000, hint: '3s/N' },
+                  { label: '1x', display: '1x', ms: 6000, hint: '6s/N' },
+                  { label: 'slow', display: 'Chậm', ms: 120000, hint: '120s/N' },
                 ].map((speed) => {
                   const active =
                     (gameState.dayTickIntervalMs || 6000) === speed.ms;
@@ -497,7 +653,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                           : 'bg-slate-900/70 hover:bg-slate-800 text-slate-200'
                       }`}
                     >
-                      <span>{speed.label}</span>
+                      <span>{speed.display}</span>
                       <span className="text-[10px] opacity-80">{speed.hint}</span>
                     </button>
                   );

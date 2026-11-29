@@ -2946,6 +2946,311 @@ export function buildTileStructureGroup(
     watchTower.position.set(0.85 * s, 1.4 * s, -0.45 * s);
     watchTower.castShadow = true;
     group.add(watchTower);
+  } else if (type === 'park') {
+    group.add(getContactShadowMesh(2.0 * s));
+    const lawn = new THREE.Mesh(
+      getCachedGeometry('park_lawn_pad', () =>
+        new THREE.BoxGeometry(3.75 * s, 0.08 * s, 3.75 * s)
+      ),
+      getMat(0x22c55e, 0.86, 0.04)
+    );
+    lawn.position.set(0, 0.04 * s, 0);
+    lawn.receiveShadow = true;
+    group.add(lawn);
+
+    const pathMat = getMat(0xd6d3d1, 0.78, 0.08);
+    const pathNS = new THREE.Mesh(
+      getCachedGeometry('park_path_ns', () =>
+        new THREE.BoxGeometry(0.62 * s, 0.095 * s, 3.68 * s)
+      ),
+      pathMat
+    );
+    pathNS.position.set(0, 0.05 * s, 0);
+    group.add(pathNS);
+
+    const pathWE = new THREE.Mesh(
+      getCachedGeometry('park_path_we', () =>
+        new THREE.BoxGeometry(3.68 * s, 0.095 * s, 0.62 * s)
+      ),
+      pathMat
+    );
+    pathWE.position.set(0, 0.05 * s, 0);
+    group.add(pathWE);
+
+    // Đài phun nước trung tâm
+    const fountainRim = new THREE.Mesh(
+      getCachedGeometry('park_fountain_rim', () =>
+        new THREE.CylinderGeometry(0.76 * s, 0.84 * s, 0.24 * s, 16)
+      ),
+      getMat(0xe2e8f0, 0.55, 0.15)
+    );
+    fountainRim.position.set(0, 0.14 * s, 0);
+    fountainRim.castShadow = true;
+    group.add(fountainRim);
+
+    const fountainWater = new THREE.Mesh(
+      getCachedGeometry('park_fountain_water', () =>
+        new THREE.CylinderGeometry(0.62 * s, 0.62 * s, 0.26 * s, 16)
+      ),
+      getMat(0x38bdf8, 0.14, 0.72)
+    );
+    fountainWater.position.set(0, 0.15 * s, 0);
+    group.add(fountainWater);
+
+    const fountainPillar = new THREE.Mesh(
+      getCachedGeometry('park_fountain_pillar', () =>
+        new THREE.CylinderGeometry(0.12 * s, 0.18 * s, 0.56 * s, 10)
+      ),
+      getMat(0xf8fafc, 0.42, 0.25)
+    );
+    fountainPillar.position.set(0, 0.42 * s, 0);
+    group.add(fountainPillar);
+
+    // Cây xanh tán tròn nhiều tầng & ghế đá công viên
+    const parkTrees: [number, number, number][] = [
+      [-1.18 * s, -1.15 * s, 1.05],
+      [1.18 * s, -1.12 * s, 0.92],
+      [-1.15 * s, 1.15 * s, 0.95],
+      [1.15 * s, 1.18 * s, 1.0],
+    ];
+    parkTrees.forEach(([tx, tz, sc], idx) => {
+      addRoundedCanopyTree(group, tx, tz, s, sc, tile.x + tile.z + idx);
+    });
+
+    const benchGeo = getCachedGeometry('park_bench', () =>
+      new THREE.BoxGeometry(0.55 * s, 0.14 * s, 0.2 * s)
+    );
+    const benchMat = getMat(0x92400e, 0.75, 0.08);
+    for (const [bx, bz] of [
+      [0.85 * s, 0.44 * s],
+      [-0.85 * s, -0.44 * s],
+    ]) {
+      const bench = new THREE.Mesh(benchGeo, benchMat);
+      bench.position.set(bx, 0.14 * s, bz);
+      group.add(bench);
+    }
+  } else if (type === 'clinic') {
+    group.add(getContactShadowMesh(1.95 * s));
+    const baseApron = new THREE.Mesh(
+      getCachedGeometry('clinic_apron', () =>
+        new THREE.BoxGeometry(3.5 * s, 0.08 * s, 3.5 * s)
+      ),
+      getMat(0xcbd5e1, 0.8, 0.1)
+    );
+    baseApron.position.set(0, 0.04 * s, 0);
+    baseApron.receiveShadow = true;
+    group.add(baseApron);
+
+    const mainBody = new THREE.Mesh(
+      new THREE.BoxGeometry(2.65 * s, 1.55 * s, 2.05 * s),
+      getMat(0xf8fafc, 0.48, 0.15)
+    );
+    mainBody.position.set(0, 0.85 * s, -0.25 * s);
+    mainBody.castShadow = true;
+    mainBody.receiveShadow = true;
+    group.add(mainBody);
+
+    const trimBand = new THREE.Mesh(
+      new THREE.BoxGeometry(2.72 * s, 0.24 * s, 2.12 * s),
+      getMat(0x0284c7, 0.32, 0.35)
+    );
+    trimBand.position.set(0, 1.54 * s, -0.25 * s);
+    group.add(trimBand);
+
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(1.45 * s, 0.14 * s, 0.85 * s),
+      getMat(0x38bdf8, 0.35, 0.45)
+    );
+    canopy.position.set(0, 0.88 * s, 1.08 * s);
+    canopy.castShadow = true;
+    group.add(canopy);
+
+    const winBand = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2 * s, 0.38 * s, 2.1 * s),
+      getWarmNightWindowMaterial()
+    );
+    winBand.position.set(0, 1.12 * s, -0.25 * s);
+    group.add(winBand);
+
+    const crossMat = getMat(0xef4444, 0.25, 0.2, 0xef4444, 0.72);
+    const crossH = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68 * s, 0.2 * s, 0.14 * s),
+      crossMat
+    );
+    crossH.position.set(0, 1.98 * s, 0.45 * s);
+    group.add(crossH);
+
+    const crossV = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2 * s, 0.68 * s, 0.14 * s),
+      crossMat
+    );
+    crossV.position.set(0, 1.98 * s, 0.45 * s);
+    group.add(crossV);
+
+    // Xe cấp cứu đỗ trước sân trạm y tế
+    const ambBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46 * s, 0.3 * s, 0.78 * s),
+      getMat(0xffffff, 0.28, 0.35)
+    );
+    ambBody.position.set(1.05 * s, 0.24 * s, 1.05 * s);
+    ambBody.castShadow = true;
+    group.add(ambBody);
+  } else if (type === 'community') {
+    group.add(getContactShadowMesh(2.0 * s));
+    const redRoofMat = getRedTileRoofMat(maxAnisotropy);
+    const courtyard = new THREE.Mesh(
+      getCachedGeometry('community_courtyard', () =>
+        new THREE.BoxGeometry(3.6 * s, 0.08 * s, 3.6 * s)
+      ),
+      getMat(0xd6d3d1, 0.82, 0.08)
+    );
+    courtyard.position.set(0, 0.04 * s, 0);
+    courtyard.receiveShadow = true;
+    group.add(courtyard);
+
+    const hall = new THREE.Mesh(
+      new THREE.BoxGeometry(2.95 * s, 1.38 * s, 1.85 * s),
+      getMat(0xfef08a, 0.68, 0.08)
+    );
+    hall.position.set(0, 0.75 * s, -0.45 * s);
+    hall.castShadow = true;
+    hall.receiveShadow = true;
+    group.add(hall);
+
+    const roof = new THREE.Mesh(
+      new THREE.ConeGeometry(2.18 * s, 0.68 * s, 4),
+      redRoofMat
+    );
+    roof.rotation.y = Math.PI / 4;
+    roof.scale.set(1.08, 1, 0.72);
+    roof.position.set(0, 1.76 * s, -0.45 * s);
+    roof.castShadow = true;
+    group.add(roof);
+
+    const hallWindows = new THREE.Mesh(
+      new THREE.BoxGeometry(2.35 * s, 0.46 * s, 1.9 * s),
+      getWarmNightWindowMaterial()
+    );
+    hallWindows.position.set(0, 0.78 * s, -0.45 * s);
+    group.add(hallWindows);
+
+    // Hàng cột hiên Nhà Văn hóa
+    const colGeo = getCachedGeometry('community_pillar', () =>
+      new THREE.CylinderGeometry(0.08 * s, 0.09 * s, 1.25 * s, 8)
+    );
+    const colMat = getMat(0xb91c1c, 0.55, 0.15);
+    for (const cx of [-1.15 * s, -0.4 * s, 0.4 * s, 1.15 * s]) {
+      const col = new THREE.Mesh(colGeo, colMat);
+      col.position.set(cx, 0.68 * s, 0.55 * s);
+      group.add(col);
+    }
+
+    // Cột cờ sân Nhà Văn hóa
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035 * s, 0.05 * s, 2.3 * s, 8),
+      getMat(0xe2e8f0, 0.22, 0.85)
+    );
+    pole.position.set(-1.25 * s, 1.15 * s, 1.28 * s);
+    group.add(pole);
+
+    const flag = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55 * s, 0.36 * s, 0.04 * s),
+      getMat(0xef4444, 0.42, 0.08, 0xdc2626, 0.3)
+    );
+    flag.position.set(-0.98 * s, 2.1 * s, 1.28 * s);
+    group.add(flag);
+  } else if (type === 'infra_train_station') {
+    group.add(getContactShadowMesh(2.15 * s));
+    const platformApron = new THREE.Mesh(
+      getCachedGeometry('train_station_apron', () =>
+        new THREE.BoxGeometry(3.85 * s, 0.14 * s, 3.85 * s)
+      ),
+      getMat(0x475569, 0.8, 0.18)
+    );
+    platformApron.position.set(0, 0.07 * s, 0);
+    platformApron.receiveShadow = true;
+    group.add(platformApron);
+
+    // Hai tuyến ray thép + tà vẹt gỗ chạy dọc ke ga
+    const railMat = getMat(0xcbd5e1, 0.22, 0.9);
+    const sleeperMat = getMat(0x78350f, 0.85, 0.06);
+    for (let i = -3; i <= 3; i++) {
+      const sleeper = new THREE.Mesh(
+        getCachedGeometry('train_sleeper', () =>
+          new THREE.BoxGeometry(0.18 * s, 0.05 * s, 1.28 * s)
+        ),
+        sleeperMat
+      );
+      sleeper.position.set(i * 0.52 * s, 0.16 * s, 0.95 * s);
+      group.add(sleeper);
+    }
+    for (const rz of [0.65 * s, 1.25 * s]) {
+      const rail = new THREE.Mesh(
+        getCachedGeometry('train_rail_bar', () =>
+          new THREE.BoxGeometry(3.82 * s, 0.08 * s, 0.07 * s)
+        ),
+        railMat
+      );
+      rail.position.set(0, 0.2 * s, rz);
+      group.add(rail);
+    }
+
+    // Nhà ga bán vé chính + dải cửa sổ sáng
+    const stationHall = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2 * s, 1.55 * s, 1.55 * s),
+      getMat(0xf1f5f9, 0.42, 0.25)
+    );
+    stationHall.position.set(0, 0.88 * s, -0.78 * s);
+    stationHall.castShadow = true;
+    stationHall.receiveShadow = true;
+    group.add(stationHall);
+
+    const hallGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(2.7 * s, 0.65 * s, 1.62 * s),
+      getHighriseFacadeMaterial('com_mall', maxAnisotropy)
+    );
+    hallGlass.position.set(0, 0.92 * s, -0.78 * s);
+    group.add(hallGlass);
+
+    // Mái vòm thép-kính cong phủ ke ga
+    const archRoof = new THREE.Mesh(
+      getCachedGeometry('train_arch_roof', () => {
+        const g = new THREE.CylinderGeometry(
+          1.35 * s,
+          1.35 * s,
+          3.45 * s,
+          16,
+          1,
+          false,
+          0,
+          Math.PI
+        );
+        g.rotateZ(Math.PI / 2);
+        return g;
+      }),
+      getMat(0x0284c7, 0.2, 0.62)
+    );
+    archRoof.scale.set(1, 0.55, 1.15);
+    archRoof.position.set(0, 1.68 * s, -0.1 * s);
+    archRoof.castShadow = true;
+    group.add(archRoof);
+
+    // Tháp đồng hồ & đèn tín hiệu giao thương liên vùng
+    const clockTower = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62 * s, 2.85 * s, 0.62 * s),
+      getMat(0x1e293b, 0.35, 0.55)
+    );
+    clockTower.position.set(-1.38 * s, 1.5 * s, -1.18 * s);
+    clockTower.castShadow = true;
+    group.add(clockTower);
+
+    const clockSignal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22 * s, 0.22 * s, 0.66 * s, 12),
+      getMat(0xf59e0b, 0.2, 0.3, 0xf59e0b, 0.9)
+    );
+    clockSignal.rotation.x = Math.PI / 2;
+    clockSignal.position.set(-1.38 * s, 2.58 * s, -1.18 * s);
+    group.add(clockSignal);
   } else if (type === 'util_power_water') {
     group.add(getContactShadowMesh(2.0 * s));
     const isUpgraded = Boolean(tile.isUpgraded);
@@ -3387,12 +3692,32 @@ export function buildTileStructureGroup(
   }
 
   if (tile.hasDrainage && type !== 'river_water') {
+    const isUpgradedCulvert = Boolean(tile.isDrainageUpgraded);
     const grate = new THREE.Mesh(
       new THREE.CylinderGeometry(0.24 * s, 0.24 * s, 0.08 * s, 10),
-      getMat(0x06b6d4, 0.25, 0.8, 0x06b6d4, 0.35)
+      getMat(
+        isUpgradedCulvert ? 0x14b8a6 : 0x06b6d4,
+        0.25,
+        0.8,
+        isUpgradedCulvert ? 0x14b8a6 : 0x06b6d4,
+        isUpgradedCulvert ? 0.65 : 0.35
+      )
     );
     grate.position.set(-1.5 * s, 0.12 * s, 1.5 * s);
     group.add(grate);
+
+    if (isUpgradedCulvert) {
+      const tealCollar = new THREE.Mesh(
+        getCachedGeometry('culvert_lv2_teal_collar', () => {
+          const t = new THREE.TorusGeometry(0.32 * s, 0.055 * s, 8, 16);
+          t.rotateX(Math.PI / 2);
+          return t;
+        }),
+        getMat(0x2dd4bf, 0.18, 0.45, 0x14b8a6, 0.85)
+      );
+      tealCollar.position.set(-1.5 * s, 0.15 * s, 1.5 * s);
+      group.add(tealCollar);
+    }
   }
 
   if (tile.disputeTurns > 0) {

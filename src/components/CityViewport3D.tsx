@@ -29,6 +29,8 @@ import {
   canRoadsConnect,
   detectGhostCollision,
   detectRoadProximitySnap,
+  evaluatePlacementStatus,
+  getCulvertCoveredTiles,
   getRoadConnections,
   GRID_SIZE,
   isBuiltStructure,
@@ -197,6 +199,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   }, [
     gameState.grid,
     gameState.season,
+    gameState.activeRegion.rx,
+    gameState.activeRegion.rz,
     gameState.metrics.utilityLoadPercent,
     Math.floor((gameState.metrics.population || 0) / 250),
     gameState.policies.transitLevel,
@@ -826,21 +830,21 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     );
     floodBeaconFrameGeo.rotateX(-Math.PI / 2);
     floodBeaconFrameGeo.rotateY(Math.PI / 4);
-    const floodBeaconDiamondGeo = new THREE.OctahedronGeometry(0.28, 0);
-    const floodBeaconHaloGeo = new THREE.RingGeometry(0.24, 0.36, 16);
+    const floodBeaconDiamondGeo = new THREE.OctahedronGeometry(0.36, 0);
+    const floodBeaconHaloGeo = new THREE.RingGeometry(0.32, 0.48, 16);
     floodBeaconHaloGeo.rotateX(-Math.PI / 2);
     const floodBeaconFrameMat = new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
+      color: 0x0ea5e9,
       transparent: true,
       opacity: 0.92,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const floodBeaconDiamondMat = new THREE.MeshStandardMaterial({
-      color: 0xf43f5e,
-      emissive: 0xef4444,
-      emissiveIntensity: 1.45,
-      roughness: 0.2,
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.55,
+      roughness: 0.18,
       metalness: 0.25,
     });
     const floodBeaconHaloMat = new THREE.MeshBasicMaterial({
@@ -1024,6 +1028,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           : Math.min(window.devicePixelRatio, 1.5)
       );
       reflectiveWater.visible = isHigh;
+      scene.fog = isHigh ? sceneFog : null;
       renderer.shadowMap.enabled = !isSoftwareGl && isHigh;
       keyLight.castShadow = !isSoftwareGl && isHigh;
       if (sceneRebuildRef.current) {
@@ -1066,6 +1071,90 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     roadSnapPreviewGroup.visible = false;
     scene.add(roadSnapPreviewGroup);
 
+    // Pooled InstancedMesh (max 7 ô) tô sáng vùng phủ sóng cống 1+6 ô (MDP-01)
+    const culvertCovGeo = new THREE.PlaneGeometry(
+      TILE_WORLD_SIZE * 0.92,
+      TILE_WORLD_SIZE * 0.92
+    );
+    culvertCovGeo.rotateX(-Math.PI / 2);
+    const culvertCovMat = new THREE.MeshBasicMaterial({
+      color: 0x14b8a6,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const culvertCovMesh = new THREE.InstancedMesh(culvertCovGeo, culvertCovMat, 7);
+    culvertCovMesh.count = 0;
+    culvertCovMesh.visible = false;
+    culvertCovMesh.frustumCulled = false;
+    culvertCovMesh.renderOrder = 8;
+    scene.add(culvertCovMesh);
+
+    const _identityQuat = new THREE.Quaternion();
+    const updateCulvertCoverageHighlight = (
+      hoverTile: { x: number; z: number } | null
+    ) => {
+      const st = stateRef.current;
+      if (st.mode !== 'playing') {
+        culvertCovMesh.count = 0;
+        culvertCovMesh.visible = false;
+        container.dataset.culvertCoverageCount = '0';
+        return;
+      }
+
+      let targetTiles: { x: number; z: number }[] = [];
+      const hTile = hoverTile ? st.grid[hoverTile.z]?.[hoverTile.x] : null;
+      const selTile = st.selectedTile
+        ? st.grid[st.selectedTile.z]?.[st.selectedTile.x]
+        : null;
+
+      if (hoverTile && hTile?.hasDrainage) {
+        targetTiles = getCulvertCoveredTiles(
+          st.grid,
+          hoverTile.x,
+          hoverTile.z,
+          !hTile.isDrainageUpgraded
+        );
+      } else if (hoverTile && st.selectedTool === 'sub_drainage' && hTile && hTile.type !== 'river_water') {
+        targetTiles = [{ x: hoverTile.x, z: hoverTile.z }];
+      } else if (st.selectedTile && selTile?.hasDrainage) {
+        targetTiles = getCulvertCoveredTiles(
+          st.grid,
+          st.selectedTile.x,
+          st.selectedTile.z,
+          !selTile.isDrainageUpgraded
+        );
+      }
+
+      const count = Math.min(7, targetTiles.length);
+      if (count === 0) {
+        culvertCovMesh.count = 0;
+        culvertCovMesh.visible = false;
+        container.dataset.culvertCoverageCount = '0';
+        return;
+      }
+
+      for (let i = 0; i < count; i++) {
+        const pt = targetTiles[i];
+        const baseMesh = tileBaseMeshes[pt.z]?.[pt.x];
+        const y = baseMesh ? baseMesh.position.y + 0.21 : 0.035;
+        const wx = pt.x * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+        const wz = pt.z * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+        _scratchVec3.set(wx, y, wz);
+        _scratchScale.set(1, 1, 1);
+        _scratchMat4.compose(_scratchVec3, _identityQuat, _scratchScale);
+        culvertCovMesh.setMatrixAt(i, _scratchMat4);
+      }
+      culvertCovMesh.count = count;
+      culvertCovMesh.instanceMatrix.needsUpdate = true;
+      culvertCovMesh.visible = true;
+      container.dataset.culvertCoverageCount = String(count);
+    };
+
     // Nhóm đường cung ánh sáng luồng cung ứng nguyên liệu (bán kính 5 ô cho Chợ, Xưởng Thực Phẩm, FDI)
     const supplyArcGroup = new THREE.Group();
     scene.add(supplyArcGroup);
@@ -1103,6 +1192,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       grid: TileData[][],
       selectedTile: { x: number; z: number } | null
     ) => {
+      updateCulvertCoverageHighlight(lastHoveredGridTile);
       clearSupplyArcGroup();
       if (!selectedTile) {
         container.dataset.supplyArcCount = '0';
@@ -1245,6 +1335,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     let previewToolId: TileType | ToolId | null = null;
     let previewIsValid = false;
     let previewIsColliding = false;
+    let previewStatusLevel: 'optimal' | 'warning' | 'blocked' = 'optimal';
     const gridIntersectionPoint = new THREE.Vector3();
     let lastHoveredGridTile: { x: number; z: number } | null = null;
 
@@ -1255,10 +1346,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       container.dataset.ghostValid = isVis && previewIsValid ? 'true' : 'false';
       container.dataset.ghostColliding =
         isVis && previewIsColliding ? 'true' : 'false';
+      container.dataset.placementStatus = isVis ? previewStatusLevel : 'none';
       container.dataset.ghostColor = !isVis
         ? 'none'
         : previewIsColliding
         ? 'vibrant-red'
+        : previewStatusLevel === 'warning'
+        ? 'amber'
         : previewIsValid
         ? 'green'
         : 'red';
@@ -1279,6 +1373,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       previewToolId = null;
       previewIsValid = false;
       previewIsColliding = false;
+      previewStatusLevel = 'optimal';
       (hoverReticle.material as THREE.MeshBasicMaterial).color.setHex(0xfacc15);
       syncGhostDataset();
     };
@@ -1326,16 +1421,18 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     const tintGhostPreview = (
       group: THREE.Group,
-      isValid: boolean,
+      statusLevel: 'optimal' | 'warning' | 'blocked',
       isColliding: boolean
     ) => {
       const reticleMat = hoverReticle.material as THREE.MeshBasicMaterial;
       if (isColliding) {
         reticleMat.color.setHex(0xff1744);
-      } else if (isValid) {
+      } else if (statusLevel === 'optimal') {
         reticleMat.color.setHex(0x22c55e);
+      } else if (statusLevel === 'warning') {
+        reticleMat.color.setHex(0xf59e0b);
       } else {
-        reticleMat.color.setHex(0xfacc15);
+        reticleMat.color.setHex(0xef4444);
       }
 
       group.traverse((child) => {
@@ -1359,8 +1456,18 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
               mat.emissiveIntensity = 0.92;
             }
           } else {
-            const tintColor = isValid ? 0x22c55e : 0xef4444;
-            const emissiveHex = isValid ? 0x16a34a : 0xdc2626;
+            const tintColor =
+              statusLevel === 'optimal'
+                ? 0x22c55e
+                : statusLevel === 'warning'
+                ? 0xf59e0b
+                : 0xef4444;
+            const emissiveHex =
+              statusLevel === 'optimal'
+                ? 0x16a34a
+                : statusLevel === 'warning'
+                ? 0xd97706
+                : 0xdc2626;
             mat.opacity = 0.5;
             if (mat.color) {
               const baseHex =
@@ -1383,13 +1490,14 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const ensureGhostPreviewMesh = (
       toolId: TileType,
       roadConn: RoadConnections,
-      isValid: boolean,
+      statusLevel: 'optimal' | 'warning' | 'blocked',
       isColliding: boolean
     ): THREE.Group => {
       if (previewMesh && previewToolId === toolId) {
-        previewIsValid = isValid;
+        previewStatusLevel = statusLevel;
+        previewIsValid = statusLevel !== 'blocked';
         previewIsColliding = isColliding;
-        tintGhostPreview(previewMesh, isValid, isColliding);
+        tintGhostPreview(previewMesh, statusLevel, isColliding);
         return previewMesh;
       }
 
@@ -1460,9 +1568,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
       previewMesh = builtClone;
       previewToolId = toolId;
-      previewIsValid = isValid;
+      previewStatusLevel = statusLevel;
+      previewIsValid = statusLevel !== 'blocked';
       previewIsColliding = isColliding;
-      tintGhostPreview(previewMesh, isValid, isColliding);
+      tintGhostPreview(previewMesh, statusLevel, isColliding);
       scene.add(previewMesh);
       return previewMesh;
     };
@@ -1481,6 +1590,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         tool,
         false
       );
+      const placementStatus = evaluatePlacementStatus(
+        stateRef.current,
+        hit.x,
+        hit.z,
+        tool,
+        false
+      );
       if (ghostCheck.isGhostBuilding) {
         const roadConn = getRoadConnections(
           stateRef.current.grid,
@@ -1491,7 +1607,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         const ghost = ensureGhostPreviewMesh(
           tool as TileType,
           roadConn,
-          ghostCheck.allowed,
+          placementStatus.level,
           ghostCheck.isColliding
         );
         ghost.position.copy(gridIntersectionPoint);
@@ -1502,12 +1618,24 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           ghost.position.y = gridIntersectionPoint.y + 0.06;
         }
         previewIsColliding = has3DCollision;
+        previewStatusLevel = has3DCollision ? 'blocked' : placementStatus.level;
         previewIsValid = ghostCheck.allowed && !has3DCollision;
-        tintGhostPreview(ghost, previewIsValid, previewIsColliding);
+        tintGhostPreview(ghost, previewStatusLevel, previewIsColliding);
         ghost.visible = true;
         syncGhostDataset();
       } else {
         disposeGhostPreview();
+        const reticleMat = hoverReticle.material as THREE.MeshBasicMaterial;
+        if (tool !== 'inspect') {
+          reticleMat.color.setHex(
+            placementStatus.level === 'optimal'
+              ? 0x22c55e
+              : placementStatus.level === 'warning'
+              ? 0xf59e0b
+              : 0xef4444
+          );
+          container.dataset.placementStatus = placementStatus.level;
+        }
       }
     };
 
@@ -1548,8 +1676,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     // =========================================================================
     // 3D SEASONAL WEATHER SYSTEMS (Monsoon Rain · Dry Heat Shimmer · High Tide Ripples)
     // =========================================================================
-    // 1. Mùa Mưa Bão (monsoon): 180 vệt mưa xiên nhẹ (THREE.LineSegments)
-    const RAIN_DROP_COUNT = 180;
+    // 1. Mùa Mưa Bão (monsoon): 84 vệt mưa xiên nhẹ (THREE.LineSegments) — chỉ hiện ở chế độ Tả thực ('high')
+    const RAIN_DROP_COUNT = 84;
     const rainPositions = new Float32Array(RAIN_DROP_COUNT * 6);
     const rainMeta = Array.from({ length: RAIN_DROP_COUNT }, (_, i) => {
       const rx = ((i * 37) % 100) / 100 * (halfBoard * 2.2) - halfBoard * 1.1;
@@ -2128,11 +2256,18 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
               }${bridgeCtx.eastBridge ? bridgeCtx.eastBridgeDeckY : 0}`
             : '';
           const tileKey = `${x},${z}`;
-          const tileSig = `${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
+          const activeRegKey = `${stateRef.current.activeRegion.rx},${stateRef.current.activeRegion.rz}`;
+          const isMediumOrTouchQuality =
+            isTouch || graphicQualityRef.current === 'medium';
+          const tileSig = `rg:${activeRegKey}|qm:${
+            isMediumOrTouchQuality ? 1 : 0
+          }|${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
             tile.isUpgraded ? 1 : 0
           }|fb:${tile.isFlagBoulevard ? 1 : 0}|${tile.isFlooded ? 1 : 0}|${
             tile.hasDrainage ? 1 : 0
-          }|${tile.isReservedPublicLand ? 1 : 0}|${
+          }|du:${tile.isDrainageUpgraded ? 1 : 0}|${
+            tile.isReservedPublicLand ? 1 : 0
+          }|${
             activeHeatmap === 'land_value' ? tile.landValue.toFixed(1) : ''
           }|${tile.constructionRemainingDays}|${tile.constructionTotalDays}|${
             tile.sidewalkVendors ? 1 : 0
@@ -2188,10 +2323,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             }
           }
 
-          // Chỉ hiện lớp nước ngập khi tile.isFlooded === true trên các ô đất liền
+          // Chỉ hiện lớp nước ngập phẳng ở chế độ Tả thực ('high'); chế độ 'medium' dùng Beacon 3D nhẹ hơn
           const isTileFlooded = Boolean(tile.isFlooded) && !isRiverBed;
           floodWaterMeshes[z][x].position.y = baseMesh.position.y + 0.185;
-          floodWaterMeshes[z][x].visible = isTileFlooded;
+          floodWaterMeshes[z][x].visible = isTileFlooded && !isMediumOrTouchQuality;
 
           // Khung viền & cọc mốc Quỹ Đất Công (cyan 0x06b6d4)
           const markerGroup = reservedMarkerGroups[z][x];
@@ -2247,7 +2382,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
                 buildingTop = Math.max(buildingTop, _scratchStructBox.max.y);
               }
             }
-            const beaconBaseY = buildingTop + 0.7;
+            const beaconBaseY = buildingTop + 0.95;
             const ud = fBeaconGroup.userData as {
               frame: THREE.Mesh;
               diamond: THREE.Mesh;
@@ -2491,6 +2626,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         hoverReticle.visible = isFreePanMode ? hasBuilding : true;
 
         updateGhostAtGridTile(hit, tool);
+        updateCulvertCoverageHighlight(hit);
 
         if (
           !isFreePanMode &&
@@ -2528,6 +2664,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         lastHoveredGridTile = null;
         hoverReticle.visible = false;
         roadSnapPreviewGroup.visible = false;
+        updateCulvertCoverageHighlight(null);
         if (previewMesh) {
           previewMesh.visible = false;
           syncGhostDataset();
@@ -2864,6 +3001,14 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         keyIntensity *= 0.78;
       }
 
+      // GFX-02: Điều biến ánh sáng mặt trăng theo chu kỳ 30 ngày trong tháng khi về đêm
+      if (nightFactor > 0.1) {
+        const dom = Math.max(1, Math.min(30, stateRef.current.day || 1));
+        const lunarCycleRatio = 0.5 - 0.5 * Math.cos((dom / 30) * Math.PI * 2);
+        keyIntensity += nightFactor * lunarCycleRatio * 0.08;
+        rimIntensity += nightFactor * lunarCycleRatio * 0.04;
+      }
+
       const sunRadius = 52;
       keyLight.position.set(
         Math.cos(sunAngle) * sunRadius,
@@ -2997,6 +3142,14 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           halfBoard +
           TILE_WORLD_SIZE / 2;
         selectedReticle.position.set(sx, 0.15, sz);
+        const isFocusedSelected =
+          focusedTileCoordsRef.current &&
+          focusedTileCoordsRef.current.x === currentState.selectedTile.x &&
+          focusedTileCoordsRef.current.z === currentState.selectedTile.z;
+        const pulseScale = isFocusedSelected
+          ? 1.05 + Math.sin(weatherAnimClock * 5) * 0.12
+          : 1.0;
+        selectedReticle.scale.set(pulseScale, pulseScale, 1);
         selectedReticle.visible = true;
       } else {
         selectedReticle.visible = false;
@@ -3267,7 +3420,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       // Cập nhật hiệu ứng thời tiết 3D theo mùa (Monsoon Rain · Dry Heat Haze · High Tide Water Ripples)
       weatherAnimClock += dt;
       const activeSeason = currentState.season;
-      monsoonRainLines.visible = activeSeason === 'monsoon';
+      const isHighQualityRender = !isTouch && graphicQualityRef.current === 'high';
+      monsoonRainLines.visible = activeSeason === 'monsoon' && isHighQualityRender;
       dryHeatPoints.visible = activeSeason === 'dry';
       highTideRippleGroup.visible = activeSeason === 'high_tide';
       if (container) {
@@ -3280,7 +3434,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             : 'dry-heat-haze';
       }
 
-      if (activeSeason === 'monsoon') {
+      if (activeSeason === 'monsoon' && isHighQualityRender) {
         const posAttr = rainGeo.getAttribute('position') as THREE.BufferAttribute;
         for (let i = 0; i < RAIN_DROP_COUNT; i++) {
           const rm = rainMeta[i];
@@ -3515,6 +3669,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       reticleGeo.dispose();
       (hoverReticle.material as THREE.Material).dispose();
       (selectedReticle.material as THREE.Material).dispose();
+      culvertCovGeo.dispose();
+      culvertCovMat.dispose();
       particleGeo.dispose();
       particleMat.dispose();
       rainGeo.dispose();
