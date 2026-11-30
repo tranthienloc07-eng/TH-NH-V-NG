@@ -3,6 +3,8 @@ import { SeasonType, TileData, TileType } from './types';
 export interface ProductionVisualContext {
   season: SeasonType;
   utilityLoadPercent: number;
+  /** Item 6: true khi đang ở chế độ Tả thực (high) để bật chi tiết kiến trúc theo cấp đô thị. */
+  detailed?: boolean;
 }
 
 export type FactoryBeaconStatus = 'green' | 'amber' | 'red';

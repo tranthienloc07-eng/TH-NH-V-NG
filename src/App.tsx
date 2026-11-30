@@ -1445,7 +1445,7 @@ export default function App() {
   }, []);
 
   const handleCreateDeposit = useCallback(
-    (principal: number, termMonths: 3 | 6) => {
+    (principal: number, termMonths: 6 | 12) => {
       setGameState((prev) => {
         const res = createBankDeposit(prev, principal, termMonths);
         if (res.success) {

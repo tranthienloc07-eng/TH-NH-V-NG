@@ -20,7 +20,7 @@ interface BankModalProps {
   onTakeLoan: (amount: number, months: 6 | 12) => void;
   onRepayLoanEarly: (loanId: string) => void;
   onRestructureAllLoans?: () => void;
-  onCreateDeposit: (amount: number, months: 3 | 6) => void;
+  onCreateDeposit: (amount: number, months: 6 | 12) => void;
   onWithdrawDepositEarly: (depositId: string) => void;
   onSettleAndCloseDeposit?: (depositId: string) => void;
   onClaimDisasterReliefGrant?: () => void;
@@ -28,7 +28,7 @@ interface BankModalProps {
 }
 
 const LOAN_PACKAGES = [20, 50, 100] as const;
-const DEPOSIT_PACKAGES = [10, 30, 50] as const;
+const DEPOSIT_PACKAGES = [10, 300, 5000] as const;
 
 export const BankModal: React.FC<BankModalProps> = ({
   open,
@@ -44,7 +44,11 @@ export const BankModal: React.FC<BankModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'loan' | 'deposit'>('loan');
   const [selectedLoanMonths, setSelectedLoanMonths] = useState<6 | 12>(6);
-  const [selectedDepositMonths, setSelectedDepositMonths] = useState<3 | 6>(3);
+  const [selectedDepositMonths, setSelectedDepositMonths] = useState<6 | 12>(6);
+  const [withdrawConfirm, setWithdrawConfirm] = useState<{
+    id: string;
+    kind: 'early' | 'settle';
+  } | null>(null);
 
   if (!open) return null;
 
@@ -525,17 +529,6 @@ export const BankModal: React.FC<BankModalProps> = ({
                       <span className="text-[11px] text-slate-400">Kỳ hạn:</span>
                       <button
                         type="button"
-                        onClick={() => setSelectedDepositMonths(3)}
-                        className={`px-2.5 py-1 rounded text-[11px] font-bold border cursor-pointer ${
-                          selectedDepositMonths === 3
-                            ? 'bg-emerald-500 text-slate-950 border-emerald-300'
-                            : 'bg-slate-800 text-slate-200 border-slate-600 hover:bg-slate-700'
-                        }`}
-                      >
-                        3 tháng (+1,0%/th)
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => setSelectedDepositMonths(6)}
                         className={`px-2.5 py-1 rounded text-[11px] font-bold border cursor-pointer ${
                           selectedDepositMonths === 6
@@ -543,16 +536,27 @@ export const BankModal: React.FC<BankModalProps> = ({
                             : 'bg-slate-800 text-slate-200 border-slate-600 hover:bg-slate-700'
                         }`}
                       >
-                        6 tháng (+1,5%/th)
+                        6 Tháng (5,1% trọn kỳ)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDepositMonths(12)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-bold border cursor-pointer ${
+                          selectedDepositMonths === 12
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                            : 'bg-slate-800 text-slate-200 border-slate-600 hover:bg-slate-700'
+                        }`}
+                      >
+                        12 Tháng (8,1% trọn kỳ)
                       </button>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2">
                     {DEPOSIT_PACKAGES.map((amount) => {
-                      const rate = selectedDepositMonths === 6 ? 1.5 : 1.0;
-                      const maturityInterest =
-                        amount * (rate / 100) * selectedDepositMonths;
+                      const termRate =
+                        selectedDepositMonths === 12 ? 8.1 : 5.1;
+                      const maturityInterest = amount * (termRate / 100);
                       const canAfford =
                         !hasActiveLoans &&
                         !atDepositCap &&
@@ -564,10 +568,10 @@ export const BankModal: React.FC<BankModalProps> = ({
                         >
                           <div>
                             <div className="text-sm font-black font-mono text-emerald-300">
-                              {amount} Tỷ VNĐ
+                              {amount.toLocaleString('vi-VN')} Tỷ VNĐ
                             </div>
                             <div className="text-[11px] text-slate-300 mt-0.5">
-                              {selectedDepositMonths} tháng · +{rate}%/tháng
+                              {selectedDepositMonths} tháng · lãi trọn kỳ {termRate}%
                             </div>
                             <div className="text-[10px] text-emerald-400 mt-1">
                               Lãi đáo hạn: +{formatVnd(maturityInterest)}
@@ -606,12 +610,14 @@ export const BankModal: React.FC<BankModalProps> = ({
                   ) : (
                     <div className="space-y-2">
                       {deposits.map((dep) => {
-                        const elapsed = Math.max(
-                          0,
-                          dep.totalMonths - dep.remainingMonths
+                        const termRatePercent = Number(
+                          (dep.monthlyRatePercent * dep.totalMonths).toFixed(2)
                         );
-                        const earlyInterest = Number(
-                          (dep.amount * 0.001 * elapsed).toFixed(4)
+                        const earlyBonus = Number(
+                          (dep.amount * 0.001).toFixed(4)
+                        );
+                        const earlyPayout = Number(
+                          (dep.amount + earlyBonus).toFixed(4)
                         );
                         return (
                           <div
@@ -630,30 +636,84 @@ export const BankModal: React.FC<BankModalProps> = ({
                                 </span>
                               </div>
                               <div className="text-[11px] text-slate-400">
-                                Lãi suất +{dep.monthlyRatePercent}%/tháng · Còn{' '}
-                                {dep.remainingMonths}/{dep.totalMonths} tháng (Rút sớm nhận lãi 0,1%/th = +{formatVnd(earlyInterest)})
+                                Lãi suất trọn kỳ {termRatePercent}% ({dep.totalMonths} tháng) · Còn{' '}
+                                {dep.remainingMonths}/{dep.totalMonths} tháng
+                              </div>
+                              <div className="text-[10px] text-amber-300/90">
+                                Rút trước hạn chỉ nhận 0,1% vốn (+{formatVnd(earlyBonus)}) · Thực nhận {formatVnd(earlyPayout)}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                data-testid={`bank-withdraw-btn-${dep.id}`}
-                                onClick={() => onWithdrawDepositEarly(dep.id)}
-                                className="px-2.5 py-1.5 rounded text-xs font-bold bg-amber-600 hover:bg-amber-500 text-slate-950 border border-amber-400 cursor-pointer transition"
-                              >
-                                Rút trước hạn
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`bank-settle-close-btn-${dep.id}`}
-                                onClick={() =>
-                                  (onSettleAndCloseDeposit ??
-                                    onWithdrawDepositEarly)(dep.id)
-                                }
-                                className="px-2.5 py-1.5 rounded text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-emerald-300 cursor-pointer transition"
-                              >
-                                Tất toán và Đóng sổ
-                              </button>
+                              {withdrawConfirm?.id === dep.id ? (
+                                <div
+                                  data-testid={`bank-withdraw-confirm-box-${dep.id}`}
+                                  className="rounded-lg border border-amber-400/60 bg-amber-950/40 p-2 space-y-1.5"
+                                >
+                                  <div className="text-[10px] font-semibold text-amber-200 leading-snug max-w-[260px]">
+                                    Xác nhận tất toán sớm? Thực nhận{' '}
+                                    <span className="font-mono font-black">
+                                      {formatVnd(earlyPayout)}
+                                    </span>{' '}
+                                    (gốc + 0,1% vốn). Mất toàn bộ lãi kỳ hạn{' '}
+                                    {termRatePercent}%.
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      data-testid={`bank-withdraw-confirm-${dep.id}`}
+                                      onClick={() => {
+                                        if (withdrawConfirm.kind === 'settle') {
+                                          (onSettleAndCloseDeposit ??
+                                            onWithdrawDepositEarly)(dep.id);
+                                        } else {
+                                          onWithdrawDepositEarly(dep.id);
+                                        }
+                                        setWithdrawConfirm(null);
+                                      }}
+                                      className="px-2.5 py-1 rounded text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-300 cursor-pointer transition"
+                                    >
+                                      Xác nhận rút
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid={`bank-withdraw-cancel-${dep.id}`}
+                                      onClick={() => setWithdrawConfirm(null)}
+                                      className="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 cursor-pointer transition"
+                                    >
+                                      Hủy
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    data-testid={`bank-withdraw-btn-${dep.id}`}
+                                    onClick={() =>
+                                      setWithdrawConfirm({
+                                        id: dep.id,
+                                        kind: 'early',
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded text-xs font-bold bg-amber-600 hover:bg-amber-500 text-slate-950 border border-amber-400 cursor-pointer transition"
+                                  >
+                                    Rút trước hạn
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`bank-settle-close-btn-${dep.id}`}
+                                    onClick={() =>
+                                      setWithdrawConfirm({
+                                        id: dep.id,
+                                        kind: 'settle',
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-emerald-300 cursor-pointer transition"
+                                  >
+                                    Tất toán và Đóng sổ
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </div>
                         );

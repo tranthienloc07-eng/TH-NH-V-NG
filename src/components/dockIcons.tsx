@@ -188,7 +188,9 @@ export function renderMinimalistDockIcon(iconId: string): React.ReactNode {
     case 'clinic':
       return (
         <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 21V9l8-5 8 5v12H4zM12 10v6M9 13h6" />
+          <path d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-5h6v5" />
+          <circle cx="12" cy="10.5" r="1.7" />
+          <path d="M12 9.3v1.3l.9.6" />
         </svg>
       );
     case 'community':

@@ -141,16 +141,43 @@ export const EMERGENCY_DRAINAGE_OVERDRAFT = -1.5; // Thấu chi khẩn cấp h�
 // DeP-FN02, ECON-03 & MUP01-TRADE: Gói cứu trợ thiên tai, Đấu giá Đất Đỏ & Trần sổ tiết kiệm
 export const DISASTER_RELIEF_GRANT_BILLION = 2;
 export const MAX_SAVINGS_ACCOUNTS = 20;
-export const PRIVATE_AUCTION_BUILDING_POOL: TileType[] = [
-  'res_low',
-  'res_mid',
-  'res_high',
-  'com_market',
-  'com_mall',
-  'com_office',
-  'priv_school',
-  'priv_hospital',
+/**
+ * ECON-03 Rev.1: Hồ sơ công trình tư nhân có thể xuất hiện khi Đấu giá Đất Đỏ.
+ * `minCityLevel` giới hạn theo cấp đô thị của vùng; `requiredEducated` yêu cầu
+ * nguồn nhân lực Bằng cấp tối thiểu đang sẵn có trong vùng.
+ */
+export interface PrivateAuctionBuildingEntry {
+  type: TileType;
+  minCityLevel: CityLevel;
+  requiredEducated: number;
+}
+
+export const PRIVATE_AUCTION_BUILDING_POOL: PrivateAuctionBuildingEntry[] = [
+  // Level 1: Nhà ống / cửa hàng phổ thông
+  { type: 'res_low', minCityLevel: 1, requiredEducated: 0 },
+  { type: 'com_street', minCityLevel: 1, requiredEducated: 0 },
+  { type: 'com_market', minCityLevel: 1, requiredEducated: 0 },
+  // Level 2: Chung cư mini
+  { type: 'res_mid', minCityLevel: 2, requiredEducated: 0 },
+  // Level 3: Siêu thị / trường tư
+  { type: 'com_mall', minCityLevel: 3, requiredEducated: 6 },
+  { type: 'priv_school', minCityLevel: 3, requiredEducated: 6 },
+  // Level 4: Chung cư cao tầng / bệnh viện tư
+  { type: 'res_high', minCityLevel: 4, requiredEducated: 0 },
+  { type: 'priv_hospital', minCityLevel: 4, requiredEducated: 6 },
+  // Level 5: Văn phòng Tài chính
+  { type: 'com_office', minCityLevel: 5, requiredEducated: 8 },
 ];
+
+/** Tỷ lệ phân bổ cư dân theo 3 phân khúc nhà ở (Phổ thông / Trung cấp / Bằng cấp). */
+export const RESIDENTIAL_TIER_COMPOSITION: Record<
+  'res_low' | 'res_mid' | 'res_high',
+  LaborTierCounts
+> = {
+  res_low: { unskilled: 10, skilled: 2, educated: 0 },
+  res_mid: { unskilled: 6, skilled: 16, educated: 2 },
+  res_high: { unskilled: 6, skilled: 18, educated: 24 },
+};
 
 export interface BuildingSpecification {
   costBillion: number;            // Chi phí xây dựng (Tỷ VNĐ)
@@ -444,13 +471,13 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     baseGrossOutputBillion: 0,
     maintenanceBillion: 0.015,
   },
-  // Trạm Y tế phường (Lv.1): +10 An Sinh trong bán kính phục vụ
+  // BLD01: Bưu Điện & Dịch Vụ Công (giữ key lưu cũ `clinic`) — Lv.1, +6 An Sinh bán kính 4 ô & +2% PCI
   clinic: {
     costBillion: 1.8,
     constructionDays: 2,
     maxCapacity: 0,
     minimumWealthLevel: 'low',
-    requiredWorkers: { unskilled: 2, skilled: 4, educated: 2 },
+    requiredWorkers: { unskilled: 2, skilled: 2, educated: 0 },
     baseGrossOutputBillion: 0,
     maintenanceBillion: 0.08,
   },
@@ -820,16 +847,16 @@ export const TOOLS: ToolMetadata[] = [
   },
   {
     id: 'clinic',
-    name: 'Trạm Y Tế Phường (1,8 Tỷ · +10 An Sinh · 2 Ngày)',
-    shortName: 'Trạm Y Tế',
+    name: 'Bưu Điện & Dịch Vụ Công (1,8 Tỷ · +6 An Sinh · +2% PCI · 2 Ngày)',
+    shortName: 'Bưu Điện',
     category: 'infra',
     cost: BUILDING_SPECS.clinic.costBillion,
     constructionDays: BUILDING_SPECS.clinic.constructionDays,
     keyHint: '0',
-    roleClue: '8 Nhân sự · +10 An Sinh bán kính phục vụ · Mở khóa Lv.1',
+    roleClue: '4 Nhân sự (2 Phổ thông · 2 Trung cấp) · +6 An Sinh bán kính 4 ô · +2% PCI · Mở khóa Lv.1',
     prerequisiteLabel: 'Yêu cầu đặt sát cạnh Đường [F1 · 1-4]',
     description:
-      'Trạm Y tế cơ sở chăm sóc sức khỏe ban đầu cho người dân, cộng trực tiếp +10 điểm An Sinh trong bán kính phục vụ ngay từ Level 1.',
+      'Bưu Điện & Dịch Vụ Công phục vụ nhu cầu hành chính, bưu chính và dịch vụ công cho người dân, cộng +6 điểm An Sinh trong bán kính 4 ô và +2% chỉ số cạnh tranh PCI cho các hộ kinh doanh/cửa hàng thương mại xung quanh ngay từ Level 1.',
   },
   {
     id: 'community',
@@ -923,7 +950,7 @@ export const TILE_LABELS: Record<TileType, string> = {
   util_power_water: 'Công Trình Thủy Lợi & Điện Sạch',
   showbiz_stadium: 'Sân Vận Động & Nhà Hát Showbiz',
   park: 'Công Viên & Cây Xanh',
-  clinic: 'Trạm Y Tế Phường',
+  clinic: 'Bưu Điện & Dịch Vụ Công',
   community: 'Nhà Văn Hóa Phường',
   infra_train_station: 'Ga Tàu Liên Vùng',
   road_alley: 'Đường Đất / Hẻm Nhỏ',
@@ -963,7 +990,7 @@ export const DEFAULT_CUSTOM_NAME_PREFIX: Record<TileType, string> = {
   util_power_water: 'Nhà Máy Thủy Lợi & Điện',
   showbiz_stadium: 'Tổ Hợp Sân Vận Động Showbiz',
   park: 'Công Viên Cây Xanh',
-  clinic: 'Trạm Y Tế Phường',
+  clinic: 'Bưu Điện & Dịch Vụ Công',
   community: 'Nhà Văn Hóa Phường',
   infra_train_station: 'Ga Tàu Liên Vùng',
   gateway_port: 'Cảng Biển Quốc Tế',
@@ -1274,7 +1301,7 @@ export function getBuildingFinancialPreview(
   else if (tileType === 'pub_school') serviceLabel = '+Hạnh phúc & Giáo dục công';
   else if (tileType === 'pub_security') serviceLabel = '+An ninh & PCCC bán kính 5 ô';
   else if (tileType === 'park') serviceLabel = '+4 An Sinh cho cụm dân cư (2 ô)';
-  else if (tileType === 'clinic') serviceLabel = '+10 An Sinh trong bán kính phục vụ';
+  else if (tileType === 'clinic') serviceLabel = '+6 An Sinh & +2% PCI bán kính 4 ô';
   else if (tileType === 'community') serviceLabel = '+10 An Sinh trong bán kính phục vụ';
 
   return {
@@ -1555,7 +1582,7 @@ const NM01_NAME_POOLS: Partial<Record<TileType, { prefixes: string[]; suffixes: 
     suffixes: ['Thống Nhất', 'Tao Đàn', 'Bạch Đằng', 'Gia Định', 'Lê Văn Tám', 'Hòa Bình'],
   },
   clinic: {
-    prefixes: ['Trạm Y Tế', 'Phòng Khám Phường'],
+    prefixes: ['Bưu Điện', 'Bưu Cục Dịch Vụ Công'],
     suffixes: ['Bình An', 'An Hòa', 'Phú Thọ', 'Tân Định', 'Hòa Thuận', 'Sông Xanh'],
   },
   community: {
@@ -1818,6 +1845,24 @@ export function getPolicyUnlockRequirementLabel(
     return `Mở khóa ở Level 5 — ${spec.title} (${spec.minPopulation.toLocaleString('vi-VN')} dân & Quỹ ≥ ${spec.minTreasury} Tỷ)`;
   }
   return `Mở khóa ở Level ${reqLevel} — ${spec.title} (${spec.minPopulation.toLocaleString('vi-VN')} dân)`;
+}
+
+/** Biên độ Trợ cấp An sinh an toàn ở Level 2 (mở toàn dải 0%–100% từ Level 3+). */
+export const WELFARE_LV2_MIN = 30;
+export const WELFARE_LV2_MAX = 60;
+
+/**
+ * Giới hạn mức Trợ cấp An sinh theo cấp đô thị.
+ * - Level 2: chỉ cho phép trong biên độ an toàn 30%–60%.
+ * - Level 1 hoặc Level 3+: toàn dải 0%–100%.
+ */
+export function clampWelfareForCityLevel(
+  welfareLevel: number,
+  cityLevel: CityLevel = 1
+): number {
+  const min = cityLevel === 2 ? WELFARE_LV2_MIN : 0;
+  const max = cityLevel === 2 ? WELFARE_LV2_MAX : 100;
+  return Math.max(min, Math.min(max, welfareLevel));
 }
 
 export function computeCityLevel(

@@ -6,7 +6,7 @@ import {
   getRicePaddySeasonPalette,
   ProductionVisualContext,
 } from './productionVisuals';
-import { RoadConnections, TileData, TileType, VehicleType } from './types';
+import { CityLevel, RoadConnections, TileData, TileType, VehicleType } from './types';
 
 export const TILE_WORLD_SIZE = 3.2;
 
@@ -1636,13 +1636,118 @@ function buildShoreBridgeApproachRamp(
   return true;
 }
 
+/**
+ * Item 6: Bổ sung chi tiết kiến trúc đô thị theo City Level 1 → 5 (chỉ ở chế độ Tả thực).
+ * Dùng bounding box của khối công trình để gắn thiết bị trên mái mà không cần
+ * biết chính xác vị trí từng khối con.
+ */
+function addCityLevelArchitectureDetail(
+  group: THREE.Group,
+  s: number,
+  cityLevel: CityLevel,
+  type: TileType
+): void {
+  if (cityLevel <= 1) return;
+  if (
+    type === 'empty_land' ||
+    type === 'lowland_marsh' ||
+    type === 'river_water' ||
+    type === 'road_alley' ||
+    type === 'road_urban' ||
+    type === 'road_ring' ||
+    type === 'road_highway'
+  ) {
+    return;
+  }
+
+  group.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(group);
+  if (box.isEmpty()) return;
+
+  const topY = box.max.y;
+  const width = box.max.x - box.min.x;
+  const depth = box.max.z - box.min.z;
+  if (width < 0.6 * s || depth < 0.6 * s) return;
+
+  const cx = (box.min.x + box.max.x) * 0.5;
+  const cz = (box.min.z + box.max.z) * 0.5;
+  const inset = 0.28 * s;
+
+  // Level 2: bồn nước inox trên mái.
+  if (cityLevel >= 2) {
+    const tank = new THREE.Mesh(
+      getCachedGeometry('city_lv2_water_tank', () =>
+        new THREE.CylinderGeometry(0.13 * s, 0.13 * s, 0.26 * s, 10)
+      ),
+      getMat(0xdbeafe, 0.35, 0.45)
+    );
+    tank.position.set(cx + width * 0.28 - inset, topY + 0.14 * s, cz - depth * 0.22);
+    tank.castShadow = true;
+    group.add(tank);
+  }
+
+  // Level 3: cụm điều hòa / thông gió trên mái.
+  if (cityLevel >= 3) {
+    const hvacGeo = getCachedGeometry('city_lv3_hvac', () =>
+      new THREE.BoxGeometry(0.24 * s, 0.16 * s, 0.24 * s)
+    );
+    const hvacMat = getMat(0xcbd5e1, 0.55, 0.35);
+    for (let i = 0; i < 2; i++) {
+      const hvac = new THREE.Mesh(hvacGeo, hvacMat);
+      hvac.position.set(
+        cx - width * 0.24 + i * 0.34 * s,
+        topY + 0.09 * s,
+        cz + depth * 0.18
+      );
+      hvac.castShadow = true;
+      group.add(hvac);
+    }
+  }
+
+  // Level 4: cột ăng-ten / ăng-ten viễn thông.
+  if (cityLevel >= 4) {
+    const mast = new THREE.Mesh(
+      getCachedGeometry('city_lv4_antenna_mast', () =>
+        new THREE.CylinderGeometry(0.018 * s, 0.03 * s, 0.85 * s, 6)
+      ),
+      getMat(0x94a3b8, 0.4, 0.6)
+    );
+    mast.position.set(cx - width * 0.26, topY + 0.44 * s, cz - depth * 0.26);
+    mast.castShadow = true;
+    group.add(mast);
+
+    const beacon = new THREE.Mesh(
+      getCachedGeometry('city_lv4_antenna_beacon', () =>
+        new THREE.SphereGeometry(0.045 * s, 8, 6)
+      ),
+      getMat(0xef4444, 0.3, 0.2, 0xef4444, 0.9)
+    );
+    beacon.position.set(cx - width * 0.26, topY + 0.9 * s, cz - depth * 0.26);
+    group.add(beacon);
+  }
+
+  // Level 5: đèn hiệu hàng không / chóp trang trí đô thị hạt nhân.
+  if (cityLevel >= 5) {
+    const spire = new THREE.Mesh(
+      getCachedGeometry('city_lv5_spire', () =>
+        new THREE.ConeGeometry(0.1 * s, 0.42 * s, 6)
+      ),
+      getMat(0xfacc15, 0.3, 0.55, 0xfacc15, 0.7)
+    );
+    spire.position.set(cx + width * 0.26, topY + 0.24 * s, cz + depth * 0.24);
+    spire.castShadow = true;
+    group.add(spire);
+  }
+}
+
 export function buildTileStructureGroup(
   tile: TileData,
   roadConn: RoadConnections,
   maxAnisotropy = 4,
   riverBanks?: RiverBankConnections,
   visualCtx: ProductionVisualContext = DEFAULT_PRODUCTION_VISUAL_CONTEXT,
-  bridgeCtx?: BridgeNeighborContext
+  bridgeCtx?: BridgeNeighborContext,
+  cityLevel: CityLevel = 1
 ): THREE.Group {
   const group = new THREE.Group();
   const type = tile.type;
@@ -3030,12 +3135,14 @@ export function buildTileStructureGroup(
       group.add(bench);
     }
   } else if (type === 'clinic') {
+    // BLD01: Bưu Điện & Dịch Vụ Công — tường vàng kem, mái/viền đỏ đặc trưng,
+    // tháp đồng hồ mặt trước (không dùng chữ thập đỏ y tế để tránh trùng Bệnh viện).
     group.add(getContactShadowMesh(1.95 * s));
     const baseApron = new THREE.Mesh(
       getCachedGeometry('clinic_apron', () =>
         new THREE.BoxGeometry(3.5 * s, 0.08 * s, 3.5 * s)
       ),
-      getMat(0xcbd5e1, 0.8, 0.1)
+      getMat(0xd6d3d1, 0.82, 0.08)
     );
     baseApron.position.set(0, 0.04 * s, 0);
     baseApron.receiveShadow = true;
@@ -3043,28 +3150,30 @@ export function buildTileStructureGroup(
 
     const mainBody = new THREE.Mesh(
       new THREE.BoxGeometry(2.65 * s, 1.55 * s, 2.05 * s),
-      getMat(0xf8fafc, 0.48, 0.15)
+      getMat(0xfef3c7, 0.62, 0.08)
     );
     mainBody.position.set(0, 0.85 * s, -0.25 * s);
     mainBody.castShadow = true;
     mainBody.receiveShadow = true;
     group.add(mainBody);
 
-    const trimBand = new THREE.Mesh(
-      new THREE.BoxGeometry(2.72 * s, 0.24 * s, 2.12 * s),
-      getMat(0x0284c7, 0.32, 0.35)
+    // Mái đỏ đặc trưng của Bưu điện Việt Nam
+    const postRoof = new THREE.Mesh(
+      new THREE.BoxGeometry(2.9 * s, 0.2 * s, 2.25 * s),
+      getMat(0xb91c1c, 0.42, 0.18)
     );
-    trimBand.position.set(0, 1.54 * s, -0.25 * s);
+    postRoof.position.set(0, 1.72 * s, -0.25 * s);
+    postRoof.castShadow = true;
+    group.add(postRoof);
+
+    const trimBand = new THREE.Mesh(
+      new THREE.BoxGeometry(2.72 * s, 0.18 * s, 2.12 * s),
+      getMat(0xdc2626, 0.4, 0.2)
+    );
+    trimBand.position.set(0, 1.52 * s, -0.25 * s);
     group.add(trimBand);
 
-    const canopy = new THREE.Mesh(
-      new THREE.BoxGeometry(1.45 * s, 0.14 * s, 0.85 * s),
-      getMat(0x38bdf8, 0.35, 0.45)
-    );
-    canopy.position.set(0, 0.88 * s, 1.08 * s);
-    canopy.castShadow = true;
-    group.add(canopy);
-
+    // Cửa chính + dải cửa sổ phát sáng ấm
     const winBand = new THREE.Mesh(
       new THREE.BoxGeometry(2.2 * s, 0.38 * s, 2.1 * s),
       getWarmNightWindowMaterial()
@@ -3072,29 +3181,66 @@ export function buildTileStructureGroup(
     winBand.position.set(0, 1.12 * s, -0.25 * s);
     group.add(winBand);
 
-    const crossMat = getMat(0xef4444, 0.25, 0.2, 0xef4444, 0.72);
-    const crossH = new THREE.Mesh(
-      new THREE.BoxGeometry(0.68 * s, 0.2 * s, 0.14 * s),
-      crossMat
+    // Tháp đồng hồ mặt trước
+    const clockTower = new THREE.Mesh(
+      getCachedGeometry('clinic_clock_tower', () =>
+        new THREE.BoxGeometry(0.56 * s, 1.05 * s, 0.4 * s)
+      ),
+      getMat(0xfef9c3, 0.6, 0.1)
     );
-    crossH.position.set(0, 1.98 * s, 0.45 * s);
-    group.add(crossH);
+    clockTower.position.set(0, 2.15 * s, 0.92 * s);
+    clockTower.castShadow = true;
+    group.add(clockTower);
 
-    const crossV = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2 * s, 0.68 * s, 0.14 * s),
-      crossMat
+    const clockFace = new THREE.Mesh(
+      getCachedGeometry('clinic_clock_face', () =>
+        new THREE.CircleGeometry(0.2 * s, 24)
+      ),
+      getMat(0xffffff, 0.35, 0.1, 0xfef3c7, 0.45)
     );
-    crossV.position.set(0, 1.98 * s, 0.45 * s);
-    group.add(crossV);
+    clockFace.position.set(0, 2.24 * s, 1.13 * s);
+    group.add(clockFace);
 
-    // Xe cấp cứu đỗ trước sân trạm y tế
-    const ambBody = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46 * s, 0.3 * s, 0.78 * s),
-      getMat(0xffffff, 0.28, 0.35)
+    const clockHandMat = getMat(0x1f2937, 0.5, 0.1);
+    const clockHandH = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2 * s, 0.03 * s, 0.02 * s),
+      clockHandMat
     );
-    ambBody.position.set(1.05 * s, 0.24 * s, 1.05 * s);
-    ambBody.castShadow = true;
-    group.add(ambBody);
+    clockHandH.position.set(0.05 * s, 2.24 * s, 1.14 * s);
+    group.add(clockHandH);
+    const clockHandV = new THREE.Mesh(
+      new THREE.BoxGeometry(0.03 * s, 0.15 * s, 0.02 * s),
+      clockHandMat
+    );
+    clockHandV.position.set(0, 2.29 * s, 1.14 * s);
+    group.add(clockHandV);
+
+    const towerRoof = new THREE.Mesh(
+      getCachedGeometry('clinic_tower_roof', () => {
+        const g = new THREE.ConeGeometry(0.4 * s, 0.36 * s, 4);
+        g.rotateY(Math.PI / 4);
+        return g;
+      }),
+      getMat(0xb91c1c, 0.42, 0.18)
+    );
+    towerRoof.position.set(0, 2.78 * s, 0.92 * s);
+    towerRoof.castShadow = true;
+    group.add(towerRoof);
+
+    // Hòm thư bưu chính đỏ trước sân
+    const mailbox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.26 * s, 0.42 * s, 0.24 * s),
+      getMat(0xdc2626, 0.4, 0.2)
+    );
+    mailbox.position.set(-1.05 * s, 0.24 * s, 1.05 * s);
+    mailbox.castShadow = true;
+    group.add(mailbox);
+    const mailboxSlot = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18 * s, 0.05 * s, 0.03 * s),
+      getMat(0x111827, 0.6, 0.05)
+    );
+    mailboxSlot.position.set(-1.05 * s, 0.36 * s, 1.18 * s);
+    group.add(mailboxSlot);
   } else if (type === 'community') {
     group.add(getContactShadowMesh(2.0 * s));
     const redRoofMat = getRedTileRoofMat(maxAnisotropy);
@@ -3734,6 +3880,11 @@ export function buildTileStructureGroup(
     );
     banner.position.set(0, 1.35 * s, 0);
     group.add(banner);
+  }
+
+  // Item 6: chi tiết kiến trúc tăng dần theo City Level (chỉ ở chế độ Tả thực).
+  if (visualCtx.detailed) {
+    addCityLevelArchitectureDetail(group, s, cityLevel, type);
   }
 
   return group;

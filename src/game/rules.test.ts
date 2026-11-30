@@ -442,6 +442,10 @@ test('8. End-of-Month Crisis & Grace Period System (Trigger -> Snowball PCI/Emig
     compensationLevel: 'generous',
     allowSidewalkEconomy: true,
   };
+  // WEL-01: An Sinh 3 trụ cột cần hạ tầng dân cư thực tế (không chỉ chính sách trợ cấp),
+  // nên thêm Công viên cạnh khu dân cư để nâng trụ cột hạ tầng lên ≥ 20%.
+  state = applyToolToTile(state, 5, 6, 'park').nextState;
+  state.grid[6][5].constructionRemainingDays = 0;
   state.metrics = calculateMacroEconomy(
     state.grid,
     state.policies,
@@ -1859,7 +1863,7 @@ test('25. Urban Bank (Loans, PCI Rate, Anti-Arbitrage Deposit Lock, Monthly Sett
   assert.equal(state.loans.length, 1);
 
   // 2. Anti-arbitrage: cannot create deposit while loan is active
-  const blockedDeposit = createBankDeposit(state, 10, 3);
+  const blockedDeposit = createBankDeposit(state, 10, 6);
   assert.equal(blockedDeposit.success, false);
   assert.ok(blockedDeposit.message.includes('khoản vay'));
 
@@ -1870,8 +1874,8 @@ test('25. Urban Bank (Loans, PCI Rate, Anti-Arbitrage Deposit Lock, Monthly Sett
   assert.equal(state.loans.length, 0);
   assert.equal(state.treasury, 100);
 
-  // 4. Create a 10B / 3m deposit and withdraw early (0.1%/month)
-  const depRes = createBankDeposit(state, 10, 3);
+  // 4. Create a 10B / 6m deposit and withdraw early (0.1% of principal)
+  const depRes = createBankDeposit(state, 10, 6);
   assert.equal(depRes.success, true);
   state = depRes.nextState;
   assert.equal(state.treasury, 90);
@@ -1880,7 +1884,7 @@ test('25. Urban Bank (Loans, PCI Rate, Anti-Arbitrage Deposit Lock, Monthly Sett
   // Step 1 month -> deposit accrues monthly interest and remainingMonths decrements
   state = stepSimulationMonth(state);
   assert.equal(state.deposits.length, 1);
-  assert.equal(state.deposits[0].remainingMonths, 2);
+  assert.equal(state.deposits[0].remainingMonths, 5);
   assert.ok(state.deposits[0].accruedInterest > 0);
 
   const withdrawRes = withdrawDepositEarly(state, state.deposits[0].id);
@@ -3213,6 +3217,9 @@ describe('[MDP-01 Revised & CrU01] Welfare, Flood Protection, Culvert Lv.2 (1+6)
     // Boost park/clinic so welfare & happiness >= 45 once flood clears
     crisisState = applyToolToTile(crisisState, 5, 4, 'clinic').nextState;
     crisisState.grid[4][5].constructionRemainingDays = 0;
+    // WEL-01: thêm Công viên để trụ cột hạ tầng đạt ngưỡng phục hồi ≥ 45%.
+    crisisState = applyToolToTile(crisisState, 5, 3, 'park').nextState;
+    crisisState.grid[3][5].constructionRemainingDays = 0;
 
     // Upgrade culvert at (4,4) -> covers (4,3) & (5,4) too, triggers CrU01 immediately
     const cleared = upgradeDrainageAtTile(crisisState, 4, 4);
@@ -3316,14 +3323,14 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
     state.cityLevel = 2;
 
     for (let i = 0; i < MAX_SAVINGS_ACCOUNTS; i++) {
-      const res = createBankDeposit(state, 1, 3);
+      const res = createBankDeposit(state, 1, 6);
       assert.equal(res.success, true);
       state = res.nextState;
     }
     assert.equal(state.deposits.length, 20);
 
     // 21st deposit blocked
-    const overflow = createBankDeposit(state, 1, 3);
+    const overflow = createBankDeposit(state, 1, 6);
     assert.equal(overflow.success, false);
 
     // Close 1 deposit -> opens slot again
@@ -3331,7 +3338,7 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
     assert.equal(closed.success, true);
     assert.equal(closed.nextState.deposits.length, 19);
 
-    const afterFree = createBankDeposit(closed.nextState, 1, 3);
+    const afterFree = createBankDeposit(closed.nextState, 1, 6);
     assert.equal(afterFree.success, true);
     assert.equal(afterFree.nextState.deposits.length, 20);
   });

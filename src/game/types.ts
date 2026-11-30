@@ -46,7 +46,7 @@ export type TileType =
   | 'util_power_water' // Công trình Thủy lợi, Điện sạch & Xử lý rác
   | 'showbiz_stadium'  // Tổ hợp Sân vận động & Nhà hát Showbiz
   | 'park'             // Công viên / Cây xanh (+4 An Sinh bán kính 2 ô)
-  | 'clinic'           // Trạm Y tế phường (+10 An Sinh bán kính 4 ô)
+  | 'clinic'           // Bưu Điện & Dịch Vụ Công (+6 An Sinh bán kính 4 ô, +2% PCI)
   | 'community'        // Nhà Văn hóa phường (+10 An Sinh bán kính 4 ô)
   | 'infra_train_station' // Ga Tàu liên vùng Lv.5 (Giao thương & điều phối nhân lực liên vùng)
   | 'road_alley'       // Đường đất / Đường hẻm nhỏ (5 - 10 Triệu VNĐ / ô)

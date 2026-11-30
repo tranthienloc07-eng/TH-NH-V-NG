@@ -30,6 +30,7 @@ import {
   PolicyLockKey,
   REGION_BIOME_SPECS,
   REGION_GRID_SIZE,
+  RESIDENTIAL_TIER_COMPOSITION,
   TILE_LABELS,
   TRADE_RESOURCE_LABELS,
 } from './constants';
@@ -550,55 +551,65 @@ export function runImmigrationSystemStep(
       ]);
       if (!nearRoad) continue;
 
+      // Item 2: Phân bổ cư dân mới theo tỷ lệ 3 phân khúc của từng loại nhà ở
+      // (Phổ thông / Trung cấp / Bằng cấp). Brain drain làm giảm tỷ lệ Bằng cấp.
+      const composition =
+        tile.type === 'res_high'
+          ? RESIDENTIAL_TIER_COMPOSITION.res_high
+          : tile.type === 'res_mid'
+          ? RESIDENTIAL_TIER_COMPOSITION.res_mid
+          : RESIDENTIAL_TIER_COMPOSITION.res_low;
+      const compositionTotal =
+        composition.unskilled + composition.skilled + composition.educated;
+
+      let stepIn = 0;
       if (tile.type === 'res_low') {
         const jobBoost = openUnskilledJobs > 0 ? 1 : 0;
-        const stepIn = Math.min(
+        stepIn = Math.min(
           emptySpace,
           Math.max(1, Math.round((1 + jobBoost) * happinessFactor))
         );
-        for (let i = 0; i < stepIn; i++) {
-          if ((tile.currentOccupants + i) % 4 === 3) {
-            tile.occupantsByTier.skilled += 1;
-          } else {
-            tile.occupantsByTier.unskilled += 1;
-          }
-        }
-        tile.currentOccupants += stepIn;
-        totalNewImmigrants += stepIn;
       } else if (tile.type === 'res_mid') {
         const jobBoost = openSkilledJobs > 0 ? 4 : 0;
-        const stepIn = Math.min(
+        stepIn = Math.min(
           emptySpace,
           Math.max(4, Math.round((8 + jobBoost) * happinessFactor))
         );
-        const addEducated = brainDrainActive
-          ? Math.floor(stepIn * 0.12)
-          : Math.floor(stepIn * 0.25);
-        const addSkilled = Math.floor(stepIn * 0.55);
-        const addUnskilled = Math.max(0, stepIn - addEducated - addSkilled);
-
-        tile.occupantsByTier.unskilled += addUnskilled;
-        tile.occupantsByTier.skilled += addSkilled;
-        tile.occupantsByTier.educated += addEducated;
-        tile.currentOccupants += stepIn;
-        totalNewImmigrants += stepIn;
       } else if (tile.type === 'res_high') {
         const jobBoost = openEducatedJobs + openSkilledJobs > 0 ? 12 : 0;
-        const stepIn = Math.min(
+        stepIn = Math.min(
           emptySpace,
           Math.max(15, Math.round((28 + jobBoost) * happinessFactor))
         );
-        const educatedRatio = brainDrainActive ? 0.35 : 0.62;
-        const addEducated = Math.round(stepIn * educatedRatio);
-        const addSkilled = Math.max(0, stepIn - addEducated);
-
-        tile.occupantsByTier.unskilled = 0;
-        tile.occupantsByTier.skilled += addSkilled;
-        tile.occupantsByTier.educated += addEducated;
-        tile.currentOccupants =
-          tile.occupantsByTier.skilled + tile.occupantsByTier.educated;
-        totalNewImmigrants += stepIn;
       }
+
+      if (stepIn <= 0) continue;
+
+      let addEducated =
+        compositionTotal > 0
+          ? Math.round((stepIn * composition.educated) / compositionTotal)
+          : 0;
+      let addSkilled =
+        compositionTotal > 0
+          ? Math.round((stepIn * composition.skilled) / compositionTotal)
+          : 0;
+
+      // Brain drain: giảm một nửa lượng Bằng cấp, chuyển sang Trung cấp.
+      if (brainDrainActive && addEducated > 0) {
+        const reducedEducated = Math.floor(addEducated * 0.5);
+        addSkilled += addEducated - reducedEducated;
+        addEducated = reducedEducated;
+      }
+
+      // Đảm bảo tổng 3 phân khúc không vượt quá số người nhập cư thực tế.
+      addSkilled = Math.min(addSkilled, Math.max(0, stepIn - addEducated));
+      const addUnskilled = Math.max(0, stepIn - addEducated - addSkilled);
+
+      tile.occupantsByTier.unskilled += addUnskilled;
+      tile.occupantsByTier.skilled += addSkilled;
+      tile.occupantsByTier.educated += addEducated;
+      tile.currentOccupants += stepIn;
+      totalNewImmigrants += stepIn;
     }
   }
 

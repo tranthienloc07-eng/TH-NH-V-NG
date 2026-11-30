@@ -25,6 +25,7 @@ import {
   isPolicyUnlockedAtLevel,
   isResidentialTile,
   isRoadTile,
+  isTileCoveredByUpgradedCulvert,
   isWorkplaceTile,
   MAX_REGIONS,
   REGION_BIOME_SPECS,
@@ -258,6 +259,13 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   if (!contextMenu) return null;
   const tile = selectedTile;
   if (!tile) return null;
+
+  // MDP02-UI Rev.2: Ô đất kế thừa bảo vệ từ cống nâng cấp 1+6 ô.
+  const coveredByUpgradedCulvert = isTileCoveredByUpgradedCulvert(
+    gameState.grid,
+    tile.x,
+    tile.z
+  );
 
   const citUnlocked = isPolicyUnlockedAtLevel('cit', gameState.cityLevel ?? 1);
   const isPrivateEduMed =
@@ -1144,8 +1152,8 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
               </div>
             )}
 
-            {/* MDP-01 (SUP-THNV-2026-017): Nâng cấp Cống thoát nước tại chỗ (1 ô -> 1+6 ô) */}
-            {tile.hasDrainage && (
+            {/* MDP-01/MDP02-UI Rev.2: Nâng cấp Cống tại chỗ & kế thừa bảo vệ 1+6 ô */}
+            {(tile.hasDrainage || coveredByUpgradedCulvert) && (
               <div className="rounded-lg bg-[#0d1824] border border-teal-500/45 p-1.5 space-y-1">
                 {tile.isDrainageUpgraded ? (
                   <div
@@ -1158,6 +1166,16 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                     </span>
                     <span className="font-mono text-[9px] text-slate-300">
                       Duy trì: {formatVnd(DRAINAGE_MONTHLY_UPKEEP)}/th
+                    </span>
+                  </div>
+                ) : coveredByUpgradedCulvert ? (
+                  <div
+                    data-testid="context-drainage-inherited-badge"
+                    className="text-[10px] font-extrabold text-amber-300 flex items-center justify-between gap-1"
+                  >
+                    <span>✓ Đã nâng cấp cống · Không cần lắp cống</span>
+                    <span className="font-mono text-[9px] text-slate-300">
+                      Bảo vệ 1+6 ô
                     </span>
                   </div>
                 ) : (
@@ -1196,7 +1214,9 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
             )}
 
             <div className="flex items-center gap-1.5">
-              {!tile.hasDrainage && tile.type !== 'river_water' && (
+              {!tile.hasDrainage &&
+                !coveredByUpgradedCulvert &&
+                tile.type !== 'river_water' && (
                 <button
                   type="button"
                   data-testid="context-drainage-btn"

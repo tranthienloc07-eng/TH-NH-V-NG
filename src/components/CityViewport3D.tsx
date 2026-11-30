@@ -170,6 +170,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   const onTileClickRef = useRef(onTileClick);
   const onTileRightClickRef = useRef(onTileRightClick);
   const onTileHoverRef = useRef(onTileHover);
+  const placementPillRef = useRef<HTMLDivElement | null>(null);
 
   stateRef.current = gameState;
   graphicQualityRef.current = graphicQuality;
@@ -816,44 +817,62 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     const floodBeaconGroups: THREE.Group[][] = [];
     interface ActiveFloodBeacon {
-      diamond: THREE.Mesh;
-      halo: THREE.Mesh;
+      droplet: THREE.Group;
       baseY: number;
       phase: number;
     }
     const floodBeaconEntries: (ActiveFloodBeacon | null)[][] = [];
     let activeFloodBeacons: ActiveFloodBeacon[] = [];
-    const floodBeaconFrameGeo = new THREE.RingGeometry(
-      TILE_WORLD_SIZE * 0.43,
-      TILE_WORLD_SIZE * 0.485,
-      4
-    );
-    floodBeaconFrameGeo.rotateX(-Math.PI / 2);
-    floodBeaconFrameGeo.rotateY(Math.PI / 4);
-    const floodBeaconDiamondGeo = new THREE.OctahedronGeometry(0.36, 0);
-    const floodBeaconHaloGeo = new THREE.RingGeometry(0.32, 0.48, 16);
-    floodBeaconHaloGeo.rotateX(-Math.PI / 2);
-    const floodBeaconFrameMat = new THREE.MeshBasicMaterial({
+
+    // Item 4: Giọt nước 3D màu xanh #0EA5E9 với viền trắng phát sáng,
+    // thay thế khung ring + khối octahedron cũ. Kích thước phóng 1.45x.
+    const floodDropletSphereGeo = new THREE.SphereGeometry(0.34, 18, 14);
+    const floodDropletConeGeo = new THREE.ConeGeometry(0.34, 0.7, 18);
+    const floodDropletBodyMat = new THREE.MeshStandardMaterial({
       color: 0x0ea5e9,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.4,
+      roughness: 0.16,
+      metalness: 0.22,
       transparent: true,
       opacity: 0.92,
-      side: THREE.DoubleSide,
-      depthWrite: false,
     });
-    const floodBeaconDiamondMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 1.55,
-      roughness: 0.18,
-      metalness: 0.25,
-    });
-    const floodBeaconHaloMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+    const floodDropletOutlineMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.BackSide,
       transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
+      opacity: 0.82,
       depthWrite: false,
     });
+    const createFloodDropletGroup = () => {
+      const g = new THREE.Group();
+      // Viền trắng phát sáng (lớp vỏ BackSide lớn hơn một chút)
+      const sphereOutline = new THREE.Mesh(
+        floodDropletSphereGeo,
+        floodDropletOutlineMat
+      );
+      sphereOutline.scale.set(1.13, 1.02, 1.13);
+      g.add(sphereOutline);
+      const coneOutline = new THREE.Mesh(
+        floodDropletConeGeo,
+        floodDropletOutlineMat
+      );
+      coneOutline.position.y = 0.42;
+      coneOutline.scale.set(1.13, 1.06, 1.13);
+      g.add(coneOutline);
+      // Thân giọt nước xanh
+      const sphereBody = new THREE.Mesh(
+        floodDropletSphereGeo,
+        floodDropletBodyMat
+      );
+      sphereBody.scale.set(1, 0.92, 1);
+      g.add(sphereBody);
+      const coneBody = new THREE.Mesh(floodDropletConeGeo, floodDropletBodyMat);
+      coneBody.position.y = 0.42;
+      g.add(coneBody);
+      g.scale.setScalar(1.45);
+      return g;
+    };
 
     // Khung viền & cọc mốc màu xanh ngọc (0x06b6d4) cho các ô đã khoanh Quỹ Đất Công
     const reservedBorderGeo = new THREE.RingGeometry(
@@ -975,23 +994,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         boardGroup.add(floodMesh);
         floodWaterMeshes[z][x] = floodMesh;
 
-        // GV09: Đèn hiệu ngập nổi (khung viền cyan + kim cương đỏ-cyan lơ lửng phía trên nóc công trình)
+        // GV09/Item 4: Đèn hiệu ngập nổi — giọt nước 3D xanh #0EA5E9 viền trắng
         const fBeaconGroup = new THREE.Group();
-        const fFrame = new THREE.Mesh(floodBeaconFrameGeo, floodBeaconFrameMat);
-        fFrame.position.y = 0.03;
-        fBeaconGroup.add(fFrame);
-        const fDiamond = new THREE.Mesh(
-          floodBeaconDiamondGeo,
-          floodBeaconDiamondMat
-        );
-        fDiamond.position.y = 0.85;
-        fBeaconGroup.add(fDiamond);
-        const fHalo = new THREE.Mesh(floodBeaconHaloGeo, floodBeaconHaloMat);
-        fHalo.position.y = 0.57;
-        fBeaconGroup.add(fHalo);
+        const fDroplet = createFloodDropletGroup();
+        fBeaconGroup.add(fDroplet);
         fBeaconGroup.position.set(wx, 0, wz);
         fBeaconGroup.visible = false;
-        fBeaconGroup.userData = { frame: fFrame, diamond: fDiamond, halo: fHalo };
+        fBeaconGroup.userData = { droplet: fDroplet };
         boardGroup.add(fBeaconGroup);
         floodBeaconGroups[z][x] = fBeaconGroup;
         floodBeaconEntries[z][x] = null;
@@ -1181,11 +1190,64 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             } else if (obj.material) {
               obj.material.dispose();
             }
+          } else if (obj instanceof THREE.Sprite) {
+            const smat = obj.material as THREE.SpriteMaterial;
+            if (smat.map) smat.map.dispose();
+            smat.dispose();
           }
         });
         supplyArcGroup.remove(child);
       }
       activeSupplyArcs = [];
+    };
+
+    // Item 1: Nhãn 3D [đã giao / nhu cầu] nổi phía trên đỉnh cung cung ứng.
+    const createSupplyLabelSprite = (text: string, colorHex: number) => {
+      const canvas = document.createElement('canvas');
+      const cssW = 256;
+      const cssH = 80;
+      const dpr = 2;
+      canvas.width = cssW * dpr;
+      canvas.height = cssH * dpr;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.scale(dpr, dpr);
+        const colorStr = `#${colorHex.toString(16).padStart(6, '0')}`;
+        const r = 22;
+        ctx.beginPath();
+        ctx.moveTo(r, 4);
+        ctx.lineTo(cssW - r, 4);
+        ctx.quadraticCurveTo(cssW - 4, 4, cssW - 4, r);
+        ctx.lineTo(cssW - 4, cssH - 4 - r);
+        ctx.quadraticCurveTo(cssW - 4, cssH - 4, cssW - 4 - r, cssH - 4);
+        ctx.lineTo(r, cssH - 4);
+        ctx.quadraticCurveTo(4, cssH - 4, 4, cssH - 4 - r);
+        ctx.lineTo(4, r);
+        ctx.quadraticCurveTo(4, 4, r, 4);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(6, 12, 20, 0.84)';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = colorStr;
+        ctx.stroke();
+        ctx.font = '700 32px "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = colorStr;
+        ctx.fillText(text, cssW / 2, cssH / 2);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.anisotropy = maxAnisotropy;
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.scale.set(2.4, 0.75, 1);
+      sprite.renderOrder = 20;
+      return sprite;
     };
 
     const rebuildSupplyChainArcs = (
@@ -1248,6 +1310,25 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         const ringMesh = new THREE.Mesh(supplySourceRingGeo, ringMat);
         ringMesh.position.set(fromWx, 0.24, fromWz);
         supplyArcGroup.add(ringMesh);
+
+        // Item 1: nhãn [đã giao / nhu cầu] với màu xanh ≥90%, vàng 50–89%, đỏ <50%.
+        const labelColorHex =
+          link.fulfillmentRatio >= 0.9
+            ? 0x22c55e
+            : link.fulfillmentRatio >= 0.5
+            ? 0xf59e0b
+            : 0xef4444;
+        const labelSprite = createSupplyLabelSprite(
+          `${link.deliveredUnits}/${link.demandUnits}`,
+          labelColorHex
+        );
+        const labelAnchor = curve.getPoint(0.5);
+        labelSprite.position.set(
+          labelAnchor.x,
+          labelAnchor.y + 0.45,
+          labelAnchor.z
+        );
+        supplyArcGroup.add(labelSprite);
 
         // 2 hạt ánh sáng chạy dọc đường cung thể hiện dòng chảy hàng hóa từ nguồn -> đích
         const beads: THREE.Mesh[] = [];
@@ -1339,6 +1420,47 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const gridIntersectionPoint = new THREE.Vector3();
     let lastHoveredGridTile: { x: number; z: number } | null = null;
 
+    // Item 3: Pill nổi hiển thị PlacementStatusResult.reason phía trên silhouette 3 màu.
+    // Chỉ cập nhật nội dung/màu khi con trỏ chuyển sang ô (gridX, gridZ) khác.
+    let lastPlacementPillKey: string | null = null;
+    const hidePlacementPill = () => {
+      const el = placementPillRef.current;
+      if (el) el.style.display = 'none';
+      lastPlacementPillKey = null;
+    };
+    const updatePlacementPill = (
+      status: ReturnType<typeof evaluatePlacementStatus>,
+      hit: { x: number; z: number },
+      wx: number,
+      wz: number,
+      baseY: number
+    ) => {
+      const el = placementPillRef.current;
+      if (!el) return;
+      if (!status.reason) {
+        hidePlacementPill();
+        return;
+      }
+      const key = `${hit.x},${hit.z}`;
+      if (key !== lastPlacementPillKey) {
+        lastPlacementPillKey = key;
+        el.textContent = status.reason;
+        el.style.display = 'block';
+        el.style.borderColor = status.colorHex;
+        el.style.color = status.colorHex;
+        el.style.boxShadow = `0 0 0 1px ${status.colorHex}55, 0 8px 22px rgba(0,0,0,0.55)`;
+      }
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const projected = _scratchVec3
+        .set(wx, baseY + 3.1, wz)
+        .project(camera);
+      const screenX = rect.left + (projected.x * 0.5 + 0.5) * rect.width;
+      const screenY = rect.top + (-projected.y * 0.5 + 0.5) * rect.height;
+      el.style.left = `${screenX}px`;
+      el.style.top = `${screenY}px`;
+    };
+
     const syncGhostDataset = () => {
       const isVis = Boolean(previewMesh && previewMesh.visible);
       container.dataset.ghostVisible = isVis ? 'true' : 'false';
@@ -1374,6 +1496,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       previewIsValid = false;
       previewIsColliding = false;
       previewStatusLevel = 'optimal';
+      hidePlacementPill();
       (hoverReticle.material as THREE.MeshBasicMaterial).color.setHex(0xfacc15);
       syncGhostDataset();
     };
@@ -1623,6 +1746,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         tintGhostPreview(ghost, previewStatusLevel, previewIsColliding);
         ghost.visible = true;
         syncGhostDataset();
+        updatePlacementPill(placementStatus, hit, wx, wz, baseY);
       } else {
         disposeGhostPreview();
         const reticleMat = hoverReticle.material as THREE.MeshBasicMaterial;
@@ -1636,6 +1760,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           );
           container.dataset.placementStatus = placementStatus.level;
         }
+        updatePlacementPill(placementStatus, hit, wx, wz, baseY);
       }
     };
 
@@ -1676,8 +1801,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     // =========================================================================
     // 3D SEASONAL WEATHER SYSTEMS (Monsoon Rain · Dry Heat Shimmer · High Tide Ripples)
     // =========================================================================
-    // 1. Mùa Mưa Bão (monsoon): 84 vệt mưa xiên nhẹ (THREE.LineSegments) — chỉ hiện ở chế độ Tả thực ('high')
-    const RAIN_DROP_COUNT = 84;
+    // 1. Mùa Mưa Bão (monsoon): 38 vệt mưa THẲNG ĐỨNG (THREE.LineSegments) — chỉ hiện ở chế độ Tả thực ('high')
+    const RAIN_DROP_COUNT = 38;
     const rainPositions = new Float32Array(RAIN_DROP_COUNT * 6);
     const rainMeta = Array.from({ length: RAIN_DROP_COUNT }, (_, i) => {
       const rx = ((i * 37) % 100) / 100 * (halfBoard * 2.2) - halfBoard * 1.1;
@@ -2257,9 +2382,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             : '';
           const tileKey = `${x},${z}`;
           const activeRegKey = `${stateRef.current.activeRegion.rx},${stateRef.current.activeRegion.rz}`;
+          const activeCityLevel =
+            stateRef.current.regions?.[activeRegKey]?.cityLevel ??
+            stateRef.current.cityLevel ??
+            1;
           const isMediumOrTouchQuality =
             isTouch || graphicQualityRef.current === 'medium';
-          const tileSig = `rg:${activeRegKey}|qm:${
+          const tileSig = `rg:${activeRegKey}|cl:${activeCityLevel}|qm:${
             isMediumOrTouchQuality ? 1 : 0
           }|${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
             tile.isUpgraded ? 1 : 0
@@ -2349,8 +2478,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             {
               season: season as SeasonType,
               utilityLoadPercent,
+              detailed: !isMediumOrTouchQuality,
             },
-            bridgeCtx
+            bridgeCtx,
+            activeCityLevel
           );
           if (structGroup.children.length > 0) {
             // Ô cầu sông dùng structBaseY = 0; ô trên mặt nước sông (agr_farm thủy sản) nổi khớp mặt nước
@@ -2370,7 +2501,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             tileStructGroupMap.set(tileKey, structGroup);
           }
 
-          // GV09: Đèn hiệu ngập nổi — khung viền phát sáng & kim cương cyan-đỏ lơ lửng tại y = buildingTop + 0.7
+          // GV09/Item 4: Giọt nước 3D lơ lửng phía trên nóc công trình bị ngập
           const fBeaconGroup = floodBeaconGroups[z][x];
           fBeaconGroup.visible = isTileFlooded;
           if (isTileFlooded) {
@@ -2382,18 +2513,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
                 buildingTop = Math.max(buildingTop, _scratchStructBox.max.y);
               }
             }
-            const beaconBaseY = buildingTop + 0.95;
+            const beaconBaseY = buildingTop + 1.15;
             const ud = fBeaconGroup.userData as {
-              frame: THREE.Mesh;
-              diamond: THREE.Mesh;
-              halo: THREE.Mesh;
+              droplet: THREE.Group;
             };
-            ud.frame.position.y = baseMesh.position.y + 0.195;
-            ud.diamond.position.y = beaconBaseY;
-            ud.halo.position.y = beaconBaseY - 0.28;
+            ud.droplet.position.y = beaconBaseY;
             floodBeaconEntries[z][x] = {
-              diamond: ud.diamond,
-              halo: ud.halo,
+              droplet: ud.droplet,
               baseY: beaconBaseY,
               phase: (x * 0.73 + z * 1.17) % (Math.PI * 2),
             };
@@ -2594,6 +2720,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         hoverReticle.visible = false;
         roadSnapPreviewGroup.visible = false;
         container.dataset.hoverReticleVisible = 'false';
+        hidePlacementPill();
         return;
       }
 
@@ -2601,6 +2728,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         hoverReticle.visible = false;
         roadSnapPreviewGroup.visible = false;
         container.dataset.hoverReticleVisible = 'false';
+        hidePlacementPill();
         if (previewMesh) {
           previewMesh.visible = false;
           syncGhostDataset();
@@ -2664,6 +2792,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         lastHoveredGridTile = null;
         hoverReticle.visible = false;
         roadSnapPreviewGroup.visible = false;
+        hidePlacementPill();
         updateCulvertCoverageHighlight(null);
         if (previewMesh) {
           previewMesh.visible = false;
@@ -3439,8 +3568,6 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         for (let i = 0; i < RAIN_DROP_COUNT; i++) {
           const rm = rainMeta[i];
           rm.y -= rm.speed * dt;
-          rm.x -= 2.8 * dt;
-          rm.z += 1.4 * dt;
           if (rm.y < 0.1) {
             rm.y = 23 + (i % 4) * 1.2;
             rm.x = ((i * 37 + Math.floor(weatherAnimClock * 11)) % 100) / 100 * (halfBoard * 2.2) - halfBoard * 1.1;
@@ -3450,9 +3577,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           rainPositions[idx] = rm.x;
           rainPositions[idx + 1] = rm.y;
           rainPositions[idx + 2] = rm.z;
-          rainPositions[idx + 3] = rm.x + 0.18;
+          rainPositions[idx + 3] = rm.x;
           rainPositions[idx + 4] = rm.y + 1.25;
-          rainPositions[idx + 5] = rm.z - 0.09;
+          rainPositions[idx + 5] = rm.z;
         }
         posAttr.needsUpdate = true;
       } else if (activeSeason === 'dry') {
@@ -3488,16 +3615,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         }
       }
 
-      // GV09: Nhấp nhô nhẹ đèn hiệu ngập nổi phía trên nóc các ô bị ngập
+      // Item 4: Giọt nước 3D nhấp nhô nhẹ phía trên nóc các ô bị ngập
       if (activeFloodBeacons.length > 0) {
         for (let i = 0; i < activeFloodBeacons.length; i++) {
           const b = activeFloodBeacons[i];
-          const bob = Math.sin(weatherAnimClock * 3.2 + b.phase) * 0.14;
-          b.diamond.position.y = b.baseY + bob;
-          b.diamond.rotation.y += dt * 1.8;
-          b.halo.position.y = b.baseY - 0.28 + bob * 0.5;
-          const haloPulse = 0.9 + Math.sin(weatherAnimClock * 4.2 + b.phase) * 0.18;
-          b.halo.scale.set(haloPulse, haloPulse, 1);
+          const bob = Math.sin(weatherAnimClock * 2.6 + b.phase) * 0.16;
+          b.droplet.position.y = b.baseY + bob;
+          b.droplet.rotation.y += dt * 1.2;
         }
       }
 
@@ -3657,12 +3781,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       Object.values(sharedTileMaterials).forEach((m) => m.dispose());
       floodGeo.dispose();
       floodMat.dispose();
-      floodBeaconFrameGeo.dispose();
-      floodBeaconDiamondGeo.dispose();
-      floodBeaconHaloGeo.dispose();
-      floodBeaconFrameMat.dispose();
-      floodBeaconDiamondMat.dispose();
-      floodBeaconHaloMat.dispose();
+      floodDropletSphereGeo.dispose();
+      floodDropletConeGeo.dispose();
+      floodDropletBodyMat.dispose();
+      floodDropletOutlineMat.dispose();
       reservedBorderGeo.dispose();
       reservedPostGeo.dispose();
       reservedCyanMat.dispose();
@@ -3730,12 +3852,6 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         aria-hidden="true"
         className="fixed inset-0 pointer-events-none z-[5] overflow-hidden"
       >
-        {gameState.season === 'monsoon' && (
-          <div
-            data-testid="weather-monsoon-rain"
-            className="absolute inset-0 weather-monsoon-rain-layer"
-          />
-        )}
         {gameState.season === 'dry' && (
           <div
             data-testid="weather-dry-heathaze"
@@ -3781,6 +3897,14 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           </div>
         )}
       </div>
+      {/* Item 3: Pill nổi hiển thị lý do đặt công trình (PlacementStatusResult.reason) */}
+      <div
+        ref={placementPillRef}
+        data-testid="placement-reason-pill"
+        aria-hidden="true"
+        className="fixed z-[6] pointer-events-none max-w-[300px] -translate-x-1/2 -translate-y-full rounded-full border-2 bg-slate-950/90 px-3 py-1 text-center text-[11px] font-bold leading-snug backdrop-blur-sm"
+        style={{ display: 'none', left: 0, top: 0 }}
+      />
     </>
   );
 };

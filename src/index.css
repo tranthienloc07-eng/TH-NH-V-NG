@@ -278,18 +278,9 @@
 /* ============================================================================
    SEASONAL VISUAL WEATHER EFFECT LAYER OVER THE 3D VIEWPORT
    - Mùa Khô (dry): Heat haze shimmer & warm solar glow
-   - Mùa Mưa Bão (monsoon): Subtle slanted rain streaks & cool storm mist
+   - Mùa Mưa Bão (monsoon): Vertical 3D rain streaks only (2D CSS layer removed)
    - Đỉnh Triều Cường (high_tide): Expanding concentric water ripple overlays
    ============================================================================ */
-@keyframes weatherRainFall {
-  0% {
-    background-position: 0px 0px, 0px 0px;
-  }
-  100% {
-    background-position: -96px 384px, -48px 256px;
-  }
-}
-
 @keyframes weatherHeatHazeWave {
   0%,
   100% {
@@ -314,25 +305,6 @@
     transform: scale(2.15);
     opacity: 0;
   }
-}
-
-.weather-monsoon-rain-layer {
-  background-image: repeating-linear-gradient(
-      106deg,
-      rgba(186, 230, 253, 0) 0px,
-      rgba(186, 230, 253, 0) 26px,
-      rgba(186, 230, 253, 0.22) 27px,
-      rgba(186, 230, 253, 0) 28px
-    ),
-    repeating-linear-gradient(
-      106deg,
-      rgba(125, 211, 252, 0) 0px,
-      rgba(125, 211, 252, 0) 41px,
-      rgba(125, 211, 252, 0.16) 42px,
-      rgba(125, 211, 252, 0) 43px
-    );
-  background-size: 192px 384px, 144px 256px;
-  animation: weatherRainFall 0.85s linear infinite;
 }
 
 .weather-dry-heathaze-layer {

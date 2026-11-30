@@ -10,6 +10,7 @@ import {
   CityGameState,
   CityLevelSpec,
   SeasonType,
+  WelfareBreakdown,
 } from '../game/types';
 import { GraphicQuality, HeatmapMode } from './CityViewport3D';
 
@@ -202,10 +203,14 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   const earlyFloodSeasonLabel =
     gameState.month === 5 ? 'Mùa Mưa Bão' : 'Đỉnh Triều Cường';
   const daysUntilFloodSeason = Math.max(1, 30 - gameState.day);
-  const welfareBreakdown = metrics.welfareBreakdown ?? {
+  const welfareBreakdown = (metrics.welfareBreakdown ?? {
     score: anSinhRounded,
     items: [],
     availableActions: [],
+  }) as WelfareBreakdown & {
+    infraScore?: number;
+    utilityJobScore?: number;
+    subsidyScore?: number;
   };
 
   return (
@@ -312,33 +317,46 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                 </button>
               </div>
 
-              <div className="space-y-1 text-[11px]">
+              <div
+                className="space-y-1 text-[11px]"
+                data-testid="welfare-pillar-breakdown"
+              >
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Nguồn cộng / trừ hiện tại
+                  3 trụ cột An Sinh
                 </div>
-                {welfareBreakdown.items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-2 rounded bg-slate-900/75 px-2 py-1 border border-slate-800/80"
-                  >
-                    <span className="text-slate-200 leading-snug">
-                      {item.label}
-                    </span>
-                    <span
-                      className={`font-mono font-extrabold shrink-0 ${
-                        item.delta > 0
-                          ? 'text-emerald-300'
-                          : item.delta < 0
-                          ? 'text-rose-400'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      {item.delta > 0
-                        ? `+${Number(item.delta.toFixed(1))}`
-                        : Number(item.delta.toFixed(1))}
-                    </span>
-                  </div>
-                ))}
+                <div
+                  data-testid="welfare-pillar-infra"
+                  className="flex items-center justify-between gap-2 rounded bg-slate-900/75 px-2 py-1 border border-slate-800/80"
+                >
+                  <span className="text-slate-200 leading-snug">
+                    Phủ hạ tầng dân cư:
+                  </span>
+                  <span className="font-mono font-extrabold shrink-0 text-emerald-300">
+                    {(welfareBreakdown.infraScore ?? 0).toFixed(1)}/60
+                  </span>
+                </div>
+                <div
+                  data-testid="welfare-pillar-utility-job"
+                  className="flex items-center justify-between gap-2 rounded bg-slate-900/75 px-2 py-1 border border-slate-800/80"
+                >
+                  <span className="text-slate-200 leading-snug">
+                    Việc làm &amp; Điện/Nước:
+                  </span>
+                  <span className="font-mono font-extrabold shrink-0 text-sky-300">
+                    {(welfareBreakdown.utilityJobScore ?? 0).toFixed(1)}/25
+                  </span>
+                </div>
+                <div
+                  data-testid="welfare-pillar-subsidy"
+                  className="flex items-center justify-between gap-2 rounded bg-slate-900/75 px-2 py-1 border border-slate-800/80"
+                >
+                  <span className="text-slate-200 leading-snug">
+                    Chính sách trợ cấp:
+                  </span>
+                  <span className="font-mono font-extrabold shrink-0 text-amber-300">
+                    {(welfareBreakdown.subsidyScore ?? 0).toFixed(1)}/15
+                  </span>
+                </div>
               </div>
 
               <div className="mt-2.5 pt-2 border-t border-slate-700/80 space-y-1 text-[11px]">

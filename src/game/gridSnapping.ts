@@ -32,6 +32,7 @@ import {
   computeDrainageCoverage,
   evaluateImmediateCrisisClear,
   getCreditLimitInfo,
+  getRegionLaborBalance,
   GlobalLedger,
   renameBuildingCustomName,
 } from './economy';
@@ -2639,6 +2640,25 @@ export function getCulvertCoveredTiles(
 }
 
 /**
+ * MDP02-UI Rev.2: Kiểm tra ô đất có nằm trong vùng bảo vệ 1+6 ô của bất kỳ
+ * cống đã nâng cấp Cấp 2 nào hay không (kể cả chính ô đặt cống).
+ */
+export function isTileCoveredByUpgradedCulvert(
+  grid: TileData[][],
+  x: number,
+  z: number
+): boolean {
+  const coverage = computeDrainageCoverage(grid, false);
+  for (const [srcKey, tiles] of Object.entries(coverage.coverageBySource)) {
+    const [srcXStr, srcZStr] = srcKey.split(',');
+    const srcTile = grid[Number(srcZStr)]?.[Number(srcXStr)];
+    if (!srcTile?.hasDrainage || !srcTile.isDrainageUpgraded) continue;
+    if (tiles.some((t) => t.x === x && t.z === z)) return true;
+  }
+  return false;
+}
+
+/**
  * MDP-01 (SUP-THNV-2026-017): Nâng cấp Cống thoát nước tại chỗ Cấp 1 -> Cấp 2
  * Chi phí 30 Triệu VNĐ (DRAINAGE_UPGRADE_COST = 0.03 Tỷ), duy trì giữ nguyên 5 Triệu/tháng,
  * mở rộng bảo vệ tối đa 6 ô đô thị xung quanh (tổng 7 ô) và kiểm tra CrU01 tức thì.
@@ -2875,15 +2895,31 @@ export function auctionReservedLand(
   if (forcedBuildingType && BUILDING_SPECS[forcedBuildingType]) {
     chosenType = forcedBuildingType;
   } else {
-    const eligiblePool = PRIVATE_AUCTION_BUILDING_POOL.filter((t) => {
-      if (t === 'com_mall' || t === 'com_office' || t === 'res_high') {
+    // ECON-03 Rev.1: Lọc theo cấp đô thị của vùng và nguồn nhân lực Bằng cấp sẵn có.
+    const auctionRegionKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+    const regionCityLevel =
+      state.regions?.[auctionRegionKey]?.cityLevel ?? state.cityLevel ?? 1;
+    const laborBalance = getRegionLaborBalance(nextGrid, state.policies);
+    const availableEducated = laborBalance.supply.educated;
+
+    const eligiblePool = PRIVATE_AUCTION_BUILDING_POOL.filter((entry) => {
+      if (entry.minCityLevel > regionCityLevel) return false;
+      if (entry.requiredEducated > availableEducated) return false;
+      const t = entry.type;
+      if (
+        t === 'com_mall' ||
+        t === 'com_office' ||
+        t === 'res_high' ||
+        t === 'priv_hospital' ||
+        t === 'priv_school'
+      ) {
         return nearMainRoad;
       }
-      if (t === 'agr_farm') return true;
       return nearAnyRoad;
-    });
+    }).map((entry) => entry.type);
+
     const finalPool =
-      eligiblePool.length > 0 ? eligiblePool : (['agr_farm'] as TileType[]);
+      eligiblePool.length > 0 ? eligiblePool : (['res_low'] as TileType[]);
     const deterministicIdx =
       (x * 7 + z * 13 + state.day + state.month) % finalPool.length;
     chosenType = finalPool[deterministicIdx];
@@ -3042,6 +3078,20 @@ export function evaluatePlacementStatus(
       colorHex: '#22C55E',
       label: 'Sẵn sàng giải tỏa',
       reason: null,
+    };
+  }
+
+  // MDP02-UI Rev.2: Các ô đã kế thừa bảo vệ từ cống nâng cấp (1+6 ô) hiện
+  // Silhouette Vàng cảnh báo "không cần lắp cống" thay vì báo lỗi đỏ.
+  if (
+    activeTool === 'sub_drainage' &&
+    isTileCoveredByUpgradedCulvert(state.grid, x, z)
+  ) {
+    return {
+      level: 'warning',
+      colorHex: '#F59E0B',
+      label: 'Đã có cống nâng cấp',
+      reason: 'Đã nâng cấp cống · Không cần lắp cống',
     };
   }
 
