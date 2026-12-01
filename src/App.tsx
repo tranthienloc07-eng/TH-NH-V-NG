@@ -1570,6 +1570,7 @@ export default function App() {
     gameState,
     setGameState,
     dockCategory,
+    isBuildDockOpen: !dockCollapsed,
     setDockCategory,
     setDockCollapsed,
     onToggleOnboarding: handleToggleOnboarding,

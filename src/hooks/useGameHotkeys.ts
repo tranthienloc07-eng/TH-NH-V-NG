@@ -21,6 +21,8 @@ export interface UseGameHotkeysParams {
   gameState: CityGameState;
   setGameState: React.Dispatch<React.SetStateAction<CityGameState>>;
   dockCategory: DockCategory;
+  /** true khi tab danh mục xây dựng trên Dock đang mở (Dock chưa thu gọn). */
+  isBuildDockOpen: boolean;
   setDockCategory: React.Dispatch<React.SetStateAction<DockCategory>>;
   setDockCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   onToggleOnboarding: () => void;
@@ -74,6 +76,7 @@ export function useGameHotkeys({
   gameState,
   setGameState,
   dockCategory,
+  isBuildDockOpen,
   setDockCategory,
   setDockCollapsed,
   onToggleOnboarding,
@@ -142,7 +145,29 @@ export function useGameHotkeys({
       }
     };
 
+    /** Chọn công cụ theo đúng thứ tự slot của tab Dock đang mở. */
+    const selectToolFromSlot = (slotIndex: number): boolean => {
+      const tabTools = TOOLS.filter((t) => t.category === dockCategory);
+      const matchedTool = tabTools[slotIndex];
+      if (!matchedTool) return false;
+      if (!isToolUnlockedAtLevel(matchedTool.id, gameState.cityLevel)) {
+        soundEngine.playError();
+        setGameState((prev) => ({
+          ...prev,
+          lastEventBanner: `🔒 ${getToolUnlockRequirementLabel(matchedTool.id)}`,
+        }));
+        return true;
+      }
+      soundEngine.playClick();
+      setDockCollapsed(false);
+      onSelectBuildTool(matchedTool.id);
+      return true;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      // Tránh kích hoạt kép khi một handler khác đã xử lý sự kiện này.
+      if (e.defaultPrevented) return;
+
       const activeEl =
         typeof document !== 'undefined' ? document.activeElement : null;
       // Chỉ chặn khi người chơi đang nhập liệu thật sự.
@@ -319,45 +344,46 @@ export function useGameHotkeys({
         e.preventDefault();
         soundEngine.playClick();
         setBankModalOpen((v) => !v);
-      } else if (e.code === 'Digit1' || e.code === 'Numpad1') {
-        // Digit1 = Tốc độ 1x (6s/ngày)
-        e.preventDefault();
-        soundEngine.playClick();
-        onSetDayTickInterval(SPEED_NORMAL_MS);
-      } else if (e.code === 'Digit2' || e.code === 'Numpad2') {
-        // Digit2 = Tốc độ Chậm (120s/ngày)
-        e.preventDefault();
-        soundEngine.playClick();
-        onSetDayTickInterval(SPEED_SLOW_MS);
-      } else if (e.code === 'Digit3' || e.code === 'Numpad3') {
-        // Digit3 = Tạm dừng / Tiếp tục
-        e.preventDefault();
-        soundEngine.playClick();
-        handleTogglePause();
-      } else if (
-        /^Digit[4-9]$/.test(e.code) ||
-        /^Numpad[4-9]$/.test(e.code) ||
-        e.code === 'Digit0' ||
-        e.code === 'Numpad0'
-      ) {
-        // Các phím số còn lại: chọn công trình theo đúng thứ tự Tab đang mở
+      } else if (/^Digit[0-9]$/.test(e.code) || /^Numpad[0-9]$/.test(e.code)) {
         const digitStr = e.code.replace('Digit', '').replace('Numpad', '');
         const slotIndex = digitStr === '0' ? 9 : Number(digitStr) - 1;
-        const tabTools = TOOLS.filter((t) => t.category === dockCategory);
-        const matchedTool = tabTools[slotIndex];
-        if (matchedTool) {
+
+        // Trường hợp 1: Tab danh mục xây dựng trên Dock đang mở.
+        // Phím số CHỈ chọn công cụ trong tab đó — không bao giờ đổi tốc độ.
+        if (isBuildDockOpen) {
           e.preventDefault();
-          if (!isToolUnlockedAtLevel(matchedTool.id, gameState.cityLevel)) {
-            soundEngine.playError();
-            setGameState((prev) => ({
-              ...prev,
-              lastEventBanner: `🔒 ${getToolUnlockRequirementLabel(matchedTool.id)}`,
-            }));
-            return;
-          }
+          e.stopPropagation();
+          selectToolFromSlot(slotIndex);
+          return;
+        }
+
+        // Trường hợp 2: Dock đã thu gọn (màn hình bản đồ tự do).
+        // Digit1/2/3 điều chỉnh tốc độ thời gian.
+        if (slotIndex === 0) {
+          // Digit1 = Tốc độ 1x (6s/ngày)
+          e.preventDefault();
           soundEngine.playClick();
-          setDockCollapsed(false);
-          onSelectBuildTool(matchedTool.id);
+          onSetDayTickInterval(SPEED_NORMAL_MS);
+          return;
+        }
+        if (slotIndex === 1) {
+          // Digit2 = Tốc độ Chậm (120s/ngày)
+          e.preventDefault();
+          soundEngine.playClick();
+          onSetDayTickInterval(SPEED_SLOW_MS);
+          return;
+        }
+        if (slotIndex === 2) {
+          // Digit3 = Tạm dừng / Tiếp tục
+          e.preventDefault();
+          soundEngine.playClick();
+          handleTogglePause();
+          return;
+        }
+
+        // Digit4-9/0: vẫn chọn công cụ theo đúng thứ tự tab đang chọn.
+        if (selectToolFromSlot(slotIndex)) {
+          e.preventDefault();
         }
       }
     };
@@ -388,6 +414,7 @@ export function useGameHotkeys({
     gameState.regions,
     gameState.interRegionTradeUnlocked,
     dockCategory,
+    isBuildDockOpen,
     pendingPlacementRisk,
     bankModalOpen,
     settlementModalOpen,
