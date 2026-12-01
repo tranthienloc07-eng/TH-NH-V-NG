@@ -18,6 +18,7 @@ import {
   updateCityLightsEmissiveIntensity,
   updateRoadSnapPreviewGroup,
 } from '../game/models3d';
+import { keyboardInput } from '../game/keyboardInput';
 import {
   createWaterShipAgent,
   generateWaterShipRoutesFromGrid,
@@ -2619,39 +2620,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       renderer.compile(scene, camera);
     }
 
-    const keysPressed = new Set<string>();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        document.activeElement &&
-        ['INPUT', 'SELECT', 'TEXTAREA'].includes(
-          document.activeElement.tagName
-        )
-      ) {
-        return;
-      }
-      if (
-        e.code === 'Escape' ||
-        e.key === 'Shift' ||
-        e.code === 'ShiftLeft' ||
-        e.code === 'ShiftRight'
-      ) {
-        hoverReticle.visible = false;
-        roadSnapPreviewGroup.visible = false;
-        lastHoveredGridTile = null;
-        disposeGhostPreview();
-      }
-      keysPressed.add(e.code);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      keysPressed.delete(e.code);
-    };
-    const clearKeys = () => {
-      keysPressed.clear();
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', clearKeys);
+    // HK-01: Trạng thái phím được quản lý tập trung bởi useGameHotkeys + keyboardInput.
+    // Viewport chỉ đăng ký nhận tín hiệu reset (Escape/Shift) để ẩn ghost/reticle,
+    // không tự gắn listener keydown/keyup riêng (tránh trùng lặp).
+    const unsubscribeKeyboardReset = keyboardInput.onReset(() => {
+      hoverReticle.visible = false;
+      roadSnapPreviewGroup.visible = false;
+      lastHoveredGridTile = null;
+      disposeGhostPreview();
+    });
 
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
@@ -3316,32 +3293,32 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           .normalize();
 
         const anyWasdPan =
-          keysPressed.has('KeyW') ||
-          keysPressed.has('ArrowUp') ||
-          keysPressed.has('KeyS') ||
-          keysPressed.has('ArrowDown') ||
-          keysPressed.has('KeyA') ||
-          keysPressed.has('ArrowLeft') ||
-          keysPressed.has('KeyD') ||
-          keysPressed.has('ArrowRight');
+          keyboardInput.isHeld('KeyW') ||
+          keyboardInput.isHeld('ArrowUp') ||
+          keyboardInput.isHeld('KeyS') ||
+          keyboardInput.isHeld('ArrowDown') ||
+          keyboardInput.isHeld('KeyA') ||
+          keyboardInput.isHeld('ArrowLeft') ||
+          keyboardInput.isHeld('KeyD') ||
+          keyboardInput.isHeld('ArrowRight');
         if (anyWasdPan && isFocusLerping) {
           isFocusLerping = false;
           focusLerpTarget = null;
         }
 
-        if (keysPressed.has('KeyW') || keysPressed.has('ArrowUp')) {
+        if (keyboardInput.isHeld('KeyW') || keyboardInput.isHeld('ArrowUp')) {
           camera.position.addScaledVector(forward, panSpeed);
           controls.target.addScaledVector(forward, panSpeed);
         }
-        if (keysPressed.has('KeyS') || keysPressed.has('ArrowDown')) {
+        if (keyboardInput.isHeld('KeyS') || keyboardInput.isHeld('ArrowDown')) {
           camera.position.addScaledVector(forward, -panSpeed);
           controls.target.addScaledVector(forward, -panSpeed);
         }
-        if (keysPressed.has('KeyA') || keysPressed.has('ArrowLeft')) {
+        if (keyboardInput.isHeld('KeyA') || keyboardInput.isHeld('ArrowLeft')) {
           camera.position.addScaledVector(right, -panSpeed);
           controls.target.addScaledVector(right, -panSpeed);
         }
-        if (keysPressed.has('KeyD') || keysPressed.has('ArrowRight')) {
+        if (keyboardInput.isHeld('KeyD') || keyboardInput.isHeld('ArrowRight')) {
           camera.position.addScaledVector(right, panSpeed);
           controls.target.addScaledVector(right, panSpeed);
         }
@@ -3814,9 +3791,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       }
       controls.removeEventListener('start', onControlsUserStart);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', clearKeys);
+      unsubscribeKeyboardReset();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);

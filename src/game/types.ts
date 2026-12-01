@@ -228,6 +228,7 @@ export interface TileData {
   requiredWorkers: LaborTierCounts;  // Nhu cầu nhân sự tối đa (Job Slots: 20 - 50 người cho Bệnh viện/Trường học...)
   assignedWorkers: LaborTierCounts;  // Nhân sự thực tế đã tìm được việc tại công trình này
   junctionType?: RoadJunctionType;   // Loại nút giao đường bộ tự động bắt dính (Snapping)
+  roadAxis?: 'EW' | 'NS' | 'JUNCTION'; // ROAD01.2: Trục đường khi tắt "Nối đường" tự động
   citHistory?: MonthlyCitEntry[];    // Lịch sử doanh thu Thuế TNDN (CIT) theo từng tháng của công trình
   lowEfficiencyMonths?: number;      // Số tháng liên tiếp công trình kinh tế chạy < 50% công suất
   localSupplyIndex?: number;         // Chỉ số chuỗi cung ứng cục bộ bán kính 5 ô (0 - 100%, không cộng dồn khi đặt cạnh nhau)
@@ -615,6 +616,8 @@ export interface CityGameState {
   latestSettlementReport: LedgerEntry | null; // Báo cáo Quyết toán Cuối tháng mới nhất
   hasUnreadSettlement: boolean;             // Có dữ liệu quyết toán mới chưa đọc (hiển thị Chấm than đỏ trên Icon HUD)
   dayTickIntervalMs: number;                // Thời gian trôi 1 ngày trong game (6000ms = 6 giây/ngày hoặc 120000ms)
+  autoRoadConnect?: boolean;                // ROAD01.2: Công tắc "Nối đường" (mặc định true)
+  interRegionTradeUnlocked?: boolean;       // REG05.0: Đã mở khóa Giao thương Liên Vùng toàn cục
 
   // --- Hệ thống Cấp Độ Thành Phố (City Level 1-5), Mở Khóa Tính Năng & Nhiệm Vụ Tân Thủ (Onboarding Quests) ---
   cityLevel: CityLevel;                     // Cấp độ đô thị hiện tại (1..5), khởi tạo = 1
@@ -696,6 +699,8 @@ export interface AdvisorProblemBuilding {
   z: number;
   category: Exclude<AdvisorProblemCategory, 'all'>;
   issueSummary: string;
+  /** ADV-FLOOD-01: Toạ độ đích để camera bay tới (phân khu ngập gom cụm). */
+  targetTile?: { x: number; z: number };
   quickFixToolId?: ToolId;
   quickFixLabel?: string;
 }

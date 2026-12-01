@@ -76,6 +76,9 @@ export const BASE_EMPTY_LAND_PRICE = 0.0008; // 800.000 VNĐ / ô đất hoang
 export const BASE_MARSH_LAND_PRICE = 0.0005; // 500.000 VNĐ / ô đất trũng nông nghiệp
 export const EXPANSION_POP_TARGET = 1200;
 export const EXPANSION_TREASURY_TARGET = 10;
+// REG05.0: Giao thương Liên Vùng & mở khóa vùng mới chỉ yêu cầu
+// Thành phố Trung tâm (Vùng 1 / '4,4') đạt CityLevel 5 — không phụ thuộc vùng đang điều hành.
+export const INTER_REGION_TRADE_REQUIRED_LEVEL = 5;
 
 export interface DifficultySpecification {
   id: DifficultyLevel;

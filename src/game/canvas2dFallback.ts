@@ -1,5 +1,6 @@
 import { TILE_WORLD_SIZE } from './models3d';
 import { soundEngine } from './audio';
+import { keyboardInput } from './keyboardInput';
 import {
   createVehicleNavAgent,
   generateVehicleRoutesFromGrid,
@@ -309,29 +310,10 @@ export function mountIsometricCanvasFallback({
 
   syncGhostDataset();
 
-  const keysPressed = new Set<string>();
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (
-      document.activeElement &&
-      ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)
-    ) {
-      return;
-    }
-    if (
-      e.code === 'Escape' ||
-      e.key === 'Shift' ||
-      e.code === 'ShiftLeft' ||
-      e.code === 'ShiftRight'
-    ) {
-      disposeGhostPreview();
-    }
-    keysPressed.add(e.code);
-  };
-  const onKeyUp = (e: KeyboardEvent) => {
-    keysPressed.delete(e.code);
-  };
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
+  // HK-01: Trạng thái phím dùng chung — không tự gắn listener keydown/keyup riêng.
+  const unsubscribeKeyboardReset = keyboardInput.onReset(() => {
+    disposeGhostPreview();
+  });
 
   let pointerDownPos = { x: 0, y: 0, button: 0, camX: 0, camY: 0 };
   let isDragging = false;
@@ -693,13 +675,13 @@ export function mountIsometricCanvasFallback({
     const state = getState();
     if (state.mode === 'playing') {
       const panSpeed = 240 * dt;
-      if (keysPressed.has('KeyW') || keysPressed.has('ArrowUp'))
+      if (keyboardInput.isHeld('KeyW') || keyboardInput.isHeld('ArrowUp'))
         camOffsetY += panSpeed;
-      if (keysPressed.has('KeyS') || keysPressed.has('ArrowDown'))
+      if (keyboardInput.isHeld('KeyS') || keyboardInput.isHeld('ArrowDown'))
         camOffsetY -= panSpeed;
-      if (keysPressed.has('KeyA') || keysPressed.has('ArrowLeft'))
+      if (keyboardInput.isHeld('KeyA') || keyboardInput.isHeld('ArrowLeft'))
         camOffsetX += panSpeed;
-      if (keysPressed.has('KeyD') || keysPressed.has('ArrowRight'))
+      if (keyboardInput.isHeld('KeyD') || keyboardInput.isHeld('ArrowRight'))
         camOffsetX -= panSpeed;
 
       const focusX = hoveredTile
@@ -1009,8 +991,7 @@ export function mountIsometricCanvasFallback({
     } else {
       window.removeEventListener('resize', onWindowResize);
     }
-    window.removeEventListener('keydown', onKeyDown);
-    window.removeEventListener('keyup', onKeyUp);
+    unsubscribeKeyboardReset();
     if (supportsPointerEvents) {
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);

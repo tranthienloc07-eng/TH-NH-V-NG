@@ -17,6 +17,7 @@ import {
   getToolUnlockRequirementLabel,
   hasNeighborOfType,
   HORIZONTAL_REGION_SLOTS,
+  INTER_REGION_TRADE_REQUIRED_LEVEL,
   isBuiltStructure,
   isEconomicCitModule,
   isPolicyUnlockedAtLevel,
@@ -697,11 +698,58 @@ export function runCrisisEmigrationStep(
   return totalEmigrated;
 }
 
+const CENTRAL_REGION_KEY = '4,4';
+
+/**
+ * REG05.0: Cấp độ của Thành phố Trung tâm (Vùng 1 / '4,4').
+ * Tuyệt đối không dùng cấp độ vùng đang điều hành để khóa ngược Giao thương Liên Vùng.
+ */
+export function getCentralRegionCityLevel(
+  state: Pick<CityGameState, 'regions' | 'activeRegion' | 'cityLevel'>
+): CityLevel {
+  const central = state.regions?.[CENTRAL_REGION_KEY];
+  const activeKey = `${state.activeRegion?.rx ?? 4},${state.activeRegion?.rz ?? 4}`;
+  if (activeKey === CENTRAL_REGION_KEY) {
+    // Đang đứng ở Vùng Trung tâm: dùng cấp cao nhất giữa state và RegionState.
+    return Math.max(
+      central?.cityLevel ?? 1,
+      state.cityLevel ?? 1
+    ) as CityLevel;
+  }
+  // Vùng khác: chỉ tin cậy RegionState của Vùng Trung tâm, không dùng cityLevel vùng đang điều hành.
+  return central?.cityLevel ?? 1;
+}
+
+/**
+ * REG05.0: Giao thương Liên Vùng mở khóa toàn cục khi Thành phố Trung tâm đạt
+ * CityLevel >= 5, hoặc save cũ đã mở sẵn vùng 2–5.
+ */
+export function isInterRegionTradeUnlocked(
+  state: Pick<
+    CityGameState,
+    | 'interRegionTradeUnlocked'
+    | 'regions'
+    | 'activeRegion'
+    | 'cityLevel'
+    | 'unlockedRegions'
+  >
+): boolean {
+  if (state.interRegionTradeUnlocked) return true;
+  if (
+    Array.isArray(state.unlockedRegions) &&
+    state.unlockedRegions.length > 1
+  ) {
+    return true;
+  }
+  return (
+    getCentralRegionCityLevel(state) >= INTER_REGION_TRADE_REQUIRED_LEVEL
+  );
+}
+
 export function createInitialGameState(
   startPlaying = false,
   difficulty: DifficultyLevel = 'hard'
-): CityGameState {
-  const startKey = '4,4';
+): CityGameState {  const startKey = '4,4';
   const grid = createBiomeGrid('river_delta', 0);
   const policies = createDefaultPolicies();
   const season: SeasonType = 'dry';
@@ -722,6 +770,11 @@ export function createInitialGameState(
   );
 
   GlobalLedger.length = 0;
+
+  const storedAutoRoadConnect =
+    typeof window !== 'undefined' && window.localStorage
+      ? window.localStorage.getItem('thinh_vuong_auto_road_connect_v1')
+      : null;
 
   const initialState: CityGameState = {
     mode: startPlaying ? 'playing' : 'title',
@@ -760,6 +813,9 @@ export function createInitialGameState(
     latestSettlementReport: null,
     hasUnreadSettlement: false,
     dayTickIntervalMs: DEFAULT_DAY_TICK_MS,
+    autoRoadConnect:
+      storedAutoRoadConnect === null ? true : storedAutoRoadConnect === '1',
+    interRegionTradeUnlocked: false,
     cityLevel: 1,
     onboardingStep: 1,
     onboardingCompleted: false,
@@ -1146,6 +1202,13 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
       completedQuests: activeRegionState?.completedQuests ?? [],
       loans: Array.isArray(parsed.loans) ? parsed.loans : [],
       deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
+      autoRoadConnect: parsed.autoRoadConnect ?? true,
+      interRegionTradeUnlocked:
+        parsed.interRegionTradeUnlocked ??
+        (normalizedUnlocked.length > 1 ||
+          (normalizedRegions[CENTRAL_REGION_KEY]?.cityLevel ??
+            (activeKey === CENTRAL_REGION_KEY ? activeCityLevel : 1)) >=
+            INTER_REGION_TRADE_REQUIRED_LEVEL),
       lastSavedAt: parsed.lastSavedAt ?? null,
     };
     hydratedState.alerts = computeRegionAlerts(hydratedState);
@@ -1758,6 +1821,12 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     regionGrids: nextRegionGrids,
     metrics: nextMetrics,
     cityLevel: nextCityLevel,
+    interRegionTradeUnlocked:
+      Boolean(state.interRegionTradeUnlocked) ||
+      (regKey === CENTRAL_REGION_KEY &&
+        nextCityLevel >= INTER_REGION_TRADE_REQUIRED_LEVEL) ||
+      state.unlockedRegions.length > 1,
+    autoRoadConnect: state.autoRoadConnect ?? true,
     onboardingStep: obEval.onboardingStep,
     onboardingCompleted: obEval.onboardingCompleted,
     completedQuests: obEval.completedQuests,
@@ -2271,6 +2340,10 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     consecutiveNegativeBudgetMonths: nextConsecutiveNegBudget,
     lastEmigratedCount: nextEmigratedCount,
     cityLevel: nextCityLevel,
+    interRegionTradeUnlocked:
+      Boolean(state.interRegionTradeUnlocked) ||
+      state.unlockedRegions.length > 1,
+    autoRoadConnect: state.autoRoadConnect ?? true,
     onboardingStep: obEval.onboardingStep,
     onboardingCompleted: obEval.onboardingCompleted,
     completedQuests: obEval.completedQuests,
@@ -2318,6 +2391,123 @@ function applyLevelGateToRecommendation(
     }
   }
   return rec;
+}
+
+/**
+ * ADV-FLOOD-01: Gom các ô ngập liền kề (BFS 8 hướng) thành từng phân khu ngập.
+ * - Loại trừ ô đã được cống nâng cấp phủ 7/7 (`drainageCoveredBy`) hoặc chính ô cống nâng cấp.
+ * - Sắp xếp theo số công trình/nhà ở bị ảnh hưởng giảm dần, lấy tối đa 3 phân khu lớn nhất.
+ * - Ô đại diện ưu tiên ô có công trình/nhà ở và gần tâm cụm nhất; gắn `targetTile`.
+ */
+function buildFloodClusterProblems(
+  grid: CityGameState['grid']
+): AdvisorProblemBuilding[] {
+  const rows = grid.length;
+  const cols = rows > 0 ? grid[0].length : 0;
+  if (rows === 0 || cols === 0) return [];
+
+  const isCandidate = (x: number, z: number): boolean => {
+    const tile = grid[z]?.[x];
+    if (!tile || !tile.isFlooded) return false;
+    if (tile.drainageCoveredBy) return false;
+    if (tile.hasDrainage && tile.isDrainageUpgraded) return false;
+    return true;
+  };
+
+  const visited = Array.from({ length: rows }, () =>
+    new Array<boolean>(cols).fill(false)
+  );
+  const dirs = [
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [-1, 0],
+    [1, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1],
+  ];
+
+  const clusters: {
+    tiles: { x: number; z: number }[];
+    affectedBuildings: number;
+    representative: { x: number; z: number };
+  }[] = [];
+
+  for (let z = 0; z < rows; z++) {
+    for (let x = 0; x < cols; x++) {
+      if (visited[z][x] || !isCandidate(x, z)) continue;
+      const queue: { x: number; z: number }[] = [{ x, z }];
+      visited[z][x] = true;
+      const tiles: { x: number; z: number }[] = [];
+
+      while (queue.length > 0) {
+        const cur = queue.pop()!;
+        tiles.push(cur);
+        for (const [dx, dz] of dirs) {
+          const nx = cur.x + dx;
+          const nz = cur.z + dz;
+          if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
+          if (visited[nz][nx] || !isCandidate(nx, nz)) continue;
+          visited[nz][nx] = true;
+          queue.push({ x: nx, z: nz });
+        }
+      }
+
+      let affectedBuildings = 0;
+      let sumX = 0;
+      let sumZ = 0;
+      for (const t of tiles) {
+        sumX += t.x;
+        sumZ += t.z;
+        const tile = grid[t.z][t.x];
+        if (isBuiltStructure(tile.type) && !isRoadTile(tile.type)) {
+          affectedBuildings++;
+        }
+      }
+      const centerX = sumX / tiles.length;
+      const centerZ = sumZ / tiles.length;
+
+      let representative = tiles[0];
+      let bestScore = Number.POSITIVE_INFINITY;
+      for (const t of tiles) {
+        const tile = grid[t.z][t.x];
+        const isBuilding =
+          isBuiltStructure(tile.type) && !isRoadTile(tile.type);
+        const dist = (t.x - centerX) ** 2 + (t.z - centerZ) ** 2;
+        const score = dist + (isBuilding ? 0 : 1000);
+        if (score < bestScore) {
+          bestScore = score;
+          representative = t;
+        }
+      }
+
+      clusters.push({ tiles, affectedBuildings, representative });
+    }
+  }
+
+  clusters.sort(
+    (a, b) =>
+      b.affectedBuildings - a.affectedBuildings ||
+      b.tiles.length - a.tiles.length
+  );
+
+  return clusters.slice(0, 3).map((cluster, idx) => {
+    const rep = cluster.representative;
+    const repTile = grid[rep.z][rep.x];
+    return {
+      instanceId: `FLOOD-ZONE-${rep.x}-${rep.z}-${idx}`,
+      customName: `Ngập úng phân khu (${rep.x}, ${rep.z})`,
+      tileType: repTile.type,
+      x: rep.x,
+      z: rep.z,
+      category: 'flood' as const,
+      issueSummary: `${cluster.tiles.length} ô ngập · ${cluster.affectedBuildings} công trình/nhà ở bị ảnh hưởng — khuyến nghị lắp hoặc nâng cấp Cống thoát nước.`,
+      targetTile: { x: rep.x, z: rep.z },
+      quickFixToolId: 'sub_drainage' as const,
+      quickFixLabel: 'Lắp/Nâng cấp Cống [V]',
+    };
+  });
 }
 
 /**
@@ -2452,17 +2642,8 @@ export function generateCityAdvisorBriefing(
         const totalMissingStaff = missU + missS + missE;
 
         if (tile.isFlooded) {
-          problemBuildings.push({
-            instanceId: rawInstanceId,
-            customName: displayName,
-            tileType: t,
-            x,
-            z,
-            category: 'flood',
-            issueSummary: 'Đang ngập lụt (-75% công suất hoạt động)',
-            quickFixToolId: 'sub_drainage',
-            quickFixLabel: 'Lắp Cống [V]',
-          });
+          // ADV-FLOOD-01: các ô ngập được gom cụm theo phân khu sau vòng quét,
+          // không tạo cảnh báo riêng lẻ cho từng công trình.
         } else if (tile.constructionRemainingDays === 0 && totalMissingStaff > 0) {
           const tierParts: string[] = [];
           if (missU > 0) tierParts.push(`${missU} Phổ thông`);
@@ -2544,6 +2725,9 @@ export function generateCityAdvisorBriefing(
       }
     }
   }
+
+  // ADV-FLOOD-01: Thêm tối đa 3 cảnh báo phân khu ngập lớn nhất (đã gom cụm).
+  problemBuildings.push(...buildFloodClusterProblems(grid));
 
   let healthGrade: AdvisorBriefing['healthGrade'] = 'B';
   if (state.isCrisis) {

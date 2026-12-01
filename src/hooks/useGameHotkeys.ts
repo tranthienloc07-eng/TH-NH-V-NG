@@ -1,16 +1,21 @@
 import { useEffect } from 'react';
 import { soundEngine } from '../game/audio';
+import { keyboardInput } from '../game/keyboardInput';
 import {
   getPolicyUnlockRequirementLabel,
   getToolUnlockRequirementLabel,
-  isPolicyUnlockedAtLevel,
+  isInterRegionTradeUnlocked,
   isToolUnlockedAtLevel,
   TOOLS,
 } from '../game/rules';
-import { CityGameState } from '../game/types';
+import { CityGameState, ToolId } from '../game/types';
 import { HeatmapMode } from '../components/CityViewport3D';
 
 export type DockCategory = 'road' | 'zoning' | 'infra' | 'special';
+
+/** Tốc độ game (ms/ngày) — khớp với menu "Điều khiển tốc độ" trên HUD. */
+const SPEED_NORMAL_MS = 6000;
+const SPEED_SLOW_MS = 120000;
 
 export interface UseGameHotkeysParams {
   gameState: CityGameState;
@@ -18,7 +23,7 @@ export interface UseGameHotkeysParams {
   dockCategory: DockCategory;
   setDockCategory: React.Dispatch<React.SetStateAction<DockCategory>>;
   setDockCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
-  setOnboardingCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
+  onToggleOnboarding: () => void;
   pendingPlacementRisk: unknown;
   setPendingPlacementRisk: (val: null) => void;
   bankModalOpen: boolean;
@@ -34,7 +39,15 @@ export interface UseGameHotkeysParams {
   setActivePolicyDrawer: React.Dispatch<
     React.SetStateAction<'economy' | 'traffic' | null>
   >;
+  /** true khi bất kỳ popover/menu HUD nào đang mở (ưu tiên đóng bằng Escape). */
+  hudMenusOpen: boolean;
+  onCloseHudMenus: () => void;
+  /** true khi đang theo dõi một công trình/ô (pin định vị 3D). */
+  hasBuildingFocus: boolean;
+  onClearBuildingFocus: () => void;
   setHeatmapMode: React.Dispatch<React.SetStateAction<HeatmapMode>>;
+  onSelectBuildTool: (toolId: ToolId) => void;
+  onSetDayTickInterval: (intervalMs: number) => void;
   handleStartGame: () => void;
   handleRestartGame: () => void;
   handleTogglePause: () => void;
@@ -46,13 +59,24 @@ export interface UseGameHotkeysParams {
   handleTriggerConcert: () => void;
 }
 
+/**
+ * HK-01: Nguồn quản lý phím tắt DUY NHẤT của game.
+ *
+ * - Chỉ dựa trên mã phím vật lý `e.code` (không dùng `e.key` cho phím chức năng)
+ *   để không hỏng khi bật Unikey/EVKey hoặc CapsLock.
+ * - Chỉ bỏ qua phím tắt khi đang gõ trong INPUT/TEXTAREA/SELECT/contentEditable.
+ *   Nếu `document.activeElement` là `<button>` (vừa bấm HUD/Dock) thì tự blur()
+ *   rồi thực thi phím tắt bình thường.
+ * - Đăng ký listener trên `window` ở pha `capture` để không component con nào
+ *   `stopPropagation()` chặn nhầm phím điều hướng/HUD.
+ */
 export function useGameHotkeys({
   gameState,
   setGameState,
   dockCategory,
   setDockCategory,
   setDockCollapsed,
-  setOnboardingCollapsed,
+  onToggleOnboarding,
   pendingPlacementRisk,
   setPendingPlacementRisk,
   bankModalOpen,
@@ -66,7 +90,13 @@ export function useGameHotkeys({
   setContextMenu,
   activePolicyDrawer,
   setActivePolicyDrawer,
+  hudMenusOpen,
+  onCloseHudMenus,
+  hasBuildingFocus,
+  onClearBuildingFocus,
   setHeatmapMode,
+  onSelectBuildTool,
+  onSetDayTickInterval,
   handleStartGame,
   handleRestartGame,
   handleTogglePause,
@@ -104,16 +134,42 @@ export function useGameHotkeys({
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     };
 
+    const blurActiveButton = () => {
+      if (typeof document === 'undefined') return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && el.tagName?.toUpperCase() === 'BUTTON') {
+        el.blur();
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const activeEl =
         typeof document !== 'undefined' ? document.activeElement : null;
+      // Chỉ chặn khi người chơi đang nhập liệu thật sự.
       if (isEditableTarget(e.target) || isEditableTarget(activeEl)) {
         return;
       }
 
+      // Nếu tiêu điểm đang ở một nút HUD/Dock (vừa bấm chuột), blur để phím tắt chạy.
+      blurActiveButton();
+
+      // Ghi nhận phím vật lý đang giữ cho camera WASD/Arrow ở viewport.
+      keyboardInput.press(e.code);
+
+      if (
+        e.code === 'Escape' ||
+        e.code === 'ShiftLeft' ||
+        e.code === 'ShiftRight' ||
+        e.key === 'Shift'
+      ) {
+        keyboardInput.emitReset(e.code === 'Escape' ? 'escape' : 'shift');
+      }
+
       if (e.code === 'Escape') {
         e.preventDefault();
-        if (pendingPlacementRisk) {
+        if (hudMenusOpen) {
+          onCloseHudMenus();
+        } else if (pendingPlacementRisk) {
           setPendingPlacementRisk(null);
         } else if (bankModalOpen) {
           setBankModalOpen(false);
@@ -127,6 +183,8 @@ export function useGameHotkeys({
           setContextMenu(null);
         } else if (activePolicyDrawer) {
           setActivePolicyDrawer(null);
+        } else if (hasBuildingFocus) {
+          onClearBuildingFocus();
         } else if (
           gameState.mode === 'playing' &&
           gameState.selectedTool !== 'inspect'
@@ -197,7 +255,7 @@ export function useGameHotkeys({
 
       if (e.code === 'KeyE') {
         e.preventDefault();
-        if (!isPolicyUnlockedAtLevel('region_9x9', gameState.cityLevel)) {
+        if (!isInterRegionTradeUnlocked(gameState)) {
           soundEngine.playError();
           setGameState((prev) => ({
             ...prev,
@@ -221,8 +279,7 @@ export function useGameHotkeys({
         setDockCollapsed((c) => !c);
       } else if (e.code === 'KeyQ') {
         e.preventDefault();
-        soundEngine.playClick();
-        setOnboardingCollapsed((c) => !c);
+        onToggleOnboarding();
       } else if (e.code === 'KeyT') {
         e.preventDefault();
         setActivePolicyDrawer((prev) =>
@@ -248,7 +305,7 @@ export function useGameHotkeys({
         soundEngine.playClick();
         setDockCategory('special');
         setDockCollapsed(false);
-        setGameState((prev) => ({ ...prev, selectedTool: 'sub_drainage' }));
+        onSelectBuildTool('sub_drainage');
       } else if (e.code === 'KeyJ') {
         e.preventDefault();
         handleTriggerConcert();
@@ -262,11 +319,28 @@ export function useGameHotkeys({
         e.preventDefault();
         soundEngine.playClick();
         setBankModalOpen((v) => !v);
+      } else if (e.code === 'Digit1' || e.code === 'Numpad1') {
+        // Digit1 = Tốc độ 1x (6s/ngày)
+        e.preventDefault();
+        soundEngine.playClick();
+        onSetDayTickInterval(SPEED_NORMAL_MS);
+      } else if (e.code === 'Digit2' || e.code === 'Numpad2') {
+        // Digit2 = Tốc độ Chậm (120s/ngày)
+        e.preventDefault();
+        soundEngine.playClick();
+        onSetDayTickInterval(SPEED_SLOW_MS);
+      } else if (e.code === 'Digit3' || e.code === 'Numpad3') {
+        // Digit3 = Tạm dừng / Tiếp tục
+        e.preventDefault();
+        soundEngine.playClick();
+        handleTogglePause();
       } else if (
-        /^Digit[0-9]$/.test(e.code) ||
-        /^Numpad[0-9]$/.test(e.code)
+        /^Digit[4-9]$/.test(e.code) ||
+        /^Numpad[4-9]$/.test(e.code) ||
+        e.code === 'Digit0' ||
+        e.code === 'Numpad0'
       ) {
-        // Ánh xạ phím số 1..9, 0 theo đúng thứ tự công trình trong Tab đang mở
+        // Các phím số còn lại: chọn công trình theo đúng thứ tự Tab đang mở
         const digitStr = e.code.replace('Digit', '').replace('Numpad', '');
         const slotIndex = digitStr === '0' ? 9 : Number(digitStr) - 1;
         const tabTools = TOOLS.filter((t) => t.category === dockCategory);
@@ -283,17 +357,36 @@ export function useGameHotkeys({
           }
           soundEngine.playClick();
           setDockCollapsed(false);
-          setGameState((prev) => ({ ...prev, selectedTool: matchedTool.id }));
+          onSelectBuildTool(matchedTool.id);
         }
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onKeyUp = (e: KeyboardEvent) => {
+      keyboardInput.release(e.code);
+    };
+
+    const onBlur = () => {
+      keyboardInput.releaseAll();
+    };
+
+    // capture: true → chạy trước các handler con, tránh bị stopPropagation() chặn nhầm.
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+      keyboardInput.releaseAll();
+    };
   }, [
     gameState.mode,
     gameState.selectedTool,
     gameState.cityLevel,
+    gameState.unlockedRegions,
+    gameState.regions,
+    gameState.interRegionTradeUnlocked,
     dockCategory,
     pendingPlacementRisk,
     bankModalOpen,
@@ -302,17 +395,23 @@ export function useGameHotkeys({
     regionMapOpen,
     contextMenu,
     activePolicyDrawer,
+    hudMenusOpen,
+    hasBuildingFocus,
     setGameState,
     setDockCategory,
     setDockCollapsed,
-    setOnboardingCollapsed,
+    onToggleOnboarding,
     setPendingPlacementRisk,
     setBankModalOpen,
     setHowToPlayOpen,
     setRegionMapOpen,
     setContextMenu,
     setActivePolicyDrawer,
+    onCloseHudMenus,
+    onClearBuildingFocus,
     setHeatmapMode,
+    onSelectBuildTool,
+    onSetDayTickInterval,
     handleStartGame,
     handleRestartGame,
     handleTogglePause,

@@ -22,6 +22,7 @@ export interface TopHudBarProps {
   isTreasuryShaking: boolean;
   isTreasuryFlashing?: boolean;
   region9x9Unlocked: boolean;
+  autoRoadConnect: boolean;
   heatmapMode: HeatmapMode;
   advisorBriefing: AdvisorBriefing;
   advisorHudOpen: boolean;
@@ -37,6 +38,7 @@ export interface TopHudBarProps {
   onOpenRegionMap: () => void;
   onLockedRegionClick: () => void;
   onToggleHeatmap: () => void;
+  onToggleAutoRoadConnect: () => void;
   onSetDayTickInterval: (intervalMs: number) => void;
   onOpenSettlementModal: () => void;
   onToggleAdvisorHud: () => void;
@@ -69,6 +71,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   isTreasuryShaking,
   isTreasuryFlashing = false,
   region9x9Unlocked,
+  autoRoadConnect,
   heatmapMode,
   advisorBriefing,
   advisorHudOpen,
@@ -84,6 +87,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   onOpenRegionMap,
   onLockedRegionClick,
   onToggleHeatmap,
+  onToggleAutoRoadConnect,
   onSetDayTickInterval,
   onOpenSettlementModal,
   onToggleAdvisorHud,
@@ -816,6 +820,34 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                 style={{ '--mobile-menu-top': `${mobileMenuTop}px` } as React.CSSProperties}
                 className="fixed left-3 sm:left-auto sm:right-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-auto lg:right-0 lg:top-full lg:mt-1 z-[1300] w-[240px] max-w-[calc(100vw-24px)] rounded-xl border border-cyan-400/50 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="toggle-auto-road-connect-btn"
+                  aria-pressed={autoRoadConnect}
+                  title="Bật/Tắt tự động nối đường khi đặt/sửa đường mới"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                    onToggleAutoRoadConnect();
+                  }}
+                  className={`${menuItemBase} ${
+                    autoRoadConnect
+                      ? 'bg-emerald-950/60 text-emerald-200'
+                      : 'bg-slate-900/70 text-slate-300'
+                  }`}
+                >
+                  <span>🛣 Nối đường</span>
+                  <span
+                    className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                      autoRoadConnect
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {autoRoadConnect ? 'BẬT' : 'TẮT'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   role="menuitem"

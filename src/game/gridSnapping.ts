@@ -53,6 +53,20 @@ import {
   ToolId,
 } from './types';
 
+/**
+ * ROAD01.2: Công tắc "Nối đường" toàn cục cho thao tác đặt/sửa đường mới.
+ * - `true` (mặc định): giữ nguyên 100% thuật toán snap hiện có.
+ * - `false`: nối theo trục (`roadAxis`), chặn tự nối giữa 2 đường song song.
+ * Chỉ ảnh hưởng thao tác mới; ô đường cũ chưa phân trục vẫn giữ hình học legacy.
+ */
+let autoRoadConnectEnabled = true;
+export function setAutoRoadConnectEnabled(enabled: boolean): void {
+  autoRoadConnectEnabled = enabled;
+}
+export function isAutoRoadConnectEnabled(): boolean {
+  return autoRoadConnectEnabled;
+}
+
 export function getRoadConnections(
   grid: TileData[][],
   x: number,
@@ -69,16 +83,33 @@ export function getRoadConnections(
       ? grid[z][x].type
       : 'road_urban');
 
-  const check = (nx: number, nz: number): boolean => {
+  const selfAxis =
+    z >= 0 && z < grid.length && x >= 0 && x < grid[0].length
+      ? grid[z][x]?.roadAxis
+      : undefined;
+  const useAxisAware = !autoRoadConnectEnabled && Boolean(selfAxis);
+
+  const check = (nx: number, nz: number, dir: 'north' | 'south' | 'east' | 'west'): boolean => {
     if (nz < 0 || nz >= grid.length || nx < 0 || nx >= grid[0].length) {
       return false;
     }
-    return canRoadsConnect(currentTileType, grid[nz][nx].type);
+    if (!canRoadsConnect(currentTileType, grid[nz][nx].type)) return false;
+    if (!useAxisAware) return true;
+    const nAxis = grid[nz][nx].roadAxis;
+    if (!nAxis) return true; // Ô đường cũ chưa phân trục: giữ nguyên hình học legacy
+    if (selfAxis === 'JUNCTION' || nAxis === 'JUNCTION') return true;
+    const isVertical = dir === 'north' || dir === 'south';
+    if (isVertical) {
+      // Cấm tự nối ngang giữa 2 tuyến EW song song sát nhau
+      return !(selfAxis === 'EW' && nAxis === 'EW');
+    }
+    // Cấm tự nối dọc giữa 2 tuyến NS song song sát nhau
+    return !(selfAxis === 'NS' && nAxis === 'NS');
   };
-  const north = check(x, z - 1);
-  const south = check(x, z + 1);
-  const west = check(x - 1, z);
-  const east = check(x + 1, z);
+  const north = check(x, z - 1, 'north');
+  const south = check(x, z + 1, 'south');
+  const west = check(x - 1, z, 'west');
+  const east = check(x + 1, z, 'east');
   return {
     north,
     south,
@@ -121,7 +152,7 @@ export function detectRoadProximitySnap(
     }
     if (canRoadsConnect(targetRoadType, grid[nz1][nx1].type)) {
       conn[d.key] = true;
-    } else {
+    } else if (autoRoadConnectEnabled) {
       const nx2 = x + d.dx * 2;
       const nz2 = z + d.dz * 2;
       const midTile = grid[nz1][nx1];
@@ -175,6 +206,9 @@ export function refreshAllRoadJunctions(grid: TileData[][]): void {
     for (let x = 0; x < grid[z].length; x++) {
       const tile = grid[z][x];
       if (isRoadTile(tile.type)) {
+        // ROAD01.2: khi tắt "Nối đường", ô đường cũ chưa phân trục giữ nguyên
+        // junctionType để bảo toàn 100% hình học giao lộ đã xây trước đó.
+        if (!autoRoadConnectEnabled && !tile.roadAxis) continue;
         const c = getRoadConnections(grid, x, z, tile.type);
         tile.junctionType = c.junctionType;
       } else {
@@ -182,6 +216,74 @@ export function refreshAllRoadJunctions(grid: TileData[][]): void {
       }
     }
   }
+}
+
+/**
+ * ROAD01.2: Gán trục (`roadAxis`) cho ô đường vừa đặt khi tắt "Nối đường".
+ * Ưu tiên nối thẳng cùng trục, lan truyền sang nhánh cụt cùng trục, và chuyển
+ * thành `JUNCTION` khi có nhánh vuông góc chạm cạnh.
+ */
+function assignRoadAxisForPlacement(
+  grid: TileData[][],
+  x: number,
+  z: number
+): void {
+  const rows = grid.length;
+  const cols = rows > 0 ? grid[0].length : 0;
+  const isRoad = (nx: number, nz: number): boolean =>
+    nz >= 0 && nz < rows && nx >= 0 && nx < cols && isRoadTile(grid[nz][nx].type);
+  const tile = grid[z]?.[x];
+  if (!tile || !isRoadTile(tile.type)) return;
+
+  const hasN = isRoad(x, z - 1);
+  const hasS = isRoad(x, z + 1);
+  const hasE = isRoad(x + 1, z);
+  const hasW = isRoad(x - 1, z);
+  const hasNS = hasN || hasS;
+  const hasEW = hasE || hasW;
+
+  let axis: 'EW' | 'NS' | 'JUNCTION' =
+    hasNS && !hasEW
+      ? 'NS'
+      : hasEW && !hasNS
+      ? 'EW'
+      : hasNS && hasEW
+      ? 'JUNCTION'
+      : 'EW';
+
+  const propagateStub = (nx: number, nz: number, expected: 'EW' | 'NS') => {
+    if (!isRoad(nx, nz)) return;
+    const n = grid[nz][nx];
+    if (n.roadAxis) return;
+    const nHasEW = isRoad(nx + 1, nz) || isRoad(nx - 1, nz);
+    const nHasNS = isRoad(nx, nz + 1) || isRoad(nx, nz - 1);
+    if (expected === 'NS' && nHasNS && !nHasEW) n.roadAxis = 'NS';
+    if (expected === 'EW' && nHasEW && !nHasNS) n.roadAxis = 'EW';
+  };
+
+  // Lan truyền trục cho nhánh cụt cùng hướng trước khi kiểm tra vuông góc.
+  if (axis === 'NS') {
+    propagateStub(x, z - 1, 'NS');
+    propagateStub(x, z + 1, 'NS');
+  } else if (axis === 'EW') {
+    propagateStub(x + 1, z, 'EW');
+    propagateStub(x - 1, z, 'EW');
+  }
+
+  // Nếu có nhánh vuông góc đã phân trục chạm cạnh -> JUNCTION và đồng bộ nhánh đó.
+  const perpNeighbors: { x: number; z: number }[] = [];
+  if (hasN && grid[z - 1][x].roadAxis === 'EW') perpNeighbors.push({ x, z: z - 1 });
+  if (hasS && grid[z + 1][x].roadAxis === 'EW') perpNeighbors.push({ x, z: z + 1 });
+  if (hasE && grid[z][x + 1].roadAxis === 'NS') perpNeighbors.push({ x: x + 1, z });
+  if (hasW && grid[z][x - 1].roadAxis === 'NS') perpNeighbors.push({ x: x - 1, z });
+  if (perpNeighbors.length > 0) {
+    axis = 'JUNCTION';
+    for (const p of perpNeighbors) {
+      grid[p.z][p.x].roadAxis = 'JUNCTION';
+    }
+  }
+
+  tile.roadAxis = axis;
 }
 
 /**
@@ -597,13 +699,15 @@ export function canPlaceToolAtTile(
     }
     if (
       tile.hasDrainage ||
-      (tile.drainageRemainingDays && tile.drainageRemainingDays > 0)
+      (tile.drainageRemainingDays && tile.drainageRemainingDays > 0) ||
+      Boolean(tile.drainageCoveredBy)
     ) {
       return {
         allowed: false,
         isGhostBuilding: false,
         isColliding: false,
-        reason: 'Phân khu này đã có hoặc đang lắp đặt cống thoát nước.',
+        reason:
+          'Ô này đã có hệ thống thoát nước hoặc đã được phủ sóng bởi cống nâng cấp (1+6 ô).',
       };
     }
     const creditInfo = getCreditLimitInfo(state);
@@ -1649,6 +1753,7 @@ export function applyToolToTile(
       }
     }
 
+    if (!autoRoadConnectEnabled) assignRoadAxisForPlacement(nextGrid, x, z);
     refreshAllRoadJunctions(nextGrid);
     if (!snapMessage) {
       const updatedConn = getRoadConnections(nextGrid, x, z, targetType);
@@ -1682,6 +1787,7 @@ export function applyToolToTile(
   tile.isReservedPublicLand = false;
   tile.reservedCostPaid = undefined;
 
+  if (!autoRoadConnectEnabled) assignRoadAxisForPlacement(nextGrid, x, z);
   refreshAllRoadJunctions(nextGrid);
   recalculateGridLandValues(nextGrid);
 

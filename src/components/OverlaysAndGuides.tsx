@@ -917,10 +917,12 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-slate-300">Hệ thống thoát nước:</span>
               <span className="font-semibold text-cyan-300">
-                {tile.hasDrainage
-                  ? tile.isDrainageUpgraded
-                    ? `Cống Cấp 2 (${getCulvertCoveredTiles(gameState.grid, tile.x, tile.z).length}/7 ô)`
-                    : 'Cống Cấp 1 (1 ô · 5Tr/th)'
+                {tile.hasDrainage && tile.isDrainageUpgraded
+                  ? 'Đã nâng cấp (Phủ 7/7 ô)'
+                  : tile.hasDrainage
+                  ? 'Đã lắp đặt (Cấp 1 · 1 ô)'
+                  : Boolean(tile.drainageCoveredBy)
+                  ? 'Được phủ sóng (Vùng 1+6 ô)'
                   : tile.drainageRemainingDays && tile.drainageRemainingDays > 0
                   ? `Đang lắp (${tile.drainageRemainingDays}N)`
                   : 'Chưa lắp đặt'}
@@ -2531,6 +2533,11 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
                         }`}
                       >
                         📍 {b.customName}
+                        {b.category === 'flood' && (
+                          <span className="ml-1 text-[9px] font-mono px-1 py-0.5 rounded bg-sky-500/20 text-sky-300 align-middle">
+                            Định vị
+                          </span>
+                        )}
                       </button>
                       <span className="text-[9px] font-mono text-slate-400 shrink-0">
                         ({b.x + 1},{b.z + 1})

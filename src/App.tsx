@@ -42,11 +42,10 @@ import {
   getBuildingFinancialPreview,
   getCreditLimitInfo,
   getPolicyUnlockRequirementLabel,
-  getToolUnlockRequirementLabel,
   hasPlayerActuallyPlayed,
   isBuiltStructure,
+  isInterRegionTradeUnlocked,
   isPolicyUnlockedAtLevel,
-  isToolUnlockedAtLevel,
   loadGameStateFromLocalStorage,
   markSettlementReportRead,
   mortgageReservedLand,
@@ -58,6 +57,7 @@ import {
   restructureAllLoans,
   saveGameStateToLocalStorage,
   selectOrUnlockRegion,
+  setAutoRoadConnectEnabled,
   setDayTickInterval,
   settleAndCloseDeposit,
   stepSimulationDay,
@@ -405,6 +405,36 @@ export default function App() {
     soundEngine.playClick();
     setGameState((prev) => setDayTickInterval(prev, intervalMs));
   }, []);
+
+  // ROAD01.2: Bật/tắt công tắc "Nối đường" trong tab Tiện Ích.
+  const handleToggleAutoRoadConnect = useCallback(() => {
+    soundEngine.playClick();
+    setGameState((prev) => {
+      const nextEnabled = !(prev.autoRoadConnect ?? true);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(
+            'thinh_vuong_auto_road_connect_v1',
+            nextEnabled ? '1' : '0'
+          );
+        }
+      } catch {
+        // Bỏ qua lỗi storage (private mode / hết quota)
+      }
+      return {
+        ...prev,
+        autoRoadConnect: nextEnabled,
+        lastEventBanner: `🛣 Nối đường tự động: ${
+          nextEnabled ? 'BẬT' : 'TẮT'
+        } — ${nextEnabled ? 'giữ nguyên snap hiện có' : 'chỉ nối theo trục cho thao tác mới'}.`,
+      };
+    });
+  }, []);
+
+  // Đồng bộ cờ toàn cục cho gridSnapping mỗi khi trạng thái đổi (kể cả tải save).
+  useEffect(() => {
+    setAutoRoadConnectEnabled(gameState.autoRoadConnect ?? true);
+  }, [gameState.autoRoadConnect]);
 
   const triggerBudgetInsufficientFeedback = useCallback(() => {
     suppressNextBannerToastRef.current = true;
@@ -1229,13 +1259,14 @@ export default function App() {
   const handleFocusProblemBuilding = useCallback(
     (building: AdvisorProblemBuilding) => {
       soundEngine.playClick();
+      const target = building.targetTile ?? { x: building.x, z: building.z };
       setContextMenu(null);
       setFocusedBuildingId(building.instanceId);
-      setFocusedTileCoords({ x: building.x, z: building.z });
+      setFocusedTileCoords({ x: target.x, z: target.z });
       setGameState((prev) => ({
         ...prev,
-        selectedTile: { x: building.x, z: building.z },
-        lastEventBanner: `📍 Đã định vị 3D tới ${building.customName} (${building.x + 1},${building.z + 1}) — Bấm Esc để thoát theo dõi.`,
+        selectedTile: { x: target.x, z: target.z },
+        lastEventBanner: `📍 Đã định vị 3D tới ${building.customName} (${target.x + 1},${target.z + 1}) — Bấm Esc để thoát theo dõi.`,
       }));
     },
     []
@@ -1534,230 +1565,45 @@ export default function App() {
     setHoverInfo(null);
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        document.activeElement &&
-        ['INPUT', 'SELECT', 'TEXTAREA'].includes(
-          document.activeElement.tagName
-        )
-      ) {
-        return;
-      }
-
-      if (e.code === 'Escape') {
-        e.preventDefault();
-        if (macroPopoverOpen || welfarePopoverOpen || timeMenuOpen || toolsMenuOpen) {
-          closeHudMenus();
-        } else if (pendingPlacementRisk) {
-          setPendingPlacementRisk(null);
-        } else if (bankModalOpen) {
-          setBankModalOpen(false);
-        } else if (settlementModalOpen) {
-          handleCloseSettlementModal();
-        } else if (howToPlayOpen) {
-          setHowToPlayOpen(false);
-        } else if (regionMapOpen) {
-          setRegionMapOpen(false);
-        } else if (contextMenu) {
-          setContextMenu(null);
-        } else if (activePolicyDrawer) {
-          setActivePolicyDrawer(null);
-        } else if (focusedBuildingId || focusedTileCoords) {
-          clearBuildingFocus();
-        } else if (
-          gameState.mode === 'playing' &&
-          gameState.selectedTool !== 'inspect'
-        ) {
-          // Nhấn ESC khi đang chọn công trình: Hủy bỏ Ghost & đưa về con trỏ tự do
-          handleReleaseToolToFreePan();
-        } else if (gameState.mode === 'playing' || gameState.mode === 'paused') {
-          handleTogglePause();
-        }
-        return;
-      }
-
-      if (gameState.mode === 'title' || gameState.mode === 'gameover') {
-        if (e.code === 'Enter' || e.code === 'Space') {
-          e.preventDefault();
-          if (gameState.mode === 'title') handleStartGame();
-          else handleRestartGame();
-        }
-        return;
-      }
-
-      // Phím Shift: Thả công cụ đang dính vào chuột sau khi xây xong để tự do lia map
-      if (
-        e.key === 'Shift' ||
-        e.code === 'ShiftLeft' ||
-        e.code === 'ShiftRight'
-      ) {
-        e.preventDefault();
-        handleReleaseToolToFreePan();
-        return;
-      }
-
-      // Chuyển nhanh 4 Tab nhóm công trình bằng F1 - F4
-      if (e.code === 'F1') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setDockCategory('road');
-        setDockCollapsed(false);
-        return;
-      }
-      if (e.code === 'F2') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setDockCategory('zoning');
-        setDockCollapsed(false);
-        return;
-      }
-      if (e.code === 'F3') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setDockCategory('infra');
-        setDockCollapsed(false);
-        return;
-      }
-      if (e.code === 'F4') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setDockCategory('special');
-        setDockCollapsed(false);
-        return;
-      }
-
-      // Space hoặc P: Tạm dừng / Tiếp tục
-      if (e.code === 'Space' || e.code === 'KeyP') {
-        e.preventDefault();
-        handleTogglePause();
-        return;
-      }
-
-      if (e.code === 'KeyE') {
-        e.preventDefault();
-        if (!isPolicyUnlockedAtLevel('region_9x9', gameState.cityLevel)) {
-          soundEngine.playError();
-          setGameState((prev) => ({
-            ...prev,
-            lastEventBanner: `🔒 ${getPolicyUnlockRequirementLabel('region_9x9')}`,
-          }));
-          return;
-        }
-        setRegionMapOpen((v) => !v);
-      } else if (e.code === 'Slash') {
-        e.preventDefault();
-        setHowToPlayOpen((v) => !v);
-      } else if (e.code === 'KeyM') {
-        e.preventDefault();
-        handleToggleMute();
-      } else if (e.code === 'KeyR') {
-        e.preventDefault();
-        handleRestartGame();
-      } else if (e.code === 'KeyH') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setDockCollapsed((c) => !c);
-      } else if (e.code === 'KeyQ') {
-        e.preventDefault();
-        handleToggleOnboarding();
-      } else if (e.code === 'KeyT') {
-        e.preventDefault();
-        setActivePolicyDrawer((prev) =>
-          prev === 'economy' ? null : 'economy'
-        );
-      } else if (e.code === 'KeyG') {
-        e.preventDefault();
-        setActivePolicyDrawer((prev) =>
-          prev === 'traffic' ? null : 'traffic'
-        );
-      } else if (e.code === 'KeyC') {
-        e.preventDefault();
-        handleToggleAdvisorHud();
-      } else if (e.code === 'KeyB') {
-        e.preventDefault();
-        if (settlementModalOpen) {
-          handleCloseSettlementModal();
-        } else {
-          handleOpenSettlementModal();
-        }
-      } else if (e.code === 'KeyV') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setDockCategory('special');
-        setDockCollapsed(false);
-        handleSelectBuildTool('sub_drainage');
-      } else if (e.code === 'KeyJ') {
-        e.preventDefault();
-        handleTriggerConcert();
-      } else if (e.code === 'KeyL') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setHeatmapMode((prev) => (prev === 'land_value' ? 'none' : 'land_value'));
-      } else if (e.code === 'KeyK') {
-        e.preventDefault();
-        soundEngine.playClick();
-        setBankModalOpen((v) => !v);
-      } else if (
-        /^Digit[0-9]$/.test(e.code) ||
-        /^Numpad[0-9]$/.test(e.code)
-      ) {
-        // Ánh xạ phím số 1..9, 0 theo đúng thứ tự công trình trong Tab đang mở
-        const digitStr = e.code.replace('Digit', '').replace('Numpad', '');
-        const slotIndex = digitStr === '0' ? 9 : Number(digitStr) - 1;
-        const tabTools = TOOLS.filter((t) => t.category === dockCategory);
-        const matchedTool = tabTools[slotIndex];
-        if (matchedTool) {
-          e.preventDefault();
-          if (!isToolUnlockedAtLevel(matchedTool.id, gameState.cityLevel)) {
-            soundEngine.playError();
-            setGameState((prev) => ({
-              ...prev,
-              lastEventBanner: `🔒 ${getToolUnlockRequirementLabel(matchedTool.id)}`,
-            }));
-            return;
-          }
-          soundEngine.playClick();
-          setDockCollapsed(false);
-          handleSelectBuildTool(matchedTool.id as ToolId);
-        }
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    gameState.mode,
-    gameState.selectedTool,
-    gameState.cityLevel,
+  // HK-01: Toàn bộ phím tắt được quản lý tập trung tại useGameHotkeys (nguồn duy nhất).
+  useGameHotkeys({
+    gameState,
+    setGameState,
     dockCategory,
+    setDockCategory,
+    setDockCollapsed,
+    onToggleOnboarding: handleToggleOnboarding,
     pendingPlacementRisk,
+    setPendingPlacementRisk,
     bankModalOpen,
+    setBankModalOpen,
     settlementModalOpen,
     howToPlayOpen,
+    setHowToPlayOpen,
     regionMapOpen,
+    setRegionMapOpen,
     contextMenu,
+    setContextMenu,
     activePolicyDrawer,
-    macroPopoverOpen,
-    welfarePopoverOpen,
-    timeMenuOpen,
-    toolsMenuOpen,
-    focusedBuildingId,
-    focusedTileCoords,
-    clearBuildingFocus,
-    closeHudMenus,
+    setActivePolicyDrawer,
+    hudMenusOpen:
+      macroPopoverOpen || welfarePopoverOpen || timeMenuOpen || toolsMenuOpen,
+    onCloseHudMenus: closeHudMenus,
+    hasBuildingFocus: Boolean(focusedBuildingId || focusedTileCoords),
+    onClearBuildingFocus: clearBuildingFocus,
+    setHeatmapMode,
+    onSelectBuildTool: handleSelectBuildTool,
+    onSetDayTickInterval: handleChangeDayTickInterval,
     handleStartGame,
     handleRestartGame,
     handleTogglePause,
     handleToggleMute,
     handleReleaseToolToFreePan,
     handleToggleAdvisorHud,
-    handleToggleOnboarding,
-    handleSelectBuildTool,
     handleOpenSettlementModal,
     handleCloseSettlementModal,
     handleTriggerConcert,
-  ]);
+  });
 
   const advisorBriefing = generateCityAdvisorBriefing(gameState);
   const currentLevelSpec =
@@ -1775,10 +1621,9 @@ export default function App() {
   const activeOnboardingQuest =
     ONBOARDING_QUESTS.find((q) => q.step === onboardingProgress.onboardingStep) ??
     ONBOARDING_QUESTS[ONBOARDING_QUESTS.length - 1];
-  const region9x9Unlocked = isPolicyUnlockedAtLevel(
-    'region_9x9',
-    gameState.cityLevel
-  );
+  // REG05.0: Mở khóa Giao thương Liên Vùng theo Thành phố Trung tâm (toàn cục),
+  // không dùng cityLevel của vùng đang điều hành.
+  const region9x9Unlocked = isInterRegionTradeUnlocked(gameState);
 
   const activeCoords = hoverInfo ?? gameState.selectedTile;
   const activeTile =
@@ -2024,6 +1869,7 @@ export default function App() {
               isTreasuryShaking={isTreasuryShaking}
               isTreasuryFlashing={isTreasuryFlashing}
               region9x9Unlocked={region9x9Unlocked}
+              autoRoadConnect={gameState.autoRoadConnect ?? true}
               heatmapMode={heatmapMode}
               advisorBriefing={advisorBriefing}
               advisorHudOpen={advisorHudOpen}
@@ -2049,6 +1895,7 @@ export default function App() {
                 )
               }
               onSetDayTickInterval={handleChangeDayTickInterval}
+              onToggleAutoRoadConnect={handleToggleAutoRoadConnect}
               onOpenSettlementModal={handleOpenSettlementModal}
               onToggleAdvisorHud={handleToggleAdvisorHud}
               onToggleGraphicQuality={handleToggleGraphicQuality}
