@@ -3743,7 +3743,7 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
       spontTile,
       state.policies,
       state.metrics.pci,
-      state.metrics.supplyMultiplier,
+      state.metrics.supplyChainIndex,
       state.metrics.labor,
       state.activeConcertMonths,
       state.difficulty

@@ -1761,8 +1761,9 @@ export function stepPublicLandAndAuctionsDay(grid: TileData[][]): {
       const tile = grid[z][x];
       if (!tile.isReservedPublicLand) continue;
       tile.publicLandAgeDays = (tile.publicLandAgeDays ?? 0) + 1;
-      if ((tile.auctionRemainingDays ?? 0) > 0) {
-        tile.auctionRemainingDays = Math.max(0, tile.auctionRemainingDays - 1);
+      const currentRem = tile.auctionRemainingDays ?? 0;
+      if (currentRem > 0) {
+        tile.auctionRemainingDays = Math.max(0, currentRem - 1);
         if (tile.auctionRemainingDays === 0) {
           readyAuctionCoords.push({ x, z });
         }
