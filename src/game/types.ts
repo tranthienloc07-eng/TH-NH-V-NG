@@ -1,5 +1,12 @@
 export type GameStateMode = 'title' | 'playing' | 'paused' | 'gameover';
 
+export type HeatmapMode =
+  | 'none'
+  | 'land_value'
+  | 'welfare'
+  | 'utilities'
+  | 'drainage';
+
 export type SeasonType = 'dry' | 'monsoon' | 'high_tide';
 
 export type WealthLevel = 'low' | 'mid' | 'high';
@@ -110,6 +117,16 @@ export interface RoadConnections {
   west: boolean;
   east: boolean;
   junctionType?: RoadJunctionType;
+  orientation?: RoadOrientation;
+}
+
+export type RoadOrientation = 'NS' | 'EW';
+
+export interface RoadConnectionsMask {
+  north: boolean;
+  south: boolean;
+  west: boolean;
+  east: boolean;
 }
 
 export interface LaborTierCounts {
@@ -236,6 +253,8 @@ export interface TileData {
   citHistory?: MonthlyCitEntry[];    // Lịch sử doanh thu Thuế TNDN (CIT) theo từng tháng của công trình
   lowEfficiencyMonths?: number;      // Số tháng liên tiếp công trình kinh tế chạy < 50% công suất
   localSupplyIndex?: number;         // Chỉ số chuỗi cung ứng cục bộ bán kính 5 ô (0 - 100%, không cộng dồn khi đặt cạnh nhau)
+  roadOrientation?: RoadOrientation;
+  roadConnectionsMask?: RoadConnectionsMask;
 }
 
 export interface TileDetailedReport {
@@ -724,6 +743,9 @@ export interface AdvisorRecommendation {
   drawerTab?: 'economy' | 'traffic';
   locked?: boolean;
   requiredUnlockLabel?: string;
+  targetTile?: { x: number; z: number };
+  clusterSize?: number;
+  affectedBuildings?: number;
 }
 
 export interface AdvisorBriefing {

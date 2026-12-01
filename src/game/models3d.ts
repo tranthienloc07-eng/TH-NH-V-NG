@@ -392,11 +392,13 @@ export function getConnectedRoadTexture(
 ): THREE.CanvasTexture {
   const hasNS = conn.north || conn.south;
   const hasWE = conn.west || conn.east;
+  const fallbackEW = !hasNS && !hasWE && conn.orientation === 'EW';
+  const fallbackNS = !hasNS && !hasWE && !fallbackEW;
 
-  const n = conn.north || (!hasNS && !hasWE);
-  const s = conn.south || (!hasNS && !hasWE);
-  const w = conn.west;
-  const e = conn.east;
+  const n = conn.north || fallbackNS;
+  const s = conn.south || fallbackNS;
+  const w = conn.west || fallbackEW;
+  const e = conn.east || fallbackEW;
 
   const fullNS = (n || s) && !w && !e;
   const fullWE = (w || e) && !n && !s;
@@ -692,11 +694,15 @@ function getRoadSurfaceMat(
 ): THREE.MeshStandardMaterial {
   const hasNS = conn.north || conn.south;
   const hasWE = conn.west || conn.east;
-  const n = conn.north || (!hasNS && !hasWE);
-  const s = conn.south || (!hasNS && !hasWE);
+  const fallbackEW = !hasNS && !hasWE && conn.orientation === 'EW';
+  const fallbackNS = !hasNS && !hasWE && !fallbackEW;
+  const n = conn.north || fallbackNS;
+  const s = conn.south || fallbackNS;
+  const w = conn.west || fallbackEW;
+  const e = conn.east || fallbackEW;
   const key = `roadmat_${isHighway ? 'hw' : 'ur'}_${n ? 1 : 0}${s ? 1 : 0}${
-    conn.west ? 1 : 0
-  }${conn.east ? 1 : 0}`;
+    w ? 1 : 0
+  }${e ? 1 : 0}`;
   let m = roadMatCache.get(key);
   if (!m) {
     m = new THREE.MeshStandardMaterial({
@@ -816,13 +822,15 @@ function addFlagBoulevardDecor(
     (roadConn.east ? 1 : 0);
   const hasNS = roadConn.north || roadConn.south;
   const hasWE = roadConn.west || roadConn.east;
+  const fallbackEW = connCount === 0 && roadConn.orientation === 'EW';
   const isStraightNS =
     (roadConn.north && roadConn.south && !hasWE) ||
     (connCount === 1 && hasNS) ||
-    connCount === 0;
+    (connCount === 0 && !fallbackEW);
   const isStraightWE =
     (roadConn.west && roadConn.east && !hasNS) ||
-    (connCount === 1 && hasWE);
+    (connCount === 1 && hasWE) ||
+    fallbackEW;
   const isCornerOrJunction = !isStraightNS && !isStraightWE;
 
   // Cắm trụ cờ inox đứng thẳng 90 độ dọc 2 bên vỉa hè (không chắn giao lộ)
@@ -1146,7 +1154,8 @@ function buildCableStayedRiverBridge(
     roadConn.east ||
     bridgeCtx.westBridge ||
     bridgeCtx.eastBridge;
-  const isEW = hasWE && !hasNS;
+  const isEW =
+    (hasWE && !hasNS) || (!hasNS && !hasWE && roadConn.orientation === 'EW');
 
   const concretePierMat = getMat(0x94a3b8, 0.72, 0.14);
   const towerLightMat = getMat(0xe2e8f0, 0.38, 0.28);
@@ -1364,7 +1373,8 @@ function buildAlleyCivicRiverBridge(
     roadConn.east ||
     bridgeCtx.westBridge ||
     bridgeCtx.eastBridge;
-  const isEW = hasWE && !hasNS;
+  const isEW =
+    (hasWE && !hasNS) || (!hasNS && !hasWE && roadConn.orientation === 'EW');
 
   const concreteDeckMat = getMat(0xcbd5e1, 0.78, 0.08);
   const concretePierMat = getMat(0x94a3b8, 0.8, 0.1);
@@ -3930,8 +3940,12 @@ export function buildTileStructureGroup(
 
       const hasAny =
         roadConn.north || roadConn.south || roadConn.west || roadConn.east;
-      const n = roadConn.north || !hasAny;
-      const so = roadConn.south || !hasAny;
+      const fallbackEW = !hasAny && roadConn.orientation === 'EW';
+      const fallbackNS = !hasAny && !fallbackEW;
+      const n = roadConn.north || fallbackNS;
+      const so = roadConn.south || fallbackNS;
+      const w = roadConn.west || fallbackEW;
+      const e = roadConn.east || fallbackEW;
 
       if (n) {
         const armN = new THREE.Mesh(
@@ -3949,7 +3963,7 @@ export function buildTileStructureGroup(
         armS.position.set(0, 0.04 * s, 1.3 * s);
         group.add(armS);
       }
-      if (roadConn.west) {
+      if (w) {
         const armW = new THREE.Mesh(
           new THREE.BoxGeometry(1.45 * s, 0.08 * s, 1.65 * s),
           alleyMat
@@ -3957,7 +3971,7 @@ export function buildTileStructureGroup(
         armW.position.set(-1.3 * s, 0.04 * s, 0);
         group.add(armW);
       }
-      if (roadConn.east) {
+      if (e) {
         const armE = new THREE.Mesh(
           new THREE.BoxGeometry(1.45 * s, 0.08 * s, 1.65 * s),
           alleyMat
@@ -4062,8 +4076,10 @@ export function buildTileStructureGroup(
       const barrierMat = getMat(0xe2e8f0, 0.6, 0.2);
       const hasNS = roadConn.north || roadConn.south;
       const hasWE = roadConn.west || roadConn.east;
-      const isWEOnly = hasWE && !hasNS;
-      const isNSOnly = (hasNS || (!hasNS && !hasWE)) && !hasWE;
+      const fallbackEW = !hasNS && !hasWE && roadConn.orientation === 'EW';
+      const isWEOnly = (hasWE && !hasNS) || fallbackEW;
+      const isNSOnly =
+        (hasNS || (!hasNS && !hasWE)) && !hasWE && !fallbackEW;
 
       if (isWEOnly) {
         for (const side of [-1, 1]) {
@@ -4296,8 +4312,12 @@ export function updateRoadSnapPreviewGroup(
   previewGroup.add(hub);
 
   const hasAny = conn.north || conn.south || conn.west || conn.east;
-  const n = conn.north || !hasAny;
-  const so = conn.south || !hasAny;
+  const fallbackEW = !hasAny && conn.orientation === 'EW';
+  const fallbackNS = !hasAny && !fallbackEW;
+  const n = conn.north || fallbackNS;
+  const so = conn.south || fallbackNS;
+  const w = conn.west || fallbackEW;
+  const e = conn.east || fallbackEW;
 
   if (n) {
     const arm = new THREE.Mesh(
@@ -4315,7 +4335,7 @@ export function updateRoadSnapPreviewGroup(
     arm.position.set(0, 0.16, 1.2 * s);
     previewGroup.add(arm);
   }
-  if (conn.west) {
+  if (w) {
     const arm = new THREE.Mesh(
       new THREE.BoxGeometry(1.45 * s, 0.08, 0.65 * s),
       previewMat
@@ -4323,7 +4343,7 @@ export function updateRoadSnapPreviewGroup(
     arm.position.set(-1.2 * s, 0.16, 0);
     previewGroup.add(arm);
   }
-  if (conn.east) {
+  if (e) {
     const arm = new THREE.Mesh(
       new THREE.BoxGeometry(1.45 * s, 0.08, 0.65 * s),
       previewMat
@@ -4731,47 +4751,67 @@ export function createWaterShipMesh(
 
 export interface BuildingLocatorPinHandle {
   group: THREE.Group;
+  pinMat: THREE.MeshStandardMaterial;
+  wireMat: THREE.LineBasicMaterial;
   dispose: () => void;
 }
 
 /**
- * EA02: Tạo Pin định vị 3D (OctahedronGeometry kéo dài trục Y màu #22c55e + khung EdgesGeometry #4ade80)
- * để đánh dấu công trình được chọn từ Bảng Cố Vấn Kinh Tế.
+ * EA02 + ADV-FLOOD-01: Tạo Pin định vị 3D nổi bật (kim cương vàng hổ phách #facc15 + viền trắng + vòng hào quang)
+ * để đánh dấu công trình hoặc cụm ngập được chọn từ Bảng Cố Vấn Kinh Tế.
  */
 export function createBuildingLocatorPin(): BuildingLocatorPinHandle {
   const group = new THREE.Group();
-  const pinGeo = new THREE.OctahedronGeometry(0.45, 0);
-  pinGeo.scale(0.85, 1.45, 0.85);
+  const pinGeo = new THREE.OctahedronGeometry(0.56, 0);
+  pinGeo.scale(0.95, 1.55, 0.95);
   const pinMat = new THREE.MeshStandardMaterial({
-    color: 0x22c55e,
-    emissive: 0x22c55e,
-    emissiveIntensity: 0.6,
+    color: 0xfacc15,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.95,
     transparent: true,
-    opacity: 0.82,
-    roughness: 0.25,
-    metalness: 0.1,
+    opacity: 0.92,
+    roughness: 0.18,
+    metalness: 0.15,
   });
   const pinMesh = new THREE.Mesh(pinGeo, pinMat);
-  pinMesh.renderOrder = 20;
+  pinMesh.renderOrder = 22;
 
   const edgeGeo = new THREE.EdgesGeometry(pinGeo);
-  const edgeMat = new THREE.LineBasicMaterial({
-    color: 0x4ade80,
+  const wireMat = new THREE.LineBasicMaterial({
+    color: 0xffffff,
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.98,
   });
-  const wire = new THREE.LineSegments(edgeGeo, edgeMat);
-  wire.renderOrder = 21;
+  const wire = new THREE.LineSegments(edgeGeo, wireMat);
+  wire.renderOrder = 23;
   pinMesh.add(wire);
+
+  const haloGeo = new THREE.RingGeometry(0.72, 0.98, 24);
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const halo = new THREE.Mesh(haloGeo, haloMat);
+  halo.rotation.x = -Math.PI / 2;
+  halo.position.y = -0.82;
+  halo.renderOrder = 21;
+
   group.add(pinMesh);
+  group.add(halo);
 
   return {
     group,
+    pinMat,
+    wireMat,
     dispose: () => {
       pinGeo.dispose();
       pinMat.dispose();
       edgeGeo.dispose();
-      edgeMat.dispose();
+      wireMat.dispose();
+      haloGeo.dispose();
+      haloMat.dispose();
     },
   };
 }

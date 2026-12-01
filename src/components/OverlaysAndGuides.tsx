@@ -355,13 +355,13 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                 onChange={(e) => setNameDraft(e.target.value)}
                 onKeyDown={(e) => {
                   e.stopPropagation();
-                  if (e.key === 'Escape') {
+                  if (e.code === 'Escape') {
                     e.preventDefault();
                     isCancellingRef.current = true;
                     setNameDraft(displayBuildingName);
                     setEditingName(false);
                     e.currentTarget.blur();
-                  } else if (e.key === 'Enter') {
+                  } else if (e.code === 'Enter' || e.code === 'NumpadEnter') {
                     e.preventDefault();
                     if (isCancellingRef.current) {
                       isCancellingRef.current = false;
@@ -1393,10 +1393,10 @@ export const HowToPlayModal: React.FC<{
               • <strong className="text-emerald-300">T / G / C / B:</strong> Thuế [T] · Giao thông [G] · Cố vấn [C] · Báo cáo [B]
             </div>
             <div>
-              • <strong className="text-sky-300">E / Q / V / J:</strong> Vùng &amp; Giao thương [E] · Nhiệm vụ [Q] · Cống ngầm [V] · Concert [J]
+              • <strong className="text-sky-300">K / L / E / Q:</strong> Ngân hàng [K] · Giá đất [L] · Vùng [E] · Nhiệm vụ [Q]
             </div>
             <div>
-              • <strong className="text-sky-300">H / Space·P / R / Esc:</strong> Ẩn HUD [H] · Pause [Space/P] · Reset [R] · Đóng/Thả [Esc]
+              • <strong className="text-sky-300">V / J / H / Space·P / R / Esc:</strong> Cống [V] · Concert [J] · Ẩn HUD [H] · Pause [Space/P] · Đóng/Thả [Esc]
             </div>
           </div>
         </div>
@@ -2303,6 +2303,11 @@ interface CityAdvisorPanelProps {
   advisorBriefing: AdvisorBriefing;
   focusedBuildingId: string | null;
   onFocusBuilding: (building: AdvisorProblemBuilding) => void;
+  onLocateTile?: (
+    coords: { x: number; z: number },
+    label: string,
+    recId: string
+  ) => void;
   onBatchFixCategory: (
     category: Exclude<AdvisorProblemCategory, 'all'>,
     toolId: ToolId
@@ -2324,6 +2329,7 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
   advisorBriefing,
   focusedBuildingId,
   onFocusBuilding,
+  onLocateTile,
   onBatchFixCategory,
   onExecuteAction,
   onClose,
@@ -2367,7 +2373,7 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
       onPointerMove={stopHudPropagation}
       onPointerUp={stopHudPropagation}
       onWheel={(e) => e.stopPropagation()}
-      className="hud-container pointer-events-auto ml-auto w-full max-w-[368px] max-h-[54vh] overflow-y-auto custom-scrollbar rounded-xl border border-emerald-400/55 bg-[#0b1520]/95 p-2.5 text-slate-100 shadow-2xl toast-fade-in"
+      className="hud-container pointer-events-auto ml-auto w-full max-w-[368px] max-h-[58vh] lg:max-h-[calc(100vh-148px)] overflow-y-auto custom-scrollbar rounded-xl border border-emerald-400/55 bg-[#0b1520]/95 p-2.5 text-slate-100 shadow-2xl toast-fade-in"
     >
       <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-700/80">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -2526,7 +2532,7 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
                           e.stopPropagation();
                           onFocusBuilding(b);
                         }}
-                        className={`text-left text-[11px] cursor-pointer hover:text-emerald-300 transition ${
+                        className={`text-left text-[11px] cursor-pointer hover:text-emerald-300 transition truncate ${
                           isFocused
                             ? 'font-bold text-emerald-400 underline'
                             : 'font-semibold text-amber-200'
@@ -2539,9 +2545,26 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
                           </span>
                         )}
                       </button>
-                      <span className="text-[9px] font-mono text-slate-400 shrink-0">
-                        ({b.x + 1},{b.z + 1})
-                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-[9px] font-mono text-slate-400">
+                          ({b.x + 1},{b.z + 1})
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`advisor-locate-problem-${b.instanceId}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onFocusBuilding(b);
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border cursor-pointer transition ${
+                            isFocused
+                              ? 'bg-emerald-400 text-slate-950 border-white'
+                              : 'bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 border-sky-400/60'
+                          }`}
+                        >
+                          Định vị
+                        </button>
+                      </div>
                     </div>
                     <div
                       data-testid={`advisor-problem-detail-${b.instanceId}`}
@@ -2611,7 +2634,7 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
               <p className="text-[10px] text-slate-300 leading-snug">
                 {rec.analysis}
               </p>
-              <div className="flex items-center justify-between gap-2 pt-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
                 {rec.locked && rec.requiredUnlockLabel ? (
                   <span
                     data-testid={`advisor-lock-badge-${rec.id}`}
@@ -2622,24 +2645,57 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
                 ) : (
                   <span />
                 )}
-                <button
-                  type="button"
-                  data-testid={`advisor-action-${rec.id}`}
-                  aria-disabled={rec.locked ? 'true' : 'false'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onExecuteAction(rec);
-                  }}
-                  className={`px-2 py-1 rounded-md font-extrabold text-[10px] whitespace-nowrap shrink-0 shadow ${
-                    rec.locked
-                      ? 'bg-slate-800 border border-amber-500/40 text-amber-300 cursor-not-allowed'
-                      : rec.id === 'rec_early_flood_warning_n20'
-                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer'
-                      : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
-                  }`}
-                >
-                  {rec.locked ? `🔒 ${rec.actionLabel}` : rec.actionLabel}
-                </button>
+                <div className="flex items-center gap-1.5 ml-auto">
+                  {rec.targetTile && (
+                    <button
+                      type="button"
+                      data-testid={`advisor-locate-rec-${rec.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onLocateTile && rec.targetTile) {
+                          onLocateTile(rec.targetTile, rec.title, rec.id);
+                        } else if (rec.targetTile) {
+                          onFocusBuilding({
+                            instanceId: rec.id,
+                            customName: rec.title,
+                            tileType: 'empty_land',
+                            x: rec.targetTile.x,
+                            z: rec.targetTile.z,
+                            category: rec.id.includes('flood') ? 'flood' : 'staff',
+                            issueSummary: rec.analysis,
+                            quickFixToolId: rec.toolId,
+                            quickFixLabel: rec.actionLabel,
+                          });
+                        }
+                      }}
+                      className={`px-2 py-1 rounded-md font-extrabold text-[10px] border whitespace-nowrap shrink-0 cursor-pointer transition ${
+                        focusedBuildingId === rec.id
+                          ? 'bg-emerald-400 text-slate-950 border-white shadow'
+                          : 'bg-sky-500/25 hover:bg-sky-500/40 text-sky-200 border-sky-400/70'
+                      }`}
+                    >
+                      📍 Định vị
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`advisor-action-${rec.id}`}
+                    aria-disabled={rec.locked ? 'true' : 'false'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onExecuteAction(rec);
+                    }}
+                    className={`px-2 py-1 rounded-md font-extrabold text-[10px] whitespace-nowrap shrink-0 shadow ${
+                      rec.locked
+                        ? 'bg-slate-800 border border-amber-500/40 text-amber-300 cursor-not-allowed'
+                        : rec.id === 'rec_early_flood_warning_n20'
+                        ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer'
+                        : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
+                    }`}
+                  >
+                    {rec.locked ? `🔒 ${rec.actionLabel}` : rec.actionLabel}
+                  </button>
+                </div>
               </div>
             </div>
           ))}

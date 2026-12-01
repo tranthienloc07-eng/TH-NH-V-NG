@@ -4357,3 +4357,372 @@ export function calculateRegionalTradeSummary(
     netTradeBalance: Number((roundedRev - roundedFee).toFixed(3)),
   };
 }
+
+// =========================================================================
+// MDP02-Rev3: BẢN ĐỒ NHIỆT 4 LỚP (L · U · I · O) EVALUATION HELPERS
+// =========================================================================
+
+/**
+ * Lớp [U] - Phủ An sinh (welfare):
+ * Tô màu từng ô theo điểm phúc lợi 3 trụ cột WEL-01:
+ * - #0D9488 Xanh ngọc đậm (≥10đ)
+ * - #22C55E Xanh lá (6–9đ)
+ * - #EAB308 Vàng (1–5đ)
+ * - #F97316 / #EF4444 Cam/Đỏ (0đ hoặc ô nhiễm nặng)
+ */
+export function evaluateTileWelfareScore(
+  grid: TileData[][],
+  x: number,
+  z: number
+): {
+  score: number;
+  colorHex: number;
+  colorCss: string;
+  isSeverePolluted: boolean;
+} {
+  const tile = grid[z]?.[x];
+  if (!tile || tile.type === 'river_water' || tile.elevation === -1) {
+    return { score: 0, colorHex: 0x0369a1, colorCss: '#0369a1', isSeverePolluted: false };
+  }
+
+  let score = 0;
+  let hasHospitalOrSchool = false;
+  let hasCommunity = false;
+  let hasClinic = false;
+  let hasPark = false;
+  let hasFlagBoulevard = false;
+  let hasDirectFactoryPollution = false;
+  let hasNearbyFactoryPollution = false;
+
+  if (tile.type === 'ind_factory') {
+    hasDirectFactoryPollution = true;
+  }
+
+  for (let rz = 0; rz < grid.length; rz++) {
+    for (let rx = 0; rx < grid[rz].length; rx++) {
+      const other = grid[rz][rx];
+      if (!other) continue;
+      const d = Math.max(Math.abs(rx - x), Math.abs(rz - z));
+      if (d === 0 && other.type === 'ind_factory') {
+        hasDirectFactoryPollution = true;
+      }
+      if (other.constructionRemainingDays > 0) continue;
+
+      if (
+        other.type === 'pub_hospital' ||
+        other.type === 'priv_hospital' ||
+        other.type === 'pub_school' ||
+        other.type === 'priv_school' ||
+        other.type === 'pub_edu_med'
+      ) {
+        if (d <= 5) hasHospitalOrSchool = true;
+      } else if (other.type === 'community') {
+        if (d <= 4) hasCommunity = true;
+      } else if (other.type === 'clinic') {
+        if (d <= 4) hasClinic = true;
+      } else if (other.type === 'park') {
+        if (d <= 3) hasPark = true;
+      } else if (other.type === 'ind_factory') {
+        if (d <= 1) hasDirectFactoryPollution = true;
+        else if (d <= 2) hasNearbyFactoryPollution = true;
+      }
+
+      if (other.type === 'road_urban' && other.isFlagBoulevard) {
+        if (d <= 2) hasFlagBoulevard = true;
+      }
+    }
+  }
+
+  if (hasHospitalOrSchool) score += 12;
+  if (hasCommunity) score += 10;
+  if (hasClinic) score += 6;
+  if (hasPark) score += 4;
+  if (hasFlagBoulevard) score += 0.3;
+  if (hasDirectFactoryPollution) score -= 5;
+  else if (hasNearbyFactoryPollution) score -= 4;
+
+  const isSeverePolluted = hasDirectFactoryPollution;
+
+  let colorHex: number;
+  let colorCss: string;
+
+  if (isSeverePolluted || score < 0) {
+    colorHex = 0xef4444;
+    colorCss = '#EF4444';
+  } else if (score >= 10) {
+    colorHex = 0x0d9488;
+    colorCss = '#0D9488';
+  } else if (score >= 6) {
+    colorHex = 0x22c55e;
+    colorCss = '#22C55E';
+  } else if (score >= 1) {
+    colorHex = 0xeab308;
+    colorCss = '#EAB308';
+  } else {
+    colorHex = 0xf97316;
+    colorCss = '#F97316';
+  }
+
+  return { score: Number(score.toFixed(1)), colorHex, colorCss, isSeverePolluted };
+}
+
+/**
+ * Lớp [I] - Phủ Điện – Nước (utilities):
+ * - #22C55E Xanh lá (đủ Điện + Nước)
+ * - #EAB308 Vàng (thiếu Điện)
+ * - #06B6D4 Xanh lơ (thiếu Nước)
+ * - #EF4444 Đỏ (thiếu cả hai)
+ */
+export function evaluateTileUtilitiesStatus(
+  grid: TileData[][],
+  x: number,
+  z: number,
+  utilityLoadPercent = 0
+): {
+  hasPower: boolean;
+  hasWater: boolean;
+  colorHex: number;
+  colorCss: string;
+} {
+  const tile = grid[z]?.[x];
+  if (!tile || tile.type === 'river_water' || tile.elevation === -1) {
+    return { hasPower: false, hasWater: true, colorHex: 0x0369a1, colorCss: '#0369a1' };
+  }
+
+  let hasPowerStation = false;
+  let minPowerDist = 999;
+  let minWaterStationDist = 999;
+  let minRiverDist = 999;
+
+  for (let rz = 0; rz < grid.length; rz++) {
+    for (let rx = 0; rx < grid[rz].length; rx++) {
+      const other = grid[rz][rx];
+      if (!other) continue;
+      const d = Math.max(Math.abs(rx - x), Math.abs(rz - z));
+      if (other.type === 'river_water' || other.elevation === -1 || other.type === 'lowland_marsh') {
+        if (d < minRiverDist) minRiverDist = d;
+      }
+      if (other.type === 'util_power_water' && other.constructionRemainingDays === 0) {
+        const assigned =
+          other.assignedWorkers.unskilled +
+          other.assignedWorkers.skilled +
+          other.assignedWorkers.educated;
+        if (assigned > 0 || other.level > 0) {
+          hasPowerStation = true;
+          const powerRadius = other.isUpgraded ? 16 : 8;
+          if (d <= powerRadius && d < minPowerDist) {
+            minPowerDist = d;
+          }
+          const waterRadius = other.isUpgraded ? 12 : 6;
+          if (d <= waterRadius && d < minWaterStationDist) {
+            minWaterStationDist = d;
+          }
+        }
+      }
+    }
+  }
+
+  let hasPower = false;
+  if (hasPowerStation && minPowerDist <= 16) {
+    if (utilityLoadPercent > 100) {
+      hasPower = minPowerDist <= 4;
+    } else {
+      hasPower = true;
+    }
+  }
+
+  const hasWater =
+    minRiverDist <= 3 ||
+    minWaterStationDist <= 12 ||
+    tile.hasDrainage ||
+    Boolean(tile.drainageCoveredBy);
+
+  let colorHex: number;
+  let colorCss: string;
+
+  if (hasPower && hasWater) {
+    colorHex = 0x22c55e;
+    colorCss = '#22C55E';
+  } else if (!hasPower && hasWater) {
+    colorHex = 0xeab308;
+    colorCss = '#EAB308';
+  } else if (hasPower && !hasWater) {
+    colorHex = 0x06b6d4;
+    colorCss = '#06B6D4';
+  } else {
+    colorHex = 0xef4444;
+    colorCss = '#EF4444';
+  }
+
+  return { hasPower, hasWater, colorHex, colorCss };
+}
+
+/**
+ * Lớp [O] - Độ phủ Cống (drainage):
+ * - #1D4ED8 Xanh dương đậm (ô đặt cống trực tiếp hasDrainage)
+ * - #38BDF8 Xanh dương nhạt (ô được bảo vệ gián tiếp trong vùng phủ 1+6 ô qua drainageCoveredBy)
+ * - #F97316 / #EF4444 Cam/Đỏ nhạt (vùng trũng / ô chưa có thoát nước)
+ */
+export function evaluateTileDrainageStatus(
+  tile: TileData
+): {
+  isDirect: boolean;
+  isCovered: boolean;
+  isLowland: boolean;
+  colorHex: number;
+  colorCss: string;
+} {
+  if (tile.type === 'river_water' || tile.elevation === -1) {
+    return { isDirect: false, isCovered: false, isLowland: false, colorHex: 0x0369a1, colorCss: '#0369a1' };
+  }
+
+  const isDirect = Boolean(tile.hasDrainage);
+  const isCovered = Boolean(tile.drainageCoveredBy);
+  const isLowland = tile.elevation === 0 || tile.type === 'lowland_marsh';
+
+  let colorHex: number;
+  let colorCss: string;
+
+  if (isDirect) {
+    colorHex = 0x1d4ed8;
+    colorCss = '#1D4ED8';
+  } else if (isCovered) {
+    colorHex = 0x38bdf8;
+    colorCss = '#38BDF8';
+  } else if (isLowland) {
+    colorHex = 0xef4444;
+    colorCss = '#EF4444';
+  } else {
+    colorHex = 0xf97316;
+    colorCss = '#F97316';
+  }
+
+  return { isDirect, isCovered, isLowland, colorHex, colorCss };
+}
+
+/**
+ * Lớp [L] - Giá trị đất (land_value):
+ * - <1 Tỷ: #64748B (Xám)
+ * - 1–5 Tỷ: #10B981 (Xanh lá)
+ * - 5–15 Tỷ: #F59E0B (Vàng)
+ * - >15 Tỷ: #EA580C (Đỏ cam)
+ */
+export function evaluateTileLandValueStatus(tile: TileData): {
+  landValue: number;
+  colorHex: number;
+  colorCss: string;
+} {
+  const lv = tile.landValue;
+  if (lv > 15) {
+    return { landValue: lv, colorHex: 0xea580c, colorCss: '#EA580C' };
+  }
+  if (lv >= 5) {
+    return { landValue: lv, colorHex: 0xf59e0b, colorCss: '#F59E0B' };
+  }
+  if (lv >= 1) {
+    return { landValue: lv, colorHex: 0x10b981, colorCss: '#10B981' };
+  }
+  return { landValue: lv, colorHex: 0x64748b, colorCss: '#64748B' };
+}
+
+export interface FloodCluster {
+  id: string;
+  centerX: number;
+  centerZ: number;
+  floodedTileCount: number;
+  affectedBuildingCount: number;
+  affectedResidentialCount: number;
+  tiles: { x: number; z: number }[];
+}
+
+export function findFloodClusters(
+  grid: TileData[][],
+  isCoveredFn: (grid: TileData[][], x: number, z: number) => boolean
+): FloodCluster[] {
+  const visited = new Set<string>();
+  const clusters: FloodCluster[] = [];
+
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < grid[z].length; x++) {
+      const tile = grid[z][x];
+      const key = `${x},${z}`;
+      if (
+        tile &&
+        tile.isFlooded &&
+        !isCoveredFn(grid, x, z) &&
+        !visited.has(key)
+      ) {
+        const queue: { x: number; z: number }[] = [{ x, z }];
+        visited.add(key);
+        const clusterTiles: { x: number; z: number }[] = [];
+
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          clusterTiles.push(curr);
+
+          const neighbors = [
+            { x: curr.x + 1, z: curr.z },
+            { x: curr.x - 1, z: curr.z },
+            { x: curr.x, z: curr.z + 1 },
+            { x: curr.x, z: curr.z - 1 },
+          ];
+
+          for (const nb of neighbors) {
+            if (
+              nb.x >= 0 &&
+              nb.x < grid[0].length &&
+              nb.z >= 0 &&
+              nb.z < grid.length
+            ) {
+              const nbKey = `${nb.x},${nb.z}`;
+              const nbTile = grid[nb.z]?.[nb.x];
+              if (
+                nbTile &&
+                nbTile.isFlooded &&
+                !isCoveredFn(grid, nb.x, nb.z) &&
+                !visited.has(nbKey)
+              ) {
+                visited.add(nbKey);
+                queue.push(nb);
+              }
+            }
+          }
+        }
+
+        let affectedBuildingCount = 0;
+        let affectedResidentialCount = 0;
+        for (const ct of clusterTiles) {
+          const t = grid[ct.z]?.[ct.x];
+          if (
+            t &&
+            t.type !== 'empty_land' &&
+            t.type !== 'river_water' &&
+            t.type !== 'lowland_marsh'
+          ) {
+            affectedBuildingCount++;
+            if (t.type.startsWith('res_')) {
+              affectedResidentialCount++;
+            }
+          }
+        }
+
+        const centerX = clusterTiles[Math.floor(clusterTiles.length / 2)].x;
+        const centerZ = clusterTiles[Math.floor(clusterTiles.length / 2)].z;
+
+        clusters.push({
+          id: `cluster_${centerX}_${centerZ}`,
+          centerX,
+          centerZ,
+          floodedTileCount: clusterTiles.length,
+          affectedBuildingCount,
+          affectedResidentialCount,
+          tiles: clusterTiles,
+        });
+      }
+    }
+  }
+
+  return clusters.sort((a, b) => b.floodedTileCount - a.floodedTileCount);
+}
+
+

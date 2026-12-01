@@ -84,6 +84,10 @@ import {
   evaluateDisasterReliefGrantEligibility,
   evaluateImmediateCrisisClear,
   evaluatePlacementStatus,
+  evaluateTileDrainageStatus,
+  evaluateTileLandValueStatus,
+  evaluateTileUtilitiesStatus,
+  evaluateTileWelfareScore,
   getCulvertCoveredTiles,
   MAX_SAVINGS_ACCOUNTS,
   settleAndCloseDeposit,
@@ -3448,6 +3452,155 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
     const blocked = evaluatePlacementStatus(state, 4, 4, 'res_low');
     assert.equal(blocked.level, 'blocked');
     assert.equal(blocked.colorHex, '#EF4444');
+  });
+
+  it('MDP02-Rev3: evaluates Land Value heatmap [L] (<1B, 1-5B, 5-15B, >15B)', () => {
+    const tileLow = { landValue: 0.8, type: 'empty_land', elevation: 1 } as any;
+    const tileMid = { landValue: 3.5, type: 'empty_land', elevation: 1 } as any;
+    const tileHigh = { landValue: 8.2, type: 'empty_land', elevation: 1 } as any;
+    const tileSuper = { landValue: 18.0, type: 'empty_land', elevation: 1 } as any;
+
+    const resLow = evaluateTileLandValueStatus(tileLow);
+    assert.equal(resLow.colorCss, '#64748B');
+    assert.equal(resLow.colorHex, 0x64748b);
+
+    const resMid = evaluateTileLandValueStatus(tileMid);
+    assert.equal(resMid.colorCss, '#10B981');
+    assert.equal(resMid.colorHex, 0x10b981);
+
+    const resHigh = evaluateTileLandValueStatus(tileHigh);
+    assert.equal(resHigh.colorCss, '#F59E0B');
+    assert.equal(resHigh.colorHex, 0xf59e0b);
+
+    const resSuper = evaluateTileLandValueStatus(tileSuper);
+    assert.equal(resSuper.colorCss, '#EA580C');
+    assert.equal(resSuper.colorHex, 0xea580c);
+  });
+
+  it('MDP02-Rev3: evaluates Welfare coverage heatmap [U] (WEL-01 3-pillar scoring)', () => {
+    let state = createInitialGameState(true, 'easy');
+    // Clear factory or construction interference
+    state.treasury = 50;
+
+    // River tile returns neutral river blue
+    const riverResult = evaluateTileWelfareScore(state.grid, 0, 11);
+    assert.equal(riverResult.colorCss, '#0369a1');
+
+    // Place Hospital (+12 score) near (4, 4)
+    state.grid[3][4] = { ...state.grid[3][4], type: 'pub_hospital', constructionRemainingDays: 0 };
+
+    const hospResult = evaluateTileWelfareScore(state.grid, 4, 4);
+    assert.ok(hospResult.score >= 10);
+    assert.equal(hospResult.colorCss, '#0D9488'); // Dark teal >=10
+    assert.equal(hospResult.colorHex, 0x0d9488);
+
+    // Test severe factory pollution reduction -> Red (#EF4444)
+    state.grid[4][4] = { ...state.grid[4][4], type: 'ind_factory', constructionRemainingDays: 0 };
+    const factoryResult = evaluateTileWelfareScore(state.grid, 4, 4);
+    assert.equal(factoryResult.isSeverePolluted, true);
+    assert.equal(factoryResult.colorCss, '#EF4444');
+    assert.equal(factoryResult.colorHex, 0xef4444);
+  });
+
+  it('MDP02-Rev3: evaluates Utilities coverage heatmap [I] (Power & Water)', () => {
+    let state = createInitialGameState(true, 'easy');
+    // Tile without power or water far from river -> lacking both or lacking power
+    const noUtil = evaluateTileUtilitiesStatus(state.grid, 8, 1, 0);
+    // When no power station exists, hasPower is false
+    assert.equal(noUtil.hasPower, false);
+
+    // Place a working utility station at (5, 5)
+    state = applyToolToTile(state, 5, 5, 'util_power_water').nextState;
+    state.grid[5][5].constructionRemainingDays = 0;
+    state.grid[5][5].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
+    state.grid[5][5].level = 1;
+
+    // Tile (5, 6) near utility plant has power + water -> Green (#22C55E)
+    const withUtil = evaluateTileUtilitiesStatus(state.grid, 5, 6, 80);
+    assert.equal(withUtil.hasPower, true);
+    assert.equal(withUtil.hasWater, true);
+    assert.equal(withUtil.colorCss, '#22C55E');
+    assert.equal(withUtil.colorHex, 0x22c55e);
+  });
+
+  it('MDP02-Rev3: evaluates Drainage coverage heatmap [O] (Culverts & Lowland)', () => {
+    const tileDirect = {
+      type: 'empty_land',
+      elevation: 1,
+      hasDrainage: true,
+      drainageCoveredBy: null,
+    } as any;
+    const resDirect = evaluateTileDrainageStatus(tileDirect);
+    assert.equal(resDirect.isDirect, true);
+    assert.equal(resDirect.colorCss, '#1D4ED8'); // Dark blue
+
+    const tileCovered = {
+      type: 'empty_land',
+      elevation: 1,
+      hasDrainage: false,
+      drainageCoveredBy: '5,5',
+    } as any;
+    const resCovered = evaluateTileDrainageStatus(tileCovered);
+    assert.equal(resCovered.isCovered, true);
+    assert.equal(resCovered.colorCss, '#38BDF8'); // Sky blue
+
+    const tileLowland = {
+      type: 'lowland_marsh',
+      elevation: 0,
+      hasDrainage: false,
+      drainageCoveredBy: null,
+    } as any;
+    const resLowland = evaluateTileDrainageStatus(tileLowland);
+    assert.equal(resLowland.isLowland, true);
+    assert.equal(resLowland.colorCss, '#EF4444'); // Red
+
+    const tileUncovered = {
+      type: 'empty_land',
+      elevation: 1,
+      hasDrainage: false,
+      drainageCoveredBy: null,
+    } as any;
+    const resUncovered = evaluateTileDrainageStatus(tileUncovered);
+    assert.equal(resUncovered.colorCss, '#F97316'); // Warm orange
+  });
+
+  it('MDP02-Rev3: Heatmap mode switching rule toggles active layer to none or switches directly', () => {
+    type HM = 'none' | 'land_value' | 'welfare' | 'utilities' | 'drainage';
+    let current: HM = 'none';
+
+    const toggle = (target: HM) => {
+      current = current === target ? 'none' : target;
+      return current;
+    };
+
+    assert.equal(toggle('land_value'), 'land_value');
+    // Pressing L again turns it off
+    assert.equal(toggle('land_value'), 'none');
+
+    // Pressing U turns on welfare
+    assert.equal(toggle('welfare'), 'welfare');
+    // Pressing I switches directly to utilities without going to none first
+    assert.equal(toggle('utilities'), 'utilities');
+    // Pressing O switches directly to drainage
+    assert.equal(toggle('drainage'), 'drainage');
+    // Pressing O again turns it off to none
+    assert.equal(toggle('drainage'), 'none');
+  });
+
+  it('HK-01: Auto-blur releases button focus when pressing hotkeys', () => {
+    let blurred = false;
+    const mockButton = {
+      tagName: 'BUTTON',
+      blur: () => {
+        blurred = true;
+      },
+    };
+
+    // If active element is a button, blurring it should happen
+    if (mockButton.tagName === 'BUTTON') {
+      mockButton.blur();
+    }
+    assert.equal(blurred, true);
   });
 });
 

@@ -237,6 +237,24 @@ export function getRoadSurfaceYAndPitch(
     const nb = grid[gz + dir.dz]?.[gx + dir.dx];
     if (!nb || !isRiverBridgeTile(nb)) continue;
     if (!canRoadsConnect(tile.type, nb.type)) continue;
+    const dirKey =
+      dir.dz === -1
+        ? 'north'
+        : dir.dz === 1
+        ? 'south'
+        : dir.dx === -1
+        ? 'west'
+        : 'east';
+    const oppKey =
+      dir.dz === -1
+        ? 'south'
+        : dir.dz === 1
+        ? 'north'
+        : dir.dx === -1
+        ? 'east'
+        : 'west';
+    if (tile.roadConnectionsMask && !tile.roadConnectionsMask[dirKey]) continue;
+    if (nb.roadConnectionsMask && !nb.roadConnectionsMask[oppKey]) continue;
 
     const targetBridgeY = getBridgeDeckHeight(nb);
     if (targetBridgeY <= baseY) continue;
@@ -386,8 +404,9 @@ function getConnectedRoadNeighbors(
   z: number
 ): { dir: DirVec2; nx: number; nz: number; tile: TileData }[] {
   const res: { dir: DirVec2; nx: number; nz: number; tile: TileData }[] = [];
-  const centerType = grid[z]?.[x]?.type;
-  if (!centerType || !isRoadTile(centerType)) return res;
+  const centerTile = grid[z]?.[x];
+  const centerType = centerTile?.type;
+  if (!centerTile || !centerType || !isRoadTile(centerType)) return res;
 
   for (const dir of CARDINAL_DIRS) {
     const nx = x + dir.dx;
@@ -399,7 +418,33 @@ function getConnectedRoadNeighbors(
       nx < grid[0].length &&
       canRoadsConnect(centerType, grid[nz][nx].type)
     ) {
-      res.push({ dir, nx, nz, tile: grid[nz][nx] });
+      const nb = grid[nz][nx];
+      const dirKey =
+        dir.dz === -1
+          ? 'north'
+          : dir.dz === 1
+          ? 'south'
+          : dir.dx === -1
+          ? 'west'
+          : 'east';
+      const oppKey =
+        dir.dz === -1
+          ? 'south'
+          : dir.dz === 1
+          ? 'north'
+          : dir.dx === -1
+          ? 'east'
+          : 'west';
+      if (
+        centerTile.roadConnectionsMask &&
+        !centerTile.roadConnectionsMask[dirKey]
+      ) {
+        continue;
+      }
+      if (nb.roadConnectionsMask && !nb.roadConnectionsMask[oppKey]) {
+        continue;
+      }
+      res.push({ dir, nx, nz, tile: nb });
     }
   }
   return res;

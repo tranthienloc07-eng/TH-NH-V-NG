@@ -3,3 +3,4 @@ export * from './constants';
 export * from './gridSnapping';
 export * from './economy';
 export * from './simulation';
+export * from './heatmaps';
