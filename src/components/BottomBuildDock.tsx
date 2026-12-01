@@ -1,5 +1,6 @@
 import React from 'react';
 import { soundEngine } from '../game/audio';
+import { HEATMAP_LAYERS } from '../game/heatmaps';
 import {
   formatVnd,
   getBuildingFinancialPreview,
@@ -198,51 +199,44 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
       showFinancialPreviewBar ||
       showHoverTitleTooltip);
 
-  const heatmapLegend =
+  const HEATMAP_SWATCH_CLASS: Record<string, string> = {
+    '#64748B': 'bg-slate-500 border-slate-300/60',
+    '#10B981': 'bg-emerald-500 border-emerald-200/60',
+    '#F59E0B': 'bg-amber-500 border-amber-200/60',
+    '#EA580C': 'bg-orange-600 border-orange-200/60',
+    '#0D9488': 'bg-teal-600 border-teal-200/60',
+    '#22C55E': 'bg-green-500 border-green-200/60',
+    '#EAB308': 'bg-yellow-500 border-yellow-200/60',
+    '#F97316': 'bg-orange-500 border-orange-200/60',
+    '#EF4444': 'bg-red-500 border-red-200/60',
+    '#06B6D4': 'bg-cyan-500 border-cyan-200/60',
+    '#1D4ED8': 'bg-blue-700 border-blue-200/60',
+    '#38BDF8': 'bg-sky-400 border-sky-200/60',
+  };
+  const HEATMAP_TESTID_BY_MODE: Record<Exclude<HeatmapMode, 'none'>, string> = {
+    land_value: 'land-value-heatmap-legend',
+    welfare: 'welfare-heatmap-legend',
+    utilities: 'utility-heatmap-legend',
+    drainage: 'drainage-heatmap-legend',
+  };
+  const activeHeatmapLayer =
     heatmapMode === 'none'
       ? null
-      : (
-          {
-            land_value: {
-              title: '🗺 Giá đất [L]',
-              testId: 'land-value-heatmap-legend',
-              items: [
-                { color: 'bg-slate-500 border-slate-300/50', label: '<1 Tỷ (Xám)' },
-                { color: 'bg-emerald-500 border-emerald-200/60', label: '1–5 Tỷ (Xanh)' },
-                { color: 'bg-amber-400 border-amber-100/60', label: '5–15 Tỷ (Vàng)' },
-                { color: 'bg-orange-600 border-orange-200/60', label: '>15 Tỷ (Đỏ cam)' },
-              ],
-            },
-            welfare: {
-              title: '🏥 An sinh [U]',
-              testId: 'welfare-heatmap-legend',
-              items: [
-                { color: 'bg-emerald-500 border-emerald-200/60', label: '≥3 nhóm dịch vụ (Xanh)' },
-                { color: 'bg-amber-400 border-amber-100/60', label: '1–2 nhóm (Vàng)' },
-                { color: 'bg-slate-500 border-slate-300/50', label: 'Chưa phủ (Xám)' },
-              ],
-            },
-            utility: {
-              title: '⚡ Điện / Nước [I]',
-              testId: 'utility-heatmap-legend',
-              items: [
-                { color: 'bg-emerald-500 border-emerald-200/60', label: 'Đủ tải ≤100% (Xanh)' },
-                { color: 'bg-amber-400 border-amber-100/60', label: 'Cận tải 100–125% (Vàng)' },
-                { color: 'bg-red-600 border-red-200/60', label: 'Thiếu hụt >125% (Đỏ)' },
-              ],
-            },
-            drainage: {
-              title: '🌊 Độ phủ cống [O]',
-              testId: 'drainage-heatmap-legend',
-              items: [
-                { color: 'bg-teal-600 border-teal-200/60', label: 'Cống Cấp 2 · 1+6 ô (Xanh ngọc)' },
-                { color: 'bg-blue-600 border-blue-200/60', label: 'Cống Cấp 1 · 1 ô (Xanh dương)' },
-                { color: 'bg-emerald-500 border-emerald-200/60', label: 'Vùng phủ Cấp 2 7/7 ô (Xanh lá)' },
-                { color: 'bg-slate-500 border-slate-300/50', label: 'Chưa thoát nước (Xám)' },
-              ],
-            },
-          } as const
-        )[heatmapMode];
+      : HEATMAP_LAYERS.find((layer) => layer.mode === heatmapMode) ?? null;
+  const heatmapLegend = activeHeatmapLayer
+    ? {
+        title: `${activeHeatmapLayer.title} [${activeHeatmapLayer.hotkey}]`,
+        testId: HEATMAP_TESTID_BY_MODE[activeHeatmapLayer.mode],
+        borderClass: activeHeatmapLayer.accentBorderClass,
+        textClass: activeHeatmapLayer.accentTextClass,
+        items: activeHeatmapLayer.legend.map((swatch) => ({
+          color:
+            HEATMAP_SWATCH_CLASS[swatch.colorHex] ??
+            'bg-slate-500 border-slate-300/50',
+          label: swatch.label,
+        })),
+      }
+    : null;
 
   const emitDockPreview = (tooltip: DockTooltipInfo) => {
     setHoveredDockTooltip(tooltip);
@@ -296,9 +290,9 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   onMouseMove={stopHudPropagation}
                   onMouseOver={stopHudPropagation}
                   onClick={stopHudPropagation}
-                  className="hud-container pointer-events-auto w-fit max-w-full rounded-lg border border-orange-400/60 bg-[#0b1520]/95 px-2.5 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-2 text-xs lg:text-[10px] text-slate-100"
+                  className={`hud-container pointer-events-auto w-fit max-w-full rounded-lg border ${heatmapLegend.borderClass} bg-[#0b1520]/95 px-2.5 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-2 text-xs lg:text-[10px] text-slate-100`}
                 >
-                  <span className="font-extrabold text-orange-300 whitespace-nowrap">
+                  <span className={`font-extrabold ${heatmapLegend.textClass} whitespace-nowrap`}>
                     {heatmapLegend.title}:
                   </span>
                   {heatmapLegend.items.map((item) => (

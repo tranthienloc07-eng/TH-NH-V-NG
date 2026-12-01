@@ -28,6 +28,11 @@ import {
   isRoadTile,
   isWorkplaceTile,
   MAX_SAVINGS_ACCOUNTS,
+  PUBLIC_LAND_EARLY_REFUND_RATE,
+  PUBLIC_LAND_MIN_HOLD_DAYS,
+  PUBLIC_LAND_STANDARD_REFUND_RATE,
+  SPONTANEOUS_SURCHARGE_TAX_PERCENT,
+  SPONTANEOUS_SURCHARGE_TAX_RATE,
   STARTING_TREASURY,
   TILE_LABELS,
 } from './constants';
@@ -924,6 +929,9 @@ export interface TileEconomicsResult {
   grossOutputBillion: number;
   citRevenueBillion: number;
   pitRevenueBillion: number;
+  isSpontaneous: boolean;
+  spontaneousSurchargeBillion: number;
+  spontaneousSurchargeRatePercent: number;
   maintenanceCostBillion: number;
   netIncomeBillion: number;
 }
@@ -1194,8 +1202,29 @@ export function computeTileEconomics(
     ).toFixed(4)
   );
 
+  const isSpontaneous = Boolean(
+    tile.isSpontaneous || tile.ownershipType === 'spontaneous'
+  );
+  const spontaneousSurchargeRatePercent = isSpontaneous
+    ? SPONTANEOUS_SURCHARGE_TAX_PERCENT
+    : 0;
+  const spontaneousSurchargeBillion =
+    built && isComplete && isSpontaneous
+      ? Number(
+          (
+            (citRevenueBillion + pitRevenueBillion) *
+            SPONTANEOUS_SURCHARGE_TAX_RATE
+          ).toFixed(3)
+        )
+      : 0;
+
   const netIncomeBillion = Number(
-    (citRevenueBillion + pitRevenueBillion - maintenanceCostBillion).toFixed(4)
+    (
+      citRevenueBillion +
+      pitRevenueBillion +
+      spontaneousSurchargeBillion -
+      maintenanceCostBillion
+    ).toFixed(4)
   );
 
   return {
@@ -1219,6 +1248,9 @@ export function computeTileEconomics(
     grossOutputBillion,
     citRevenueBillion,
     pitRevenueBillion,
+    isSpontaneous,
+    spontaneousSurchargeBillion,
+    spontaneousSurchargeRatePercent,
     maintenanceCostBillion,
     netIncomeBillion,
   };
@@ -1696,6 +1728,9 @@ export function getTileDetailedReport(
     economicEfficiencyPercent,
     taxPIT: pitTaxRevenue,
     pitTaxRevenue,
+    isSpontaneous: econ.isSpontaneous,
+    spontaneousSurchargeTax: econ.spontaneousSurchargeBillion,
+    spontaneousSurchargeRatePercent: econ.spontaneousSurchargeRatePercent,
     maintenanceCost,
     netIncome,
     netEconomicContribution,
@@ -2314,6 +2349,7 @@ export function calculateMacroEconomy(
 
   let totalCitRevenue = 0;
   let totalResidentPitRevenue = 0;
+  let totalSpontaneousSurchargeTax = 0;
   let totalMaintenance = 0;
   let rawPropertyTax = 0;
   let highLandValueResLowCount = 0;
@@ -2360,6 +2396,7 @@ export function calculateMacroEconomy(
       totalMaintenance += econ.maintenanceCostBillion;
       totalResidentPitRevenue += econ.pitRevenueBillion;
       totalCitRevenue += econ.citRevenueBillion;
+      totalSpontaneousSurchargeTax += econ.spontaneousSurchargeBillion;
 
       t.revenue = econ.grossOutputBillion;
       t.taxCIT = econ.citRevenueBillion;
@@ -2371,6 +2408,9 @@ export function calculateMacroEconomy(
 
   const monthlyPropertyTax = Number(
     (rawPropertyTax * infraStatus.taxCollectionMultiplier).toFixed(3)
+  );
+  const monthlySpontaneousSurchargeTax = Number(
+    totalSpontaneousSurchargeTax.toFixed(3)
   );
   const highLandValueResLowWithoutTransit =
     population >= 450 && transitLevel === 0 ? highLandValueResLowCount : 0;
@@ -2410,6 +2450,7 @@ export function calculateMacroEconomy(
       pitRevenue +
       totalCitRevenue +
       monthlyPropertyTax +
+      monthlySpontaneousSurchargeTax +
       tollboothRevenue +
       sidewalkLicenseRevenue
     ).toFixed(2)
@@ -2800,6 +2841,7 @@ export function calculateMacroEconomy(
     totalRegionalPopulation: population,
     totalRegionalJobs: totalEmployed,
     monthlyPropertyTax,
+    monthlySpontaneousSurchargeTax,
     monthlyLandUseRevenue: 0,
     monthlyBankNet: 0,
     highLandValueResLowWithoutTransit,
@@ -2959,6 +3001,7 @@ export function runEndOfMonthSettlement(
   let totalRevenue = 0;
   let totalTaxCIT = 0;
   let totalTaxPIT = 0;
+  let totalSpontaneousSurchargeTax = 0;
   let rawBuildingMaint = 0;
   let rawInfraMaint = 0;
   let roadAndDrainageTileCount = 0;
@@ -2999,6 +3042,7 @@ export function runEndOfMonthSettlement(
       const entityRevenue = econ.grossOutputBillion;
       const entityCit = econ.citRevenueBillion;
       const entityPit = econ.pitRevenueBillion;
+      const entitySurcharge = econ.spontaneousSurchargeBillion;
       const entityMaint = econ.maintenanceCostBillion;
       const entityNet = econ.netIncomeBillion;
 
@@ -3011,6 +3055,7 @@ export function runEndOfMonthSettlement(
       totalRevenue += entityRevenue;
       totalTaxCIT += entityCit;
       totalTaxPIT += entityPit;
+      totalSpontaneousSurchargeTax += entitySurcharge;
 
       if (built && !isRoadTile(tile.type)) {
         rawBuildingMaint += entityMaint;
@@ -3042,6 +3087,8 @@ export function runEndOfMonthSettlement(
         taxCIT: entityCit,
         taxPIT: entityPit,
         maintenanceCost: entityMaint,
+        spontaneousSurchargeTax: entitySurcharge,
+        isSpontaneous: econ.isSpontaneous,
         netIncome: entityNet,
       });
     }
@@ -3051,6 +3098,7 @@ export function runEndOfMonthSettlement(
     ((metrics.tollboothRevenue ?? 0) + (metrics.sidewalkLicenseRevenue ?? 0)).toFixed(3)
   );
   const monthlyPropertyTax = Number((metrics.monthlyPropertyTax ?? 0).toFixed(3));
+  const roundedSurcharge = Number(totalSpontaneousSurchargeTax.toFixed(3));
   const transitCost = Number((metrics.transitUpkeep ?? 0).toFixed(3));
 
   const welfareCost =
@@ -3070,7 +3118,12 @@ export function runEndOfMonthSettlement(
   );
 
   const roundedRev = Number(
-    (totalRevenue + tollAndSidewalkRev + monthlyPropertyTax).toFixed(2)
+    (
+      totalRevenue +
+      tollAndSidewalkRev +
+      monthlyPropertyTax +
+      roundedSurcharge
+    ).toFixed(2)
   );
   const roundedCit = Number((totalTaxCIT + tollAndSidewalkRev).toFixed(2));
   const roundedPit = Number(totalTaxPIT.toFixed(2));
@@ -3084,6 +3137,7 @@ export function runEndOfMonthSettlement(
       roundedCit +
       roundedPit +
       monthlyPropertyTax +
+      roundedSurcharge +
       fdiBonus -
       roundedMaint -
       welfareAndFloodCost
@@ -3097,6 +3151,10 @@ export function runEndOfMonthSettlement(
     monthlyPropertyTax > 0
       ? `, Thuế BĐS +${formatVnd(monthlyPropertyTax)}`
       : '';
+  const surchargeNote =
+    roundedSurcharge > 0
+      ? `, Phụ thu Tự phát +${formatVnd(roundedSurcharge)}`
+      : '';
 
   return {
     id: `SETTLE-Y${year}-M${month}`,
@@ -3105,10 +3163,11 @@ export function runEndOfMonthSettlement(
     year,
     season,
     entryType: 'monthly_settlement',
-    summary: `Quyết toán cuối tháng T${month}/${year} (Ngày 30): Thu CIT +${formatVnd(roundedCit)}, Thu PIT +${formatVnd(roundedPit)}${propertyTaxNote} (${adminTaxNote}), Phí duy trì -${formatVnd(roundedMaint + welfareAndFloodCost)} · Ròng ${netIncome >= 0 ? '+' : ''}${formatVnd(netIncome)}`,
+    summary: `Quyết toán cuối tháng T${month}/${year} (Ngày 30): Thu CIT +${formatVnd(roundedCit)}, Thu PIT +${formatVnd(roundedPit)}${propertyTaxNote}${surchargeNote} (${adminTaxNote}), Phí duy trì -${formatVnd(roundedMaint + welfareAndFloodCost)} · Ròng ${netIncome >= 0 ? '+' : ''}${formatVnd(netIncome)}`,
     totalRevenue: roundedRev,
     totalTaxCIT: roundedCit,
     totalTaxPIT: roundedPit,
+    totalSpontaneousSurchargeTax: roundedSurcharge,
     totalMaintenanceCost: roundedMaint,
     buildingMaintenanceCost,
     infraMaintenanceCost,
@@ -4358,271 +4417,32 @@ export function calculateRegionalTradeSummary(
   };
 }
 
-// =========================================================================
-// MDP02-Rev3: BẢN ĐỒ NHIỆT 4 LỚP (L · U · I · O) EVALUATION HELPERS
-// =========================================================================
-
 /**
- * Lớp [U] - Phủ An sinh (welfare):
- * Tô màu từng ô theo điểm phúc lợi 3 trụ cột WEL-01:
- * - #0D9488 Xanh ngọc đậm (≥10đ)
- * - #22C55E Xanh lá (6–9đ)
- * - #EAB308 Vàng (1–5đ)
- * - #F97316 / #EF4444 Cam/Đỏ (0đ hoặc ô nhiễm nặng)
+ * ECON04.0: Tính tỷ lệ & số tiền hoàn cọc khi hủy khoanh Quỹ đất công.
+ * Nếu giữ đất < 60 ngày (dưới 2 tháng), áp dụng chế tài giảm tỷ lệ vốn hoàn về (50% thay vì 85%).
  */
-export function evaluateTileWelfareScore(
-  grid: TileData[][],
-  x: number,
-  z: number
-): {
-  score: number;
-  colorHex: number;
-  colorCss: string;
-  isSeverePolluted: boolean;
+export function evaluatePublicLandUnreserveRefund(tile: TileData): {
+  ageDays: number;
+  isEarlyPenalty: boolean;
+  refundRate: number;
+  refundRatePercent: number;
+  refundAmount: number;
 } {
-  const tile = grid[z]?.[x];
-  if (!tile || tile.type === 'river_water' || tile.elevation === -1) {
-    return { score: 0, colorHex: 0x0369a1, colorCss: '#0369a1', isSeverePolluted: false };
-  }
-
-  let score = 0;
-  let hasHospitalOrSchool = false;
-  let hasCommunity = false;
-  let hasClinic = false;
-  let hasPark = false;
-  let hasFlagBoulevard = false;
-  let hasDirectFactoryPollution = false;
-  let hasNearbyFactoryPollution = false;
-
-  if (tile.type === 'ind_factory') {
-    hasDirectFactoryPollution = true;
-  }
-
-  for (let rz = 0; rz < grid.length; rz++) {
-    for (let rx = 0; rx < grid[rz].length; rx++) {
-      const other = grid[rz][rx];
-      if (!other) continue;
-      const d = Math.max(Math.abs(rx - x), Math.abs(rz - z));
-      if (d === 0 && other.type === 'ind_factory') {
-        hasDirectFactoryPollution = true;
-      }
-      if (other.constructionRemainingDays > 0) continue;
-
-      if (
-        other.type === 'pub_hospital' ||
-        other.type === 'priv_hospital' ||
-        other.type === 'pub_school' ||
-        other.type === 'priv_school' ||
-        other.type === 'pub_edu_med'
-      ) {
-        if (d <= 5) hasHospitalOrSchool = true;
-      } else if (other.type === 'community') {
-        if (d <= 4) hasCommunity = true;
-      } else if (other.type === 'clinic') {
-        if (d <= 4) hasClinic = true;
-      } else if (other.type === 'park') {
-        if (d <= 3) hasPark = true;
-      } else if (other.type === 'ind_factory') {
-        if (d <= 1) hasDirectFactoryPollution = true;
-        else if (d <= 2) hasNearbyFactoryPollution = true;
-      }
-
-      if (other.type === 'road_urban' && other.isFlagBoulevard) {
-        if (d <= 2) hasFlagBoulevard = true;
-      }
-    }
-  }
-
-  if (hasHospitalOrSchool) score += 12;
-  if (hasCommunity) score += 10;
-  if (hasClinic) score += 6;
-  if (hasPark) score += 4;
-  if (hasFlagBoulevard) score += 0.3;
-  if (hasDirectFactoryPollution) score -= 5;
-  else if (hasNearbyFactoryPollution) score -= 4;
-
-  const isSeverePolluted = hasDirectFactoryPollution;
-
-  let colorHex: number;
-  let colorCss: string;
-
-  if (isSeverePolluted || score < 0) {
-    colorHex = 0xef4444;
-    colorCss = '#EF4444';
-  } else if (score >= 10) {
-    colorHex = 0x0d9488;
-    colorCss = '#0D9488';
-  } else if (score >= 6) {
-    colorHex = 0x22c55e;
-    colorCss = '#22C55E';
-  } else if (score >= 1) {
-    colorHex = 0xeab308;
-    colorCss = '#EAB308';
-  } else {
-    colorHex = 0xf97316;
-    colorCss = '#F97316';
-  }
-
-  return { score: Number(score.toFixed(1)), colorHex, colorCss, isSeverePolluted };
-}
-
-/**
- * Lớp [I] - Phủ Điện – Nước (utilities):
- * - #22C55E Xanh lá (đủ Điện + Nước)
- * - #EAB308 Vàng (thiếu Điện)
- * - #06B6D4 Xanh lơ (thiếu Nước)
- * - #EF4444 Đỏ (thiếu cả hai)
- */
-export function evaluateTileUtilitiesStatus(
-  grid: TileData[][],
-  x: number,
-  z: number,
-  utilityLoadPercent = 0
-): {
-  hasPower: boolean;
-  hasWater: boolean;
-  colorHex: number;
-  colorCss: string;
-} {
-  const tile = grid[z]?.[x];
-  if (!tile || tile.type === 'river_water' || tile.elevation === -1) {
-    return { hasPower: false, hasWater: true, colorHex: 0x0369a1, colorCss: '#0369a1' };
-  }
-
-  let hasPowerStation = false;
-  let minPowerDist = 999;
-  let minWaterStationDist = 999;
-  let minRiverDist = 999;
-
-  for (let rz = 0; rz < grid.length; rz++) {
-    for (let rx = 0; rx < grid[rz].length; rx++) {
-      const other = grid[rz][rx];
-      if (!other) continue;
-      const d = Math.max(Math.abs(rx - x), Math.abs(rz - z));
-      if (other.type === 'river_water' || other.elevation === -1 || other.type === 'lowland_marsh') {
-        if (d < minRiverDist) minRiverDist = d;
-      }
-      if (other.type === 'util_power_water' && other.constructionRemainingDays === 0) {
-        const assigned =
-          other.assignedWorkers.unskilled +
-          other.assignedWorkers.skilled +
-          other.assignedWorkers.educated;
-        if (assigned > 0 || other.level > 0) {
-          hasPowerStation = true;
-          const powerRadius = other.isUpgraded ? 16 : 8;
-          if (d <= powerRadius && d < minPowerDist) {
-            minPowerDist = d;
-          }
-          const waterRadius = other.isUpgraded ? 12 : 6;
-          if (d <= waterRadius && d < minWaterStationDist) {
-            minWaterStationDist = d;
-          }
-        }
-      }
-    }
-  }
-
-  let hasPower = false;
-  if (hasPowerStation && minPowerDist <= 16) {
-    if (utilityLoadPercent > 100) {
-      hasPower = minPowerDist <= 4;
-    } else {
-      hasPower = true;
-    }
-  }
-
-  const hasWater =
-    minRiverDist <= 3 ||
-    minWaterStationDist <= 12 ||
-    tile.hasDrainage ||
-    Boolean(tile.drainageCoveredBy);
-
-  let colorHex: number;
-  let colorCss: string;
-
-  if (hasPower && hasWater) {
-    colorHex = 0x22c55e;
-    colorCss = '#22C55E';
-  } else if (!hasPower && hasWater) {
-    colorHex = 0xeab308;
-    colorCss = '#EAB308';
-  } else if (hasPower && !hasWater) {
-    colorHex = 0x06b6d4;
-    colorCss = '#06B6D4';
-  } else {
-    colorHex = 0xef4444;
-    colorCss = '#EF4444';
-  }
-
-  return { hasPower, hasWater, colorHex, colorCss };
-}
-
-/**
- * Lớp [O] - Độ phủ Cống (drainage):
- * - #1D4ED8 Xanh dương đậm (ô đặt cống trực tiếp hasDrainage)
- * - #38BDF8 Xanh dương nhạt (ô được bảo vệ gián tiếp trong vùng phủ 1+6 ô qua drainageCoveredBy)
- * - #F97316 / #EF4444 Cam/Đỏ nhạt (vùng trũng / ô chưa có thoát nước)
- */
-export function evaluateTileDrainageStatus(
-  tile: TileData
-): {
-  isDirect: boolean;
-  isCovered: boolean;
-  isLowland: boolean;
-  colorHex: number;
-  colorCss: string;
-} {
-  if (tile.type === 'river_water' || tile.elevation === -1) {
-    return { isDirect: false, isCovered: false, isLowland: false, colorHex: 0x0369a1, colorCss: '#0369a1' };
-  }
-
-  const isDirect = Boolean(tile.hasDrainage);
-  const isCovered = Boolean(tile.drainageCoveredBy);
-  const isLowland = tile.elevation === 0 || tile.type === 'lowland_marsh';
-
-  let colorHex: number;
-  let colorCss: string;
-
-  if (isDirect) {
-    colorHex = 0x1d4ed8;
-    colorCss = '#1D4ED8';
-  } else if (isCovered) {
-    colorHex = 0x38bdf8;
-    colorCss = '#38BDF8';
-  } else if (isLowland) {
-    colorHex = 0xef4444;
-    colorCss = '#EF4444';
-  } else {
-    colorHex = 0xf97316;
-    colorCss = '#F97316';
-  }
-
-  return { isDirect, isCovered, isLowland, colorHex, colorCss };
-}
-
-/**
- * Lớp [L] - Giá trị đất (land_value):
- * - <1 Tỷ: #64748B (Xám)
- * - 1–5 Tỷ: #10B981 (Xanh lá)
- * - 5–15 Tỷ: #F59E0B (Vàng)
- * - >15 Tỷ: #EA580C (Đỏ cam)
- */
-export function evaluateTileLandValueStatus(tile: TileData): {
-  landValue: number;
-  colorHex: number;
-  colorCss: string;
-} {
-  const lv = tile.landValue;
-  if (lv > 15) {
-    return { landValue: lv, colorHex: 0xea580c, colorCss: '#EA580C' };
-  }
-  if (lv >= 5) {
-    return { landValue: lv, colorHex: 0xf59e0b, colorCss: '#F59E0B' };
-  }
-  if (lv >= 1) {
-    return { landValue: lv, colorHex: 0x10b981, colorCss: '#10B981' };
-  }
-  return { landValue: lv, colorHex: 0x64748b, colorCss: '#64748B' };
+  const ageDays = Math.max(0, tile.publicLandAgeDays ?? 0);
+  const isEarlyPenalty = ageDays < PUBLIC_LAND_MIN_HOLD_DAYS;
+  const refundRate = isEarlyPenalty
+    ? PUBLIC_LAND_EARLY_REFUND_RATE
+    : PUBLIC_LAND_STANDARD_REFUND_RATE;
+  const refundRatePercent = Math.round(refundRate * 100);
+  const basePaid = tile.reservedCostPaid ?? tile.landValue;
+  const refundAmount = Number((refundRate * basePaid).toFixed(4));
+  return {
+    ageDays,
+    isEarlyPenalty,
+    refundRate,
+    refundRatePercent,
+    refundAmount,
+  };
 }
 
 export interface FloodCluster {

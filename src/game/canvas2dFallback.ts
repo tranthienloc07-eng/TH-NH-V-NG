@@ -19,7 +19,13 @@ import {
   isBuiltStructure,
   isRoadTile,
 } from './rules';
-import { CityGameState, TileData, TileType, ToolId } from './types';
+import {
+  evaluateTileDrainageStatus,
+  evaluateTileLandValueStatus,
+  evaluateTileUtilitiesStatus,
+  evaluateTileWelfareScore,
+} from './heatmaps';
+import { CityGameState, HeatmapMode, TileData, TileType, ToolId } from './types';
 
 interface FallbackMountParams {
   container: HTMLElement;
@@ -40,7 +46,7 @@ interface FallbackMountParams {
   ) => void;
   setResetCamera: (fn: () => void) => void;
   setSyncToolGhost?: (fn: (tool: ToolId) => void) => void;
-  getHeatmapMode?: () => 'none' | 'land_value' | 'welfare' | 'utility' | 'drainage';
+  getHeatmapMode?: () => HeatmapMode;
 }
 
 const TILE_COLORS: Record<TileType, { base: string; roof: string; height: number }> = {
@@ -716,68 +722,21 @@ export function mountIsometricCanvasFallback({
           const isRoad = isRoadTile(tile.type);
           let groundBase =
             isBuiltStructure(tile.type) && !isRoad ? '#335c45' : style.base;
-          if (activeHeatmap === 'land_value' && tile.type !== 'river_water') {
-            const lv = tile.landValue;
-            groundBase =
-              lv > 15
-                ? '#ea580c'
-                : lv >= 5
-                ? '#f59e0b'
-                : lv >= 1
-                ? '#10b981'
-                : '#64748b';
-          } else if (activeHeatmap === 'welfare' && tile.type !== 'river_water') {
-            const coveredCategories = new Set<string>();
-            for (let rz = Math.max(0, z - 5); rz <= Math.min(GRID_SIZE - 1, z + 5); rz++) {
-              for (let rx = Math.max(0, x - 5); rx <= Math.min(GRID_SIZE - 1, x + 5); rx++) {
-                const src = state.grid[rz]?.[rx];
-                if (!src || src.constructionRemainingDays > 0) continue;
-                const dist = Math.max(Math.abs(rx - x), Math.abs(rz - z));
-                if (src.type === 'pub_hospital' || src.type === 'priv_hospital') {
-                  if (dist <= 5) coveredCategories.add('medical');
-                } else if (src.type === 'pub_edu_med') {
-                  if (dist <= 5) {
-                    coveredCategories.add('medical');
-                    coveredCategories.add('education');
-                  }
-                } else if (src.type === 'clinic') {
-                  if (dist <= 4) coveredCategories.add('medical');
-                } else if (
-                  src.type === 'pub_school' ||
-                  src.type === 'priv_school' ||
-                  src.type === 'research_institute' ||
-                  src.type === 'national_university'
-                ) {
-                  if (dist <= 5) coveredCategories.add('education');
-                } else if (src.type === 'park' && dist <= 3) {
-                  coveredCategories.add('park');
-                } else if (src.type === 'community' && dist <= 4) {
-                  coveredCategories.add('park');
-                } else if (src.type === 'pub_security' && dist <= 4) {
-                  coveredCategories.add('security');
-                } else if (src.type === 'pub_admin' && dist <= 4) {
-                  coveredCategories.add('admin');
-                }
-              }
+          if (tile.type !== 'river_water' && tile.elevation !== -1 && activeHeatmap !== 'none') {
+            if (activeHeatmap === 'land_value') {
+              groundBase = evaluateTileLandValueStatus(tile).colorCss;
+            } else if (activeHeatmap === 'welfare') {
+              groundBase = evaluateTileWelfareScore(state.grid, x, z).colorCss;
+            } else if (activeHeatmap === 'utilities') {
+              groundBase = evaluateTileUtilitiesStatus(
+                state.grid,
+                x,
+                z,
+                state.metrics.utilityLoadPercent ?? 0
+              ).colorCss;
+            } else if (activeHeatmap === 'drainage') {
+              groundBase = evaluateTileDrainageStatus(tile).colorCss;
             }
-            groundBase =
-              coveredCategories.size >= 3
-                ? '#10b981'
-                : coveredCategories.size >= 1
-                ? '#f59e0b'
-                : '#64748b';
-          } else if (activeHeatmap === 'utility' && tile.type !== 'river_water') {
-            const load = state.metrics.utilityLoadPercent ?? 0;
-            groundBase = load > 125 ? '#dc2626' : load > 100 ? '#f59e0b' : '#10b981';
-          } else if (activeHeatmap === 'drainage' && tile.type !== 'river_water') {
-            groundBase =
-              tile.hasDrainage && tile.isDrainageUpgraded
-                ? '#0d9488'
-                : tile.hasDrainage
-                ? '#2563eb'
-                : tile.drainageCoveredBy
-                ? '#10b981'
-                : '#64748b';
           }
           const naturalSeedHeight =
             tile.type === 'empty_land' && (x * 31 + z * 17) % 11 <= 5
@@ -787,7 +746,9 @@ export function mountIsometricCanvasFallback({
               : 0;
           const tileStroke =
             tile.isReservedPublicLand && tile.type !== 'river_water'
-              ? '#06b6d4'
+              ? (tile.auctionRemainingDays ?? 0) > 0
+                ? '#f59e0b'
+                : '#06b6d4'
               : 'rgba(15, 23, 42, 0.45)';
 
           drawTilePrism(
@@ -841,6 +802,31 @@ export function mountIsometricCanvasFallback({
               ctx.lineWidth = 1.5 * zoom;
               ctx.stroke();
             }
+          }
+
+          if (
+            tile.isReservedPublicLand &&
+            tile.type !== 'river_water' &&
+            (tile.auctionRemainingDays ?? 0) > 0
+          ) {
+            const { wx, wz } = getTileCenterWorld(x, z);
+            const aPt = projectIso(wx, 1.4, wz);
+            const rem = tile.auctionRemainingDays ?? 0;
+            const tot = tile.auctionTotalDays || 10;
+            const badgeText = `${rem}/${tot}N`;
+            ctx.save();
+            ctx.font = `bold ${Math.max(9, Math.round(10 * zoom))}px Inter, sans-serif`;
+            const tw = ctx.measureText(badgeText).width + 10;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 1.5;
+            ctx.fillRect(aPt.x - tw / 2, aPt.y - 8, tw, 16);
+            ctx.strokeRect(aPt.x - tw / 2, aPt.y - 8, tw, 16);
+            ctx.fillStyle = '#fde68a';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badgeText, aPt.x, aPt.y);
+            ctx.restore();
           }
         }
       }

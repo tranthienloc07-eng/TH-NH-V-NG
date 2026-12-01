@@ -84,13 +84,21 @@ import {
   evaluateDisasterReliefGrantEligibility,
   evaluateImmediateCrisisClear,
   evaluatePlacementStatus,
+  evaluatePublicLandUnreserveRefund,
   evaluateTileDrainageStatus,
   evaluateTileLandValueStatus,
   evaluateTileUtilitiesStatus,
   evaluateTileWelfareScore,
   getCulvertCoveredTiles,
+  HEATMAP_LAYERS,
   MAX_SAVINGS_ACCOUNTS,
+  PUBLIC_LAND_AUCTION_DURATION_DAYS,
+  PUBLIC_LAND_EARLY_REFUND_RATE,
+  PUBLIC_LAND_MIN_HOLD_DAYS,
+  PUBLIC_LAND_STANDARD_REFUND_RATE,
   settleAndCloseDeposit,
+  SPONTANEOUS_SURCHARGE_TAX_RATE,
+  startPublicLandAuction,
   upgradeDrainageAtTile,
 } from './rules';
 import { computeCameraAmbienceProfile, soundEngine } from './audio';
@@ -1706,7 +1714,10 @@ test('23. Real Estate Economy Core: LandValue Diffusion, Reserve Public Land (-7
   state.treasury = 300;
 
   const baseLandValue = state.grid[5][5].landValue;
-  // Build road_urban and com_office nearby -> landValue rises via radius-3 diffusion
+  // Build utility station + road_urban + com_office nearby -> Road+Power+Water ready and landValue rises via radius-3 diffusion
+  state = applyToolToTile(state, 4, 5, 'util_power_water').nextState;
+  state.grid[5][4].constructionRemainingDays = 0;
+  state.grid[5][4].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
   state = applyToolToTile(state, 5, 5, 'road_urban').nextState;
   state = applyToolToTile(state, 6, 5, 'road_urban').nextState;
   state = applyToolToTile(state, 7, 5, 'road_urban').nextState;
@@ -1900,7 +1911,15 @@ test('25. Urban Bank (Loans, PCI Rate, Anti-Arbitrage Deposit Lock, Monthly Sett
   state = withdrawRes.nextState;
   assert.equal(state.deposits.length, 0);
 
-  // 5. Land Banking: Reserve -> Unreserve (85% refund)
+  // 5. Land Banking: Requires Road+Power+Water; Unreserve < 60 days gives 50% penalty, >= 60 days gives 85% standard refund
+  state = applyToolToTile(state, 4, 5, 'util_power_water').nextState;
+  state.grid[5][4].constructionRemainingDays = 0;
+  state.grid[5][4].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
+  state = applyToolToTile(state, 5, 6, 'road_urban').nextState;
+  state.grid[6][5].constructionRemainingDays = 0;
+  state = applyToolToTile(state, 6, 5, 'road_urban').nextState;
+  state.grid[5][6].constructionRemainingDays = 0;
+
   const reserveA = applyToolToTile(state, 5, 5, 'act_reserve_land');
   assert.equal(reserveA.success, true);
   state = reserveA.nextState;
@@ -1911,7 +1930,17 @@ test('25. Urban Bank (Loans, PCI Rate, Anti-Arbitrage Deposit Lock, Monthly Sett
   state = unreserveRes.nextState;
   assert.equal(state.grid[5][5].isReservedPublicLand, false);
   assert.ok(
-    Math.abs(state.treasury - (treasuryBeforeUnreserve + paidA * 0.85)) < 0.02
+    Math.abs(state.treasury - (treasuryBeforeUnreserve + paidA * PUBLIC_LAND_EARLY_REFUND_RATE)) < 0.02
+  );
+
+  // Matured hold (>= 60 days) receives full 85% refund
+  state = applyToolToTile(state, 5, 5, 'act_reserve_land').nextState;
+  state.grid[5][5].publicLandAgeDays = PUBLIC_LAND_MIN_HOLD_DAYS;
+  const paidA2 = state.grid[5][5].reservedCostPaid ?? state.grid[5][5].landValue;
+  const treasuryBeforeMatureUnreserve = state.treasury;
+  state = unreservePublicLand(state, 5, 5).nextState;
+  assert.ok(
+    Math.abs(state.treasury - (treasuryBeforeMatureUnreserve + paidA2 * PUBLIC_LAND_STANDARD_REFUND_RATE)) < 0.02
   );
 
   // 6. Land Banking: Reserve -> Mortgage (70% at 0.6%/mo, 6m) -> Collateral Liquidation on default at maturity
@@ -3284,6 +3313,9 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
   it('blocks unreserving or auctioning reserved land that is collateralized by an active bank loan', () => {
     let state = createInitialGameState(true, 'hard');
     state.treasury = 50;
+    state = applyToolToTile(state, 3, 4, 'util_power_water').nextState;
+    state.grid[4][3].constructionRemainingDays = 0;
+    state.grid[4][3].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
     for (let x = 2; x <= 7; x++) {
       state = applyToolToTile(state, x, 5, 'road_urban').nextState;
       state.grid[5][x].constructionRemainingDays = 0;
@@ -3305,6 +3337,9 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
   it('auctions uncollateralized reserved public land for 100% landValue and spawns spontaneous private building', () => {
     let state = createInitialGameState(true, 'hard');
     state.treasury = 30;
+    state = applyToolToTile(state, 3, 4, 'util_power_water').nextState;
+    state.grid[4][3].constructionRemainingDays = 0;
+    state.grid[4][3].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
     for (let x = 2; x <= 7; x++) {
       state = applyToolToTile(state, x, 5, 'road_urban').nextState;
       state.grid[5][x].constructionRemainingDays = 0;
@@ -3601,6 +3636,163 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
       mockButton.blur();
     }
     assert.equal(blurred, true);
+  });
+
+  it('ECON04.0: blocks act_reserve_land unless Road + Power + Water are all present with exact message', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 50;
+    const expectedMsg = 'Cần đủ Đường, Điện và Nước trước khi khoanh đất công đấu giá';
+
+    // Missing Road + Power + Water
+    const blockedNoAll = canPlaceToolAtTile(state, 6, 4, 'act_reserve_land');
+    assert.equal(blockedNoAll.allowed, false);
+    assert.equal(blockedNoAll.reason, expectedMsg);
+
+    // Add Road only (still missing Power/Water)
+    state = applyToolToTile(state, 6, 5, 'road_urban').nextState;
+    state.grid[5][6].constructionRemainingDays = 0;
+    const blockedNoUtil = canPlaceToolAtTile(state, 6, 4, 'act_reserve_land');
+    assert.equal(blockedNoUtil.allowed, false);
+    assert.equal(blockedNoUtil.reason, expectedMsg);
+
+    // Add finished util_power_water nearby (tile (6,4) is near river/station -> has Water + Power + Road)
+    state = applyToolToTile(state, 5, 5, 'util_power_water').nextState;
+    state.grid[5][5].constructionRemainingDays = 0;
+    state.grid[5][5].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
+
+    const allowedCheck = canPlaceToolAtTile(state, 6, 4, 'act_reserve_land');
+    assert.equal(allowedCheck.allowed, true);
+    const reserveRes = applyToolToTile(state, 6, 4, 'act_reserve_land');
+    assert.equal(reserveRes.success, true);
+    assert.equal(reserveRes.nextState.grid[4][6].publicLandAgeDays, 0);
+  });
+
+  it('ECON04.0: steps auction countdown daily and auto-settles to spontaneous building at 0, while tracking 60-day refund penalty', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 80;
+    state = applyToolToTile(state, 5, 5, 'util_power_water').nextState;
+    state.grid[5][5].constructionRemainingDays = 0;
+    state.grid[5][5].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
+    state = applyToolToTile(state, 6, 5, 'road_urban').nextState;
+    state.grid[5][6].constructionRemainingDays = 0;
+
+    state = applyToolToTile(state, 6, 4, 'act_reserve_land').nextState;
+    const paid = state.grid[4][6].reservedCostPaid ?? state.grid[4][6].landValue;
+
+    // Age < 60 days -> 50% refund rate
+    const earlyEval = evaluatePublicLandUnreserveRefund(state.grid[4][6]);
+    assert.equal(earlyEval.isEarlyPenalty, true);
+    assert.equal(earlyEval.refundRatePercent, 50);
+    assert.equal(earlyEval.refundAmount, Number((paid * 0.5).toFixed(4)));
+
+    // Start 3-day timed auction and step 3 simulation days
+    const startRes = startPublicLandAuction(state, 6, 4, 3);
+    assert.equal(startRes.success, true);
+    state = startRes.nextState;
+    assert.equal(state.grid[4][6].auctionRemainingDays, 3);
+    assert.equal(state.grid[4][6].auctionTotalDays, 3);
+
+    state = stepSimulationDay(state);
+    assert.equal(state.grid[4][6].auctionRemainingDays, 2);
+    assert.equal(state.grid[4][6].publicLandAgeDays, 1);
+
+    state = stepSimulationDay(state);
+    assert.equal(state.grid[4][6].auctionRemainingDays, 1);
+    assert.equal(state.grid[4][6].isReservedPublicLand, true);
+
+    // Day 3 -> countdown hits 0 -> auto-auction settles into spontaneous building
+    state = stepSimulationDay(state);
+    assert.equal(state.grid[4][6].isReservedPublicLand, false);
+    assert.equal(state.grid[4][6].isSpontaneous, true);
+    assert.equal(state.grid[4][6].ownershipType, 'spontaneous');
+    assert.ok(PUBLIC_LAND_AUCTION_DURATION_DAYS >= 1);
+  });
+
+  it('ECON04.0: applies +25% special surcharge tax on spontaneous buildings across economics, detailed report, macro, and settlement', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 100;
+    state = applyToolToTile(state, 4, 5, 'util_power_water').nextState;
+    state.grid[5][4].constructionRemainingDays = 0;
+    state.grid[5][4].assignedWorkers = { unskilled: 2, skilled: 2, educated: 2 };
+    for (let x = 4; x <= 7; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+    state = applyToolToTile(state, 5, 4, 'res_low').nextState;
+    state.grid[4][5].constructionRemainingDays = 0;
+    state.grid[4][5].occupantsByTier = { unskilled: 40, skilled: 20, educated: 10 };
+
+    // Reserve & auction (6, 4) -> spontaneous com_market
+    state = applyToolToTile(state, 6, 4, 'act_reserve_land').nextState;
+    state = auctionReservedLand(state, 6, 4, 'com_market').nextState;
+    const spontTile = state.grid[4][6];
+    spontTile.constructionRemainingDays = 0;
+    spontTile.assignedWorkers = { ...spontTile.requiredWorkers };
+    state.metrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      state.season,
+      state.activeConcertMonths,
+      state.treasury,
+      0,
+      state.difficulty
+    );
+
+    const econ = computeTileEconomics(
+      state.grid,
+      spontTile,
+      state.policies,
+      state.metrics.pci,
+      state.metrics.supplyMultiplier,
+      state.metrics.labor,
+      state.activeConcertMonths,
+      state.difficulty
+    );
+    assert.equal(econ.isSpontaneous, true);
+    const expectedSurcharge = Number(
+      ((econ.citRevenueBillion + econ.pitRevenueBillion) * SPONTANEOUS_SURCHARGE_TAX_RATE).toFixed(3)
+    );
+    assert.equal(econ.spontaneousSurchargeBillion, expectedSurcharge);
+    assert.ok(econ.spontaneousSurchargeBillion > 0);
+
+    const report = getTileDetailedReport(
+      state.grid,
+      spontTile,
+      state.policies,
+      state.metrics,
+      state.month,
+      state.year,
+      state.activeConcertMonths,
+      state.difficulty
+    );
+    assert.equal(report.isSpontaneous, true);
+    assert.equal(report.spontaneousSurchargeTax, expectedSurcharge);
+
+    const macro = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      state.difficulty
+    );
+    assert.ok((macro.monthlySpontaneousSurchargeTax ?? 0) > 0);
+
+    const settlement = runEndOfMonthSettlement(
+      state.grid,
+      state.policies,
+      macro,
+      state.month,
+      state.year,
+      state.season,
+      state.treasury,
+      0,
+      0,
+      state.difficulty
+    );
+    assert.ok((settlement.totalSpontaneousSurchargeTax ?? 0) > 0);
+    assert.equal(HEATMAP_LAYERS.length, 4);
   });
 });
 

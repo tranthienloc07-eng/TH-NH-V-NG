@@ -141,9 +141,15 @@ export const DRAINAGE_MONTHLY_UPKEEP = 0.005; // 5 Triệu VNĐ/tháng (giữ ng
 export const DRAINAGE_UPGRADED_EXTRA_TILES = 6;
 export const EMERGENCY_DRAINAGE_OVERDRAFT = -1.5; // Thấu chi khẩn cấp hạ tầng chống ngập tới -1,5 Tỷ VNĐ
 
-// DeP-FN02, ECON-03 & MUP01-TRADE: Gói cứu trợ thiên tai, Đấu giá Đất Đỏ & Trần sổ tiết kiệm
+// DeP-FN02, ECON-03, ECON04.0 & MUP01-TRADE: Gói cứu trợ thiên tai, Đấu giá Đất Đỏ & Trần sổ tiết kiệm
 export const DISASTER_RELIEF_GRANT_BILLION = 2;
 export const MAX_SAVINGS_ACCOUNTS = 20;
+export const PUBLIC_LAND_MIN_HOLD_DAYS = 60;
+export const PUBLIC_LAND_STANDARD_REFUND_RATE = 0.85;
+export const PUBLIC_LAND_EARLY_REFUND_RATE = 0.5;
+export const PUBLIC_LAND_AUCTION_DURATION_DAYS = 10;
+export const SPONTANEOUS_SURCHARGE_TAX_RATE = 0.25;
+export const SPONTANEOUS_SURCHARGE_TAX_PERCENT = 25;
 /**
  * ECON-03 Rev.1: Hồ sơ công trình tư nhân có thể xuất hiện khi Đấu giá Đất Đỏ.
  * `minCityLevel` giới hạn theo cấp đô thị của vùng; `requiredEducated` yêu cầu
@@ -941,10 +947,10 @@ export const TOOLS: ToolMetadata[] = [
     cost: 0,
     constructionDays: 1,
     keyHint: '3',
-    roleClue: 'Tab [F4 · 3] · Đặt cọc giữ giá · Giảm 70% GPMB / Cầm cố / Đấu giá Đất Đỏ',
-    prerequisiteLabel: 'Đặt trên Đất Trống hoặc Đất Trũng chưa xây dựng',
+    roleClue: 'Tab [F4 · 3] · Cần đủ Đường, Điện và Nước · Đấu giá Đất Đỏ / Giảm 70% GPMB',
+    prerequisiteLabel: 'Cần đủ Đường, Điện và Nước trước khi khoanh đất công đấu giá',
     description:
-      'Đặt cọc 100% giá đất hiện tại để khoanh quỹ đất công. Hỗ trợ giảm 70% chi phí GPMB công, Nhả đất hoàn 85% cọc, Cầm cố vay 70% giá trị đất, hoặc Đấu giá Đất Đỏ thu 100% giá trị đất.',
+      'Đặt cọc 100% giá đất hiện tại để khoanh quỹ đất công (yêu cầu đủ Đường + Điện + Nước). Hỗ trợ mở phiên Đấu giá Đất Đỏ (10N, thu 100% giá đất), giảm 70% GPMB hoặc cầm cố vay 70%. Hủy trước 60 ngày chỉ hoàn 50% cọc (từ 60 ngày hoàn đủ 85%).',
   },
   {
     id: 'research_institute',

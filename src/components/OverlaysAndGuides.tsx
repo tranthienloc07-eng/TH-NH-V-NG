@@ -8,10 +8,14 @@ import {
   DRAINAGE_MONTHLY_UPKEEP,
   DRAINAGE_UPGRADE_COST,
   EMERGENCY_DRAINAGE_OVERDRAFT,
+  evaluatePublicLandUnreserveRefund,
   EXPANSION_POP_TARGET,
   EXPANSION_TREASURY_TARGET,
   FLAG_BOULEVARD_UPGRADE_COST_BILLION,
   formatVnd,
+  PUBLIC_LAND_AUCTION_DURATION_DAYS,
+  PUBLIC_LAND_MIN_HOLD_DAYS,
+  SPONTANEOUS_SURCHARGE_TAX_PERCENT,
   getConnectedRoadUrbanFlagUpgradeCandidates,
   getCulvertCoveredTiles,
   getRegionIdFromKey,
@@ -176,8 +180,17 @@ export const BuildingHoverTooltip: React.FC<{
       )}
 
       {tile.isReservedPublicLand && (
-        <div className="text-[10px] font-bold text-cyan-300 break-words">
-          Đã khoanh quỹ đất công · Đất: {formatVnd(tile.landValue, true)}
+        <div className="space-y-0.5">
+          <div className="text-[10px] font-bold text-cyan-300 break-words">
+            Đã khoanh quỹ đất công · Giữ {tile.publicLandAgeDays ?? 0}N · Đất:{' '}
+            {formatVnd(tile.landValue, true)}
+          </div>
+          {(tile.auctionRemainingDays ?? 0) > 0 && (
+            <div className="text-[10px] font-extrabold text-amber-300 break-words">
+              🏛️ Đang đấu giá: Còn {tile.auctionRemainingDays}/
+              {tile.auctionTotalDays || PUBLIC_LAND_AUCTION_DURATION_DAYS} ngày
+            </div>
+          )}
         </div>
       )}
 
@@ -210,6 +223,7 @@ interface BuildingContextMenuProps {
   onUpgradeConnectedFlagBoulevard?: (x: number, z: number) => void;
   onUnreservePublicLand?: (x: number, z: number) => void;
   onMortgageReservedLand?: (x: number, z: number) => void;
+  onStartLandAuction?: (x: number, z: number) => void;
   onAuctionReservedLand?: (x: number, z: number) => void;
   onRenameBuilding?: (x: number, z: number, newName: string) => void;
   onReleaseToPan?: () => void;
@@ -227,6 +241,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   onUpgradeConnectedFlagBoulevard,
   onUnreservePublicLand,
   onMortgageReservedLand,
+  onStartLandAuction,
   onAuctionReservedLand,
   onRenameBuilding,
   onReleaseToPan,
@@ -294,6 +309,13 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   );
   const upgradeInfo = getTileUpgradeInfo(tile, gameState.metrics.pci);
   const displayBuildingName = report.displayName ?? report.customName;
+  const reservedRefundInfo = tile.isReservedPublicLand
+    ? evaluatePublicLandUnreserveRefund(tile)
+    : null;
+  const auctionRemaining = tile.auctionRemainingDays ?? 0;
+  const auctionTotal = tile.auctionTotalDays || PUBLIC_LAND_AUCTION_DURATION_DAYS;
+  const auctionActive = Boolean(tile.isReservedPublicLand) && auctionRemaining > 0;
+  const spontaneousSurchargeTax = report.spontaneousSurchargeTax ?? 0;
   const connectedFlagCandidates =
     tile.type === 'road_urban' && !report.isUnderConstruction
       ? getConnectedRoadUrbanFlagUpgradeCandidates(
@@ -539,6 +561,17 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                     +{formatVnd(report.taxPIT)}
                   </span>
                 </div>
+                {spontaneousSurchargeTax > 0 && (
+                  <>
+                    <span className="text-slate-700">|</span>
+                    <div>
+                      <span className="text-slate-400 font-sans mr-1">Phụ thu:</span>
+                      <span className="font-bold text-amber-300">
+                        +{formatVnd(spontaneousSurchargeTax)}
+                      </span>
+                    </div>
+                  </>
+                )}
                 <span className="text-slate-700">|</span>
                 <div>
                   <span className="text-slate-400 font-sans mr-1">Phí:</span>
@@ -812,6 +845,23 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                   </span>
                 </div>
 
+                {report.isSpontaneous && (
+                  <div
+                    data-testid="spontaneous-surcharge-tax"
+                    className="rounded bg-amber-950/60 border border-amber-400/50 px-2 py-1 flex items-center justify-between text-[10px]"
+                  >
+                    <span className="text-amber-200 font-semibold">
+                      Thuế phụ thu đặc biệt (Tự phát +
+                      {report.spontaneousSurchargeRatePercent ??
+                        SPONTANEOUS_SURCHARGE_TAX_PERCENT}
+                      %):
+                    </span>
+                    <span className="font-mono tabular-nums font-bold text-amber-300">
+                      +{formatVnd(spontaneousSurchargeTax, true)}/tháng
+                    </span>
+                  </div>
+                )}
+
                 {/* Dòng CIT theo tháng (Zero-Scroll: 2 kỳ gần nhất nằm ngang) */}
                 <div
                   data-testid="cit-quick-summary"
@@ -903,14 +953,40 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
             </div>
 
             {tile.isReservedPublicLand && (
-              <div
-                data-testid="context-reserved-land-badge"
-                className="rounded bg-cyan-950/80 border border-cyan-400/50 px-2 py-1 text-[10px] font-bold text-cyan-200 flex items-center justify-between"
-              >
-                <span>Đã khoanh quỹ đất công</span>
-                <span className="font-mono text-cyan-300">
-                  Cọc: {formatVnd(tile.reservedCostPaid ?? tile.landValue, true)}
-                </span>
+              <div className="space-y-1">
+                <div
+                  data-testid="context-reserved-land-badge"
+                  className="rounded bg-cyan-950/80 border border-cyan-400/50 px-2 py-1 text-[10px] font-bold text-cyan-200 flex flex-wrap items-center justify-between gap-1"
+                >
+                  <span>
+                    Quỹ đất công · Giữ {reservedRefundInfo?.ageDays ?? 0}N (
+                    {reservedRefundInfo?.isEarlyPenalty
+                      ? `<${PUBLIC_LAND_MIN_HOLD_DAYS}N: Hoàn 50%`
+                      : `≥${PUBLIC_LAND_MIN_HOLD_DAYS}N: Hoàn 85%`}
+                    )
+                  </span>
+                  <span className="font-mono text-cyan-300">
+                    Cọc: {formatVnd(tile.reservedCostPaid ?? tile.landValue, true)}
+                  </span>
+                </div>
+                {auctionActive && (
+                  <div
+                    data-testid="context-auction-countdown"
+                    className="rounded bg-amber-950/80 border border-amber-400/60 px-2 py-1 text-[10px] space-y-1"
+                  >
+                    <div className="flex items-center justify-between font-bold text-amber-200">
+                      <span>🏛️ Đang Đấu Giá Đất Đỏ</span>
+                      <span className="font-mono text-amber-300">
+                        Còn {auctionRemaining}/{auctionTotal} ngày
+                      </span>
+                    </div>
+                    <progress
+                      max={Math.max(1, auctionTotal)}
+                      value={Math.max(0, auctionTotal - auctionRemaining)}
+                      className="w-full h-1.5 rounded-full overflow-hidden accent-amber-400"
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -1110,7 +1186,8 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                         : 'bg-teal-500 hover:bg-teal-400 text-slate-950 cursor-pointer'
                     }`}
                   >
-                    Nhả đất &amp; Hoàn cọc (85%)
+                    Nhả đất · Hoàn {reservedRefundInfo?.refundRatePercent ?? 50}%
+                    {reservedRefundInfo?.isEarlyPenalty ? ' (<60N)' : ''}
                   </button>
                 )}
                 {onMortgageReservedLand && (
@@ -1133,10 +1210,10 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                       : 'Cầm cố đất vay 70% (0,6%/th)'}
                   </button>
                 )}
-                {onAuctionReservedLand && (
+                {auctionActive && onAuctionReservedLand && (
                   <button
                     type="button"
-                    data-testid="context-auction-land-btn"
+                    data-testid="context-auction-now-btn"
                     disabled={isAlreadyMortgaged}
                     onClick={() => {
                       onAuctionReservedLand(tile.x, tile.z);
@@ -1145,10 +1222,31 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                     className={`w-full py-1.5 px-2 rounded-lg font-extrabold text-[10px] whitespace-nowrap ${
                       isAlreadyMortgaged
                         ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer shadow'
+                    }`}
+                  >
+                    ⚡ Chốt Đấu Giá Ngay (Còn {auctionRemaining}N · +{formatVnd(tile.landValue, true)})
+                  </button>
+                )}
+                {!auctionActive && (onStartLandAuction || onAuctionReservedLand) && (
+                  <button
+                    type="button"
+                    data-testid="context-auction-land-btn"
+                    disabled={isAlreadyMortgaged}
+                    onClick={() => {
+                      if (onStartLandAuction) {
+                        onStartLandAuction(tile.x, tile.z);
+                      } else if (onAuctionReservedLand) {
+                        onAuctionReservedLand(tile.x, tile.z);
+                      }
+                    }}
+                    className={`w-full py-1.5 px-2 rounded-lg font-extrabold text-[10px] whitespace-nowrap ${
+                      isAlreadyMortgaged
+                        ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
                         : 'bg-rose-500 hover:bg-rose-400 text-white cursor-pointer shadow'
                     }`}
                   >
-                    🏛️ Đấu Giá Đất Đỏ (Thu 100%: +{formatVnd(tile.landValue, true)})
+                    🏛️ Mở Đấu Giá Đất Đỏ ({PUBLIC_LAND_AUCTION_DURATION_DAYS}N · Thu 100%: +{formatVnd(tile.landValue, true)})
                   </button>
                 )}
               </div>
@@ -2056,6 +2154,17 @@ export const MonthlySettlementModal: React.FC<{
               <strong className="font-mono tabular-nums">
                 +{formatVnd(report.monthlyPropertyTax ?? 0, true)}
               </strong>
+              {(report.totalSpontaneousSurchargeTax ?? 0) > 0 && (
+                <span
+                  data-testid="settlement-total-spontaneous-surcharge"
+                  className="ml-1.5 text-amber-300"
+                >
+                  · +Phụ thu Tự phát:{' '}
+                  <strong className="font-mono tabular-nums">
+                    +{formatVnd(report.totalSpontaneousSurchargeTax ?? 0, true)}
+                  </strong>
+                </span>
+              )}
             </div>
           </div>
 
@@ -2138,7 +2247,7 @@ export const MonthlySettlementModal: React.FC<{
               {formatVnd(report.netIncome, true)}
             </div>
             <div className="mt-0.5 text-[10px] text-slate-300">
-              = CIT + PIT + BĐS + FDI − Upkeep
+              = CIT + PIT + BĐS + Phụ thu + FDI − Upkeep
             </div>
             <div className="text-[10px] text-slate-300">
               Quỹ kho bạc: <strong className="text-white">{formatVnd(report.treasuryAfter, true)}</strong>
@@ -2209,6 +2318,11 @@ export const MonthlySettlementModal: React.FC<{
                       </td>
                       <td className="py-1.5 px-2.5 font-sans font-semibold text-slate-100 whitespace-nowrap">
                         {ent.customName}{' '}
+                        {ent.isSpontaneous && (
+                          <span className="ml-1 px-1 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[9px] font-bold text-amber-300">
+                            Tự phát +{SPONTANEOUS_SURCHARGE_TAX_PERCENT}%
+                          </span>
+                        )}{' '}
                         <span className="text-[10px] text-slate-400">
                           ({ent.x + 1},{ent.z + 1})
                         </span>
@@ -2221,6 +2335,11 @@ export const MonthlySettlementModal: React.FC<{
                       </td>
                       <td className="py-1.5 px-2.5 text-right text-emerald-300 whitespace-nowrap">
                         +{formatVnd(ent.taxCIT)}
+                        {(ent.spontaneousSurchargeTax ?? 0) > 0 && (
+                          <div className="text-[9px] text-amber-300">
+                            +{formatVnd(ent.spontaneousSurchargeTax ?? 0)} PT
+                          </div>
+                        )}
                       </td>
                       <td className="py-1.5 px-2.5 text-right text-cyan-300 whitespace-nowrap">
                         +{formatVnd(ent.taxPIT)}

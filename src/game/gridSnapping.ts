@@ -24,6 +24,10 @@ import {
   isRoadTile,
   isToolUnlockedAtLevel,
   PRIVATE_AUCTION_BUILDING_POOL,
+  PUBLIC_LAND_AUCTION_DURATION_DAYS,
+  PUBLIC_LAND_EARLY_REFUND_RATE,
+  PUBLIC_LAND_MIN_HOLD_DAYS,
+  PUBLIC_LAND_STANDARD_REFUND_RATE,
   TILE_LABELS,
 } from './constants';
 import {
@@ -31,11 +35,13 @@ import {
   calculateRegionalTradeSummary,
   computeDrainageCoverage,
   evaluateImmediateCrisisClear,
+  evaluatePublicLandUnreserveRefund,
   getCreditLimitInfo,
   getRegionLaborBalance,
   GlobalLedger,
   renameBuildingCustomName,
 } from './economy';
+import { evaluateTileUtilitiesStatus } from './heatmaps';
 import {
   BankLoan,
   CityGameState,
@@ -606,6 +612,55 @@ export function validateBuildPrerequisites(
 }
 
 /**
+ * ECON04.0: Ràng buộc hạ tầng bắt buộc trước khi khoanh đất công đấu giá (`act_reserve_land`):
+ * Ô đất phải hội tụ đủ 3 yếu tố: Đường kết nối + Điện + Nước.
+ */
+export function checkPublicLandInfraPrerequisites(
+  grid: TileData[][],
+  x: number,
+  z: number,
+  utilityLoadPercent = 0
+): {
+  allowed: boolean;
+  reason?: string;
+  hasRoad: boolean;
+  hasPower: boolean;
+  hasWater: boolean;
+} {
+  const hasRoad = hasNeighborOfType(grid, x, z, [
+    'road_alley',
+    'road_urban',
+    'road_ring',
+    'road_highway',
+  ]);
+  const utilityStatus = evaluateTileUtilitiesStatus(
+    grid,
+    x,
+    z,
+    utilityLoadPercent
+  );
+  const hasPower = utilityStatus.hasPower;
+  const hasWater = utilityStatus.hasWater;
+
+  if (!hasRoad || !hasPower || !hasWater) {
+    return {
+      allowed: false,
+      reason: 'Cần đủ Đường, Điện và Nước trước khi khoanh đất công đấu giá',
+      hasRoad,
+      hasPower,
+      hasWater,
+    };
+  }
+
+  return {
+    allowed: true,
+    hasRoad,
+    hasPower,
+    hasWater,
+  };
+}
+
+/**
  * Kiểm tra va chạm (Collision Detection) cho Mô hình 3D Ghost Preview (`previewMesh`)
  */
 export function detectGhostCollision(
@@ -745,6 +800,20 @@ export function canPlaceToolAtTile(
         isGhostBuilding: false,
         isColliding: false,
         reason: 'Ô đất này đã được khoanh quỹ đất công.',
+      };
+    }
+    const infraCheck = checkPublicLandInfraPrerequisites(
+      state.grid,
+      x,
+      z,
+      state.metrics.utilityLoadPercent ?? 0
+    );
+    if (!infraCheck.allowed) {
+      return {
+        allowed: false,
+        isGhostBuilding: false,
+        isColliding: false,
+        reason: infraCheck.reason,
       };
     }
     const reserveCost = Math.max(0.0005, tile.landValue);
@@ -1369,6 +1438,30 @@ export function applyToolToTile(
       };
     }
 
+    const infraCheck = checkPublicLandInfraPrerequisites(
+      nextGrid,
+      x,
+      z,
+      state.metrics.utilityLoadPercent ?? 0
+    );
+    if (!infraCheck.allowed) {
+      return {
+        nextState: {
+          ...state,
+          selectedTile: { x, z },
+          lastEventBanner:
+            infraCheck.reason ??
+            'Cần đủ Đường, Điện và Nước trước khi khoanh đất công đấu giá',
+        },
+        success: false,
+        message:
+          infraCheck.reason ??
+          'Cần đủ Đường, Điện và Nước trước khi khoanh đất công đấu giá',
+        costDelta: 0,
+        effectType: 'error',
+      };
+    }
+
     const reserveCost = Number(Math.max(0.0005, tile.landValue).toFixed(4));
     if (state.treasury < reserveCost) {
       return {
@@ -1386,6 +1479,9 @@ export function applyToolToTile(
 
     tile.isReservedPublicLand = true;
     tile.reservedCostPaid = reserveCost;
+    tile.publicLandAgeDays = 0;
+    tile.auctionRemainingDays = 0;
+    tile.auctionTotalDays = 0;
 
     const nextTreasury = Number((state.treasury - reserveCost).toFixed(4));
     const nextMetrics = calculateMacroEconomy(
@@ -1518,6 +1614,9 @@ export function applyToolToTile(
     tile.localSupplyIndex = 100;
     tile.isReservedPublicLand = false;
     tile.reservedCostPaid = undefined;
+    tile.publicLandAgeDays = undefined;
+    tile.auctionRemainingDays = undefined;
+    tile.auctionTotalDays = undefined;
     tile.isUpgraded = false;
     tile.level = 1;
     tile.landValue =
@@ -1753,6 +1852,9 @@ export function applyToolToTile(
           gapTile.isSpontaneous = false;
           gapTile.isReservedPublicLand = false;
           gapTile.reservedCostPaid = undefined;
+          gapTile.publicLandAgeDays = undefined;
+          gapTile.auctionRemainingDays = undefined;
+          gapTile.auctionTotalDays = undefined;
           totalCost = Number((totalCost + inflatedUnitRoadCost).toFixed(4));
         }
         snapMessage = ` · Tự động bắt dính nối liền ${snapInfo.snappedGapTiles.length} ô đường tạo ${snapInfo.junctionLabel}`;
@@ -1792,6 +1894,9 @@ export function applyToolToTile(
 
   tile.isReservedPublicLand = false;
   tile.reservedCostPaid = undefined;
+  tile.publicLandAgeDays = undefined;
+  tile.auctionRemainingDays = undefined;
+  tile.auctionTotalDays = undefined;
 
   if (!autoRoadConnectEnabled) assignRoadAxisForPlacement(nextGrid, x, z);
   refreshAllRoadJunctions(nextGrid);
@@ -1927,7 +2032,8 @@ export function applyToolToTile(
 
 /**
  * Gỡ vốn Land Banking (`unreservePublicLand`):
- * Hủy đánh dấu `isReservedPublicLand` trên ô đất trống đã khoanh và hoàn trả 85% tiền cọc về Ngân sách.
+ * Hủy đánh dấu `isReservedPublicLand` trên ô đất trống đã khoanh và hoàn trả tiền cọc về Ngân sách.
+ * ECON04.0: Nếu duy trì < 60 ngày (`PUBLIC_LAND_MIN_HOLD_DAYS`), áp dụng chế tài hoàn 50%; >= 60 ngày mới hoàn chuẩn 85%.
  */
 export function unreservePublicLand(
   state: CityGameState,
@@ -1983,11 +2089,17 @@ export function unreservePublicLand(
     }))
   );
   const tile = nextGrid[z][x];
-  const basePaid = tile.reservedCostPaid ?? tile.landValue;
-  const refundAmount = Number((0.85 * basePaid).toFixed(4));
+  const refundEval = evaluatePublicLandUnreserveRefund(tile);
+  const refundAmount = refundEval.refundAmount;
+  const penaltyNote = refundEval.isEarlyPenalty
+    ? `Chế tài hủy sớm (<${PUBLIC_LAND_MIN_HOLD_DAYS} ngày, giữ ${refundEval.ageDays}N): hoàn ${Math.round(PUBLIC_LAND_EARLY_REFUND_RATE * 100)}%`
+    : `Đủ thời hạn (>=${PUBLIC_LAND_MIN_HOLD_DAYS} ngày, giữ ${refundEval.ageDays}N): hoàn ${Math.round(PUBLIC_LAND_STANDARD_REFUND_RATE * 100)}%`;
 
   tile.isReservedPublicLand = false;
   tile.reservedCostPaid = undefined;
+  tile.publicLandAgeDays = undefined;
+  tile.auctionRemainingDays = undefined;
+  tile.auctionTotalDays = undefined;
 
   const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
   const nextTreasury = Number((state.treasury + refundAmount).toFixed(4));
@@ -2012,7 +2124,7 @@ export function unreservePublicLand(
     year: state.year,
     season: state.season,
     entryType: 'daily_build',
-    summary: `Nhả Quỹ Đất Công tại (${x + 1}, ${z + 1}): Hoàn cọc 85% (+${formatVnd(refundAmount, true)})`,
+    summary: `Nhả Quỹ Đất Công tại (${x + 1}, ${z + 1}): ${penaltyNote} (+${formatVnd(refundAmount, true)})`,
     totalRevenue: refundAmount,
     totalTaxCIT: 0,
     totalTaxPIT: 0,
@@ -2043,7 +2155,7 @@ export function unreservePublicLand(
       regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
       metrics: nextMetrics,
       globalLedger: nextGlobalLedger,
-      lastEventBanner: `Đã nhả Quỹ Đất Công ô (${x + 1}, ${z + 1}) và hoàn trả 85% cọc: +${formatVnd(refundAmount, true)} vào Ngân sách.`,
+      lastEventBanner: `Đã nhả Quỹ Đất Công ô (${x + 1}, ${z + 1}) — ${penaltyNote}: +${formatVnd(refundAmount, true)} vào Ngân sách.`,
     },
     success: true,
     message: `Nhả đất thành công (+${formatVnd(refundAmount, true)})`,
@@ -3042,6 +3154,9 @@ export function auctionReservedLand(
   initializeTileWithSpec(tile, chosenType, nextSeq++);
   tile.isReservedPublicLand = false;
   tile.reservedCostPaid = undefined;
+  tile.publicLandAgeDays = undefined;
+  tile.auctionRemainingDays = undefined;
+  tile.auctionTotalDays = undefined;
   tile.ownershipType = 'spontaneous';
   tile.isSpontaneous = true;
 
@@ -3120,6 +3235,101 @@ export function auctionReservedLand(
     success: true,
     message: `Đấu giá Đất Đỏ thành công (+${formatVnd(auctionProceeds, true)})`,
     costDelta: auctionProceeds,
+    effectType: 'build',
+  };
+}
+
+/**
+ * ECON04.0: Khởi tạo phiên Đấu giá Đất Đỏ có đếm ngược ngày trên ô quỹ đất công.
+ * Sau `durationDays` ngày (mặc định `PUBLIC_LAND_AUCTION_DURATION_DAYS = 10` ngày),
+ * hệ thống tự động chốt phiên qua `auctionReservedLand`.
+ */
+export function startPublicLandAuction(
+  state: CityGameState,
+  x: number,
+  z: number,
+  durationDays = PUBLIC_LAND_AUCTION_DURATION_DAYS
+): ToolActionResult {
+  if (z < 0 || z >= state.grid.length || x < 0 || x >= (state.grid[0]?.length ?? 0)) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Tọa độ không hợp lệ.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const targetTile = state.grid[z][x];
+  if (!targetTile.isReservedPublicLand) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Chỉ có thể mở phiên Đấu giá trên ô đã khoanh Quỹ đất công.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const isCollateralized = (state.loans ?? []).some(
+    (loan) =>
+      loan.collateralTile &&
+      loan.collateralTile.x === x &&
+      loan.collateralTile.z === z
+  );
+  if (isCollateralized) {
+    return {
+      nextState: {
+        ...state,
+        lastEventBanner: `Không thể mở đấu giá ô đất (${x + 1}, ${z + 1}) vì đang cầm cố thế chấp tại Ngân hàng Đô thị!`,
+      },
+      success: false,
+      message: 'Ô đất đang được thế chấp tại Ngân hàng.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  if ((targetTile.auctionRemainingDays ?? 0) > 0) {
+    return {
+      nextState: {
+        ...state,
+        selectedTile: { x, z },
+        lastEventBanner: `Ô đất (${x + 1}, ${z + 1}) đang trong phiên Đấu giá (còn ${targetTile.auctionRemainingDays}/${targetTile.auctionTotalDays ?? PUBLIC_LAND_AUCTION_DURATION_DAYS} ngày).`,
+      },
+      success: false,
+      message: 'Ô đất đang trong phiên đấu giá.',
+      costDelta: 0,
+      effectType: 'error',
+    };
+  }
+
+  const totalDays = Math.max(1, Math.round(durationDays));
+  const nextGrid = state.grid.map((row) =>
+    row.map((cell) => ({
+      ...cell,
+      occupantsByTier: { ...cell.occupantsByTier },
+      requiredWorkers: { ...cell.requiredWorkers },
+      assignedWorkers: { ...cell.assignedWorkers },
+      citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+    }))
+  );
+  const tile = nextGrid[z][x];
+  tile.auctionTotalDays = totalDays;
+  tile.auctionRemainingDays = totalDays;
+
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  return {
+    nextState: {
+      ...state,
+      selectedTile: { x, z },
+      grid: nextGrid,
+      regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
+      lastEventBanner: `🏛️ Đã mở phiên Đấu giá Đất Đỏ tại (${x + 1}, ${z + 1}) · Đếm ngược ${totalDays} ngày (hoặc nhấn "Chốt Đấu Giá Ngay").`,
+    },
+    success: true,
+    message: `Đã mở phiên Đấu giá (${totalDays} ngày)`,
+    costDelta: 0,
     effectType: 'build',
   };
 }

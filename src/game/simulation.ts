@@ -48,6 +48,7 @@ import {
   runEndOfMonthSettlement,
 } from './economy';
 import {
+  auctionReservedLand,
   createBiomeGrid,
   recalculateGridLandValues,
 } from './gridSnapping';
@@ -1009,6 +1010,15 @@ function normalizeGridTilesCompat(grid: TileData[][]): TileData[][] {
         isCustomRenamed,
         isFlagBoulevard: cell.type === 'road_urban' ? Boolean(cell.isFlagBoulevard) : false,
         displayName,
+        publicLandAgeDays: cell.isReservedPublicLand
+          ? cell.publicLandAgeDays ?? 0
+          : undefined,
+        auctionRemainingDays: cell.isReservedPublicLand
+          ? cell.auctionRemainingDays ?? 0
+          : undefined,
+        auctionTotalDays: cell.isReservedPublicLand
+          ? cell.auctionTotalDays ?? 0
+          : undefined,
         occupantsByTier: cell.occupantsByTier
           ? { ...cell.occupantsByTier }
           : { unskilled: 0, skilled: 0, educated: 0 },
@@ -1738,6 +1748,30 @@ export function removeInterRegionTradeRoute(
   return refreshStateWithTradeMetrics(state, nextRoutes);
 }
 
+/**
+ * ECON04.0: Cập nhật số ngày nắm giữ quỹ đất công (`publicLandAgeDays`)
+ * và đếm ngược phiên đấu giá (`auctionRemainingDays`) mỗi ngày.
+ */
+export function stepPublicLandAndAuctionsDay(grid: TileData[][]): {
+  readyAuctionCoords: { x: number; z: number }[];
+} {
+  const readyAuctionCoords: { x: number; z: number }[] = [];
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < grid[z].length; x++) {
+      const tile = grid[z][x];
+      if (!tile.isReservedPublicLand) continue;
+      tile.publicLandAgeDays = (tile.publicLandAgeDays ?? 0) + 1;
+      if ((tile.auctionRemainingDays ?? 0) > 0) {
+        tile.auctionRemainingDays = Math.max(0, tile.auctionRemainingDays - 1);
+        if (tile.auctionRemainingDays === 0) {
+          readyAuctionCoords.push({ x, z });
+        }
+      }
+    }
+  }
+  return { readyAuctionCoords };
+}
+
 export function stepSimulationDay(state: CityGameState): CityGameState {
   if (state.mode !== 'playing') return state;
 
@@ -1752,6 +1786,7 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
   );
 
   const { newlyCompletedNames } = runConstructionSystemDay(nextGrid);
+  const { readyAuctionCoords } = stepPublicLandAndAuctionsDay(nextGrid);
   const newImmigrants = state.isCrisis
     ? 0
     : runImmigrationSystemStep(
@@ -1766,12 +1801,19 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
   const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
 
   if (nextDay > 30) {
-    return stepSimulationMonth({
+    let rolloverState: CityGameState = {
       ...state,
       day: 1,
       grid: nextGrid,
       regionGrids: nextRegionGrids,
-    });
+    };
+    for (const coord of readyAuctionCoords) {
+      const res = auctionReservedLand(rolloverState, coord.x, coord.z);
+      if (res.success) {
+        rolloverState = res.nextState;
+      }
+    }
+    return stepSimulationMonth(rolloverState, { fromDayRollover: true });
   }
 
   const rawMetrics = calculateMacroEconomy(
@@ -1910,6 +1952,14 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     lastEventBanner: victorySnap ? victorySnap.reason : banner,
   };
 
+  // ECON04.0: Chốt các phiên đấu giá đã đếm ngược về 0 ngay trong ngày
+  for (const coord of readyAuctionCoords) {
+    const auctionRes = auctionReservedLand(nextState, coord.x, coord.z);
+    if (auctionRes.success) {
+      nextState = auctionRes.nextState;
+    }
+  }
+
   // CrU01: Giải trừ khủng hoảng tức thì ngay trong nhịp ngày nếu đạt điều kiện
   const crisisRes = evaluateImmediateCrisisClear(nextState);
   nextState = crisisRes.nextState;
@@ -1925,7 +1975,10 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
   return nextState;
 }
 
-export function stepSimulationMonth(state: CityGameState): CityGameState {
+export function stepSimulationMonth(
+  state: CityGameState,
+  options?: { fromDayRollover?: boolean }
+): CityGameState {
   if (state.mode !== 'playing') return state;
 
   const settledMonth = state.month;
@@ -1942,8 +1995,9 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     nextMonth >= 10 ? 'high_tide' : nextMonth >= 6 ? 'monsoon' : 'dry';
 
   const nextConcertMonths = Math.max(0, state.activeConcertMonths - 1);
+  const maturedMonthAuctions: { x: number; z: number }[] = [];
 
-  const nextGrid = state.grid.map((row) =>
+  let nextGrid = state.grid.map((row) =>
     row.map((cell) => {
       const updated: TileData = {
         ...cell,
@@ -1963,6 +2017,13 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
       if (updated.disputeTurns > 0) {
         updated.disputeTurns -= 1;
       }
+      if (!options?.fromDayRollover && updated.isReservedPublicLand) {
+        updated.publicLandAgeDays = (updated.publicLandAgeDays ?? 0) + 30;
+        if ((updated.auctionRemainingDays ?? 0) > 0) {
+          updated.auctionRemainingDays = 0;
+          maturedMonthAuctions.push({ x: updated.x, z: updated.z });
+        }
+      }
       if (isBuiltStructure(updated.type) && !updated.isFlooded) {
         const sidewalkDrag = updated.sidewalkVendors ? -0.02 : 0.05;
         updated.landValue = Number(
@@ -1978,6 +2039,20 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
 
   recalculateGridLandValues(nextGrid);
 
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  let workingBaseState: CityGameState = {
+    ...state,
+    grid: nextGrid,
+    regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
+  };
+  for (const coord of maturedMonthAuctions) {
+    const auctionRes = auctionReservedLand(workingBaseState, coord.x, coord.z);
+    if (auctionRes.success) {
+      workingBaseState = auctionRes.nextState;
+    }
+  }
+  nextGrid = workingBaseState.grid;
+
   if (!state.isCrisis) {
     for (let i = 0; i < 3; i++) {
       runImmigrationSystemStep(
@@ -1989,15 +2064,14 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     }
   }
 
-  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
-  const tempRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
+  const tempRegionGrids = { ...workingBaseState.regionGrids, [regKey]: nextGrid };
 
   const rawPreMetrics = calculateMacroEconomy(
     nextGrid,
     state.policies,
     nextSeason,
     nextConcertMonths,
-    state.treasury,
+    workingBaseState.treasury,
     state.crisisMonthsElapsed,
     state.difficulty,
     undefined,
@@ -2013,7 +2087,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     state.policies,
     nextSeason,
     nextConcertMonths,
-    state.treasury,
+    workingBaseState.treasury,
     state.crisisMonthsElapsed,
     state.difficulty,
     state.tradeRoutes ?? [],
@@ -2034,7 +2108,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
   );
   let runningTreasury = Number(
     (
-      state.treasury +
+      workingBaseState.treasury +
       preMetrics.netBalance +
       alreadyDeductedDailyFlood +
       fdiBonus
@@ -2076,6 +2150,9 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
       ) {
         nextGrid[cz][cx].isReservedPublicLand = false;
         nextGrid[cz][cx].reservedCostPaid = undefined;
+        nextGrid[cz][cx].publicLandAgeDays = undefined;
+        nextGrid[cz][cx].auctionRemainingDays = undefined;
+        nextGrid[cz][cx].auctionTotalDays = undefined;
       }
       bankEventNotes.push(
         `Ngân hàng đã thanh lý Quỹ đất công (${cx + 1}, ${cz + 1}) do quá hạn khoản vay thế chấp!`
@@ -2164,7 +2241,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     );
     settlementEntry.summary += ` · Giao thương ${tradeNet >= 0 ? '+' : ''}${formatVnd(tradeNet)}`;
   }
-  const existingLedger = (state.globalLedger ?? []).filter(
+  const existingLedger = (workingBaseState.globalLedger ?? []).filter(
     (e) => e.id !== settlementEntry.id
   );
   const nextGlobalLedger = [...existingLedger, settlementEntry].slice(-60);
@@ -2406,6 +2483,7 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
     grid: nextGrid,
     regionGrids: nextRegionGrids,
     metrics: nextMetrics,
+    nextInstanceSeq: workingBaseState.nextInstanceSeq,
     globalLedger: nextGlobalLedger,
     latestSettlementReport: settlementEntry,
     hasUnreadSettlement: true,

@@ -58,7 +58,14 @@ import {
   SUPPLY_CHAIN_RADIUS,
 } from '../game/productionVisuals';
 import {
+  evaluateTileDrainageStatus,
+  evaluateTileLandValueStatus,
+  evaluateTileUtilitiesStatus,
+  evaluateTileWelfareScore,
+} from '../game/heatmaps';
+import {
   CityGameState,
+  HeatmapMode,
   RoadConnections,
   SeasonType,
   TileData,
@@ -68,12 +75,7 @@ import {
 } from '../game/types';
 
 export type GraphicQuality = 'high' | 'medium';
-export type HeatmapMode =
-  | 'none'
-  | 'land_value'
-  | 'welfare'
-  | 'utility'
-  | 'drainage';
+export type { HeatmapMode };
 
 export interface HoverTileInfo {
   x: number;
@@ -800,6 +802,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const tileBaseMeshes: THREE.Mesh[][] = [];
     const floodWaterMeshes: THREE.Mesh[][] = [];
     const reservedMarkerGroups: THREE.Group[][] = [];
+    const auctionBadgeSprites: (THREE.Sprite | null)[][] = [];
     const tileGeo = new THREE.BoxGeometry(
       TILE_WORLD_SIZE - 0.06,
       0.35,
@@ -880,7 +883,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       return g;
     };
 
-    // Khung viền & cọc mốc màu xanh ngọc (0x06b6d4) cho các ô đã khoanh Quỹ Đất Công
+    // Khung viền & cọc mốc màu xanh ngọc (0x06b6d4) cho Quỹ Đất Công và hổ phách (0xf59e0b) khi đang Đấu giá
     const reservedBorderGeo = new THREE.RingGeometry(
       TILE_WORLD_SIZE * 0.42,
       TILE_WORLD_SIZE * 0.48,
@@ -897,6 +900,71 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       opacity: 0.86,
       side: THREE.DoubleSide,
     });
+    const reservedAmberMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.38,
+      roughness: 0.35,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+    });
+
+    const createAuctionCountdownTexture = (
+      remainingDays: number,
+      totalDays: number
+    ): THREE.CanvasTexture => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 88;
+      const ctx2d = canvas.getContext('2d');
+      if (ctx2d) {
+        ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+        ctx2d.fillStyle = 'rgba(15, 23, 42, 0.94)';
+        ctx2d.strokeStyle = '#f59e0b';
+        ctx2d.lineWidth = 4;
+        ctx2d.beginPath();
+        ctx2d.roundRect(6, 6, canvas.width - 12, canvas.height - 12, 16);
+        ctx2d.fill();
+        ctx2d.stroke();
+
+        ctx2d.fillStyle = '#fde68a';
+        ctx2d.font = 'bold 24px Inter, system-ui, sans-serif';
+        ctx2d.textAlign = 'center';
+        ctx2d.textBaseline = 'middle';
+        ctx2d.fillText(
+          `🏛 ĐẤU GIÁ · ${remainingDays}/${totalDays}N`,
+          canvas.width / 2,
+          33
+        );
+
+        const barX = 24;
+        const barY = 55;
+        const barW = canvas.width - 48;
+        const barH = 14;
+        ctx2d.fillStyle = '#1e293b';
+        ctx2d.beginPath();
+        ctx2d.roundRect(barX, barY, barW, barH, 7);
+        ctx2d.fill();
+
+        const ratio = Math.max(
+          0.08,
+          Math.min(1, (totalDays - remainingDays) / Math.max(1, totalDays))
+        );
+        const grad = ctx2d.createLinearGradient(barX, 0, barX + barW, 0);
+        grad.addColorStop(0, '#f59e0b');
+        grad.addColorStop(1, '#10b981');
+        ctx2d.fillStyle = grad;
+        ctx2d.beginPath();
+        ctx2d.roundRect(barX, barY, Math.max(12, barW * ratio), barH, 7);
+        ctx2d.fill();
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      return tex;
+    };
 
     const boardGroup = new THREE.Group();
     scene.add(boardGroup);
@@ -975,7 +1043,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         bumpScale: 0.015,
       }),
       heatRed: new THREE.MeshStandardMaterial({
-        color: 0xdc2626,
+        color: 0xef4444,
         roughness: 0.72,
         metalness: 0.08,
         bumpMap: bumpTex,
@@ -989,12 +1057,62 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         bumpScale: 0.015,
       }),
       heatBlue: new THREE.MeshStandardMaterial({
-        color: 0x2563eb,
+        color: 0x1d4ed8,
         roughness: 0.72,
         metalness: 0.08,
         bumpMap: bumpTex,
         bumpScale: 0.015,
       }),
+      heatBrightGreen: new THREE.MeshStandardMaterial({
+        color: 0x22c55e,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+      heatYellow: new THREE.MeshStandardMaterial({
+        color: 0xeab308,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+      heatBrightOrange: new THREE.MeshStandardMaterial({
+        color: 0xf97316,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+      heatCyan: new THREE.MeshStandardMaterial({
+        color: 0x06b6d4,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+      heatSky: new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+    };
+
+    const heatmapMaterialByHex: Record<number, THREE.MeshStandardMaterial> = {
+      0x64748b: sharedTileMaterials.heatGray,
+      0x10b981: sharedTileMaterials.heatGreen,
+      0xf59e0b: sharedTileMaterials.heatAmber,
+      0xea580c: sharedTileMaterials.heatOrange,
+      0x0d9488: sharedTileMaterials.heatTeal,
+      0x22c55e: sharedTileMaterials.heatBrightGreen,
+      0xeab308: sharedTileMaterials.heatYellow,
+      0xf97316: sharedTileMaterials.heatBrightOrange,
+      0xef4444: sharedTileMaterials.heatRed,
+      0x06b6d4: sharedTileMaterials.heatCyan,
+      0x1d4ed8: sharedTileMaterials.heatBlue,
+      0x38bdf8: sharedTileMaterials.heatSky,
     };
 
     for (let z = 0; z < GRID_SIZE; z++) {
@@ -1003,7 +1121,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       floodBeaconGroups[z] = [];
       floodBeaconEntries[z] = [];
       reservedMarkerGroups[z] = [];
+      auctionBadgeSprites[z] = [];
       for (let x = 0; x < GRID_SIZE; x++) {
+        auctionBadgeSprites[z][x] = null;
         const wx = x * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
         const wz = z * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
 
@@ -2296,67 +2416,6 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       reflectiveWater.position.y = targetWaterY;
       container.dataset.waterSurfaceY = targetWaterY.toFixed(2);
 
-      // MDP02-Rev3: Bản đồ phủ An sinh theo 5 nhóm (y tế, giáo dục, công viên,
-      // an ninh, hành chính). Mỗi ô đếm số nhóm dịch vụ đang phủ sóng.
-      const welfareCoverageSets = new Map<string, Set<string>>();
-      const stampWelfare = (srcX: number, srcZ: number, category: string, radius: number) => {
-        for (let dz = -radius; dz <= radius; dz++) {
-          const nz = srcZ + dz;
-          if (nz < 0 || nz >= GRID_SIZE) continue;
-          for (let dx = -radius; dx <= radius; dx++) {
-            const nx = srcX + dx;
-            if (nx < 0 || nx >= GRID_SIZE) continue;
-            if (Math.max(Math.abs(dx), Math.abs(dz)) > radius) continue;
-            const key = `${nx},${nz}`;
-            let set = welfareCoverageSets.get(key);
-            if (!set) {
-              set = new Set<string>();
-              welfareCoverageSets.set(key, set);
-            }
-            set.add(category);
-          }
-        }
-      };
-      for (let z = 0; z < GRID_SIZE; z++) {
-        for (let x = 0; x < GRID_SIZE; x++) {
-          const src = grid[z][x];
-          if (!src || src.constructionRemainingDays > 0) continue;
-          switch (src.type) {
-            case 'pub_hospital':
-            case 'priv_hospital':
-              stampWelfare(x, z, 'medical', 5);
-              break;
-            case 'pub_edu_med':
-              stampWelfare(x, z, 'medical', 5);
-              stampWelfare(x, z, 'education', 5);
-              break;
-            case 'clinic':
-              stampWelfare(x, z, 'medical', 4);
-              break;
-            case 'pub_school':
-            case 'priv_school':
-            case 'research_institute':
-            case 'national_university':
-              stampWelfare(x, z, 'education', 5);
-              break;
-            case 'park':
-              stampWelfare(x, z, 'park', 3);
-              break;
-            case 'community':
-              stampWelfare(x, z, 'park', 4);
-              break;
-            case 'pub_security':
-              stampWelfare(x, z, 'security', 4);
-              break;
-            case 'pub_admin':
-              stampWelfare(x, z, 'admin', 4);
-              break;
-            default:
-              break;
-          }
-        }
-      }
-
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
           const tile = grid[z][x];
@@ -2504,21 +2563,38 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             1;
           const isMediumOrTouchQuality =
             isTouch || graphicQualityRef.current === 'medium';
-          const welfareCoverage = welfareCoverageSets.get(`${x},${z}`)?.size ?? 0;
+
+          // Đánh giá trực tiếp màu bản đồ nhiệt từng ô từ lõi heatmaps.ts (L · U · I · O)
+          let heatmapColorHex = 0;
+          if (!isRiverBed && activeHeatmap !== 'none') {
+            if (activeHeatmap === 'land_value') {
+              heatmapColorHex = evaluateTileLandValueStatus(tile).colorHex;
+            } else if (activeHeatmap === 'welfare') {
+              heatmapColorHex = evaluateTileWelfareScore(grid, x, z).colorHex;
+            } else if (activeHeatmap === 'utilities') {
+              heatmapColorHex = evaluateTileUtilitiesStatus(
+                grid,
+                x,
+                z,
+                utilityLoadPercent
+              ).colorHex;
+            } else if (activeHeatmap === 'drainage') {
+              heatmapColorHex = evaluateTileDrainageStatus(tile).colorHex;
+            }
+          }
+
+          const auctionRem = tile.auctionRemainingDays ?? 0;
+          const auctionTot = tile.auctionTotalDays ?? 0;
           const tileSig = `rg:${activeRegKey}|cl:${activeCityLevel}|qm:${
             isMediumOrTouchQuality ? 1 : 0
-          }|${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
+          }|${season}|${activeHeatmap}|hmc:${heatmapColorHex}|${tile.type}|${tile.elevation}|${
             tile.isUpgraded ? 1 : 0
           }|fb:${tile.isFlagBoulevard ? 1 : 0}|${tile.isFlooded ? 1 : 0}|${
             tile.hasDrainage ? 1 : 0
           }|du:${tile.isDrainageUpgraded ? 1 : 0}|dc:${
             tile.drainageCoveredBy ? 1 : 0
-          }|wc:${welfareCoverage}|${
-            tile.isReservedPublicLand ? 1 : 0
-          }|${
-            activeHeatmap === 'land_value' ? tile.landValue.toFixed(1) : ''
-          }|${
-            activeHeatmap === 'utility' ? utilityLoadPercent : ''
+          }|${tile.isReservedPublicLand ? 1 : 0}|auc:${auctionRem}/${auctionTot}|age:${
+            tile.publicLandAgeDays ?? 0
           }|${tile.constructionRemainingDays}|${tile.constructionTotalDays}|${
             tile.sidewalkVendors ? 1 : 0
           }|${tile.disputeTurns > 0 ? 1 : 0}|${roadConn.north ? 1 : 0}${
@@ -2552,43 +2628,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
               baseMesh.position.y = tile.elevation === 2 ? -0.1 : -0.175;
             }
 
-            if (activeHeatmap === 'land_value') {
-              // Bản đồ Nhiệt Giá Đất: <1 Tỷ Xám · 1–5 Tỷ Xanh · 5–15 Tỷ Vàng · >15 Tỷ Đỏ cam
-              const lv = tile.landValue;
+            if (activeHeatmap !== 'none' && heatmapColorHex !== 0) {
               baseMesh.material =
-                lv > 15
-                  ? sharedTileMaterials.heatOrange
-                  : lv >= 5
-                  ? sharedTileMaterials.heatAmber
-                  : lv >= 1
-                  ? sharedTileMaterials.heatGreen
-                  : sharedTileMaterials.heatGray;
-            } else if (activeHeatmap === 'welfare') {
-              // Bản đồ An Sinh: ≥3 nhóm Xanh · 1–2 nhóm Vàng · 0 nhóm Xám
-              baseMesh.material =
-                welfareCoverage >= 3
-                  ? sharedTileMaterials.heatGreen
-                  : welfareCoverage >= 1
-                  ? sharedTileMaterials.heatAmber
-                  : sharedTileMaterials.heatGray;
-            } else if (activeHeatmap === 'utility') {
-              // Bản đồ Điện/Nước: ≤100% Xanh · 100–125% Vàng · >125% Đỏ
-              baseMesh.material =
-                utilityLoadPercent > 125
-                  ? sharedTileMaterials.heatRed
-                  : utilityLoadPercent > 100
-                  ? sharedTileMaterials.heatAmber
-                  : sharedTileMaterials.heatGreen;
-            } else if (activeHeatmap === 'drainage') {
-              // Bản đồ Cống: Cấp 2 Xanh ngọc · Cấp 1 Xanh dương · Vùng phủ Cấp 2 Xanh lá · Chưa thoát nước Xám
-              baseMesh.material =
-                tile.hasDrainage && tile.isDrainageUpgraded
-                  ? sharedTileMaterials.heatTeal
-                  : tile.hasDrainage
-                  ? sharedTileMaterials.heatBlue
-                  : tile.drainageCoveredBy
-                  ? sharedTileMaterials.heatGreen
-                  : sharedTileMaterials.heatGray;
+                heatmapMaterialByHex[heatmapColorHex] ?? sharedTileMaterials.heatGray;
             } else if (tile.type === 'lowland_marsh') {
               baseMesh.material = sharedTileMaterials.marsh;
             } else {
@@ -2604,11 +2646,56 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           floodWaterMeshes[z][x].position.y = baseMesh.position.y + 0.185;
           floodWaterMeshes[z][x].visible = isTileFlooded && !isMediumOrTouchQuality;
 
-          // Khung viền & cọc mốc Quỹ Đất Công (cyan 0x06b6d4)
+          // Khung viền & cọc mốc Quỹ Đất Công (cyan mặc định; amber khi đang phiên đấu giá đếm ngược)
           const markerGroup = reservedMarkerGroups[z][x];
+          const isReservedVisible = Boolean(tile.isReservedPublicLand) && !isRiverBed;
+          const isAuctionActive = isReservedVisible && auctionRem > 0;
           markerGroup.position.y = baseMesh.position.y + 0.178;
-          markerGroup.visible =
-            Boolean(tile.isReservedPublicLand) && !isRiverBed;
+          markerGroup.visible = isReservedVisible;
+          const targetMarkerMat = isAuctionActive ? reservedAmberMat : reservedCyanMat;
+          for (const child of markerGroup.children) {
+            if (child instanceof THREE.Mesh && child.material !== targetMarkerMat) {
+              child.material = targetMarkerMat;
+            }
+          }
+
+          // Biển đếm ngược Đấu giá 3D nổi trực quan trên ô đất công
+          const existingAuctionSprite = auctionBadgeSprites[z][x];
+          if (isAuctionActive) {
+            const totalDays = Math.max(auctionRem, auctionTot || 10);
+            const sig = `${auctionRem}/${totalDays}`;
+            if (!existingAuctionSprite) {
+              const tex = createAuctionCountdownTexture(auctionRem, totalDays);
+              const spriteMat = new THREE.SpriteMaterial({
+                map: tex,
+                transparent: true,
+                depthTest: false,
+                depthWrite: false,
+              });
+              const sprite = new THREE.Sprite(spriteMat);
+              sprite.position.set(wx, baseMesh.position.y + 1.12, wz);
+              sprite.scale.set(2.55, 0.88, 1);
+              sprite.renderOrder = 25;
+              sprite.userData = { sig };
+              boardGroup.add(sprite);
+              auctionBadgeSprites[z][x] = sprite;
+            } else {
+              existingAuctionSprite.position.set(wx, baseMesh.position.y + 1.12, wz);
+              if (existingAuctionSprite.userData.sig !== sig) {
+                const mat = existingAuctionSprite.material as THREE.SpriteMaterial;
+                if (mat.map) mat.map.dispose();
+                mat.map = createAuctionCountdownTexture(auctionRem, totalDays);
+                mat.needsUpdate = true;
+                existingAuctionSprite.userData.sig = sig;
+              }
+            }
+          } else if (existingAuctionSprite) {
+            const mat = existingAuctionSprite.material as THREE.SpriteMaterial;
+            if (mat.map) mat.map.dispose();
+            mat.dispose();
+            boardGroup.remove(existingAuctionSprite);
+            auctionBadgeSprites[z][x] = null;
+          }
 
           const prevStruct = tileStructGroupMap.get(tileKey);
           if (prevStruct) {
@@ -3911,6 +3998,16 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       reservedBorderGeo.dispose();
       reservedPostGeo.dispose();
       reservedCyanMat.dispose();
+      reservedAmberMat.dispose();
+      for (const row of auctionBadgeSprites) {
+        for (const sprite of row) {
+          if (sprite) {
+            const mat = sprite.material as THREE.SpriteMaterial;
+            if (mat.map) mat.map.dispose();
+            mat.dispose();
+          }
+        }
+      }
       reticleGeo.dispose();
       (hoverReticle.material as THREE.Material).dispose();
       (selectedReticle.material as THREE.Material).dispose();

@@ -60,6 +60,7 @@ import {
   setAutoRoadConnectEnabled,
   setDayTickInterval,
   settleAndCloseDeposit,
+  startPublicLandAuction,
   stepSimulationDay,
   stepSimulationMonth,
   takeBankLoan,
@@ -1108,6 +1109,28 @@ export default function App() {
     [showEventBanner, triggerBudgetInsufficientFeedback]
   );
 
+  const handleStartPublicLandAuction = useCallback(
+    (x: number, z: number) => {
+      setGameState((prev) => {
+        const res = startPublicLandAuction(prev, x, z);
+        if (res.success) {
+          soundEngine.playClick();
+          setPulseEventCount((c) => c + 1);
+          const savedAt = saveGameStateToLocalStorage(res.nextState);
+          return savedAt
+            ? { ...res.nextState, lastSavedAt: savedAt }
+            : res.nextState;
+        }
+        soundEngine.playError();
+        if (res.message) {
+          showEventBanner(res.message);
+        }
+        return res.nextState;
+      });
+    },
+    [showEventBanner]
+  );
+
   const handleAuctionReservedLand = useCallback(
     (x: number, z: number) => {
       setContextMenu(null);
@@ -1716,6 +1739,7 @@ export default function App() {
           onRenameBuilding={handleRenameBuilding}
           onUnreservePublicLand={handleUnreservePublicLand}
           onMortgageReservedLand={handleMortgageReservedLand}
+          onStartLandAuction={handleStartPublicLandAuction}
           onAuctionReservedLand={handleAuctionReservedLand}
           onReleaseToPan={handleReleaseToolToFreePan}
           onClose={() => setContextMenu(null)}

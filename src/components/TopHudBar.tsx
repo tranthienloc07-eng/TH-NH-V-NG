@@ -114,7 +114,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   }[] = [
     { mode: 'land_value', icon: '🗺', label: 'Giá đất', shortcut: 'L' },
     { mode: 'welfare', icon: '🏥', label: 'An sinh', shortcut: 'U' },
-    { mode: 'utility', icon: '⚡', label: 'Điện/Nước', shortcut: 'I' },
+    { mode: 'utilities', icon: '⚡', label: 'Điện/Nước', shortcut: 'I' },
     { mode: 'drainage', icon: '🌊', label: 'Cống', shortcut: 'O' },
   ];
   // Mobile (<900px / lg): nút tối thiểu 40px chiều cao, chữ tối thiểu 12px (text-xs).

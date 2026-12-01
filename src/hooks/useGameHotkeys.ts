@@ -347,7 +347,7 @@ export function useGameHotkeys({
       } else if (e.code === 'KeyI') {
         e.preventDefault();
         soundEngine.playClick();
-        setHeatmapMode((prev) => (prev === 'utility' ? 'none' : 'utility'));
+        setHeatmapMode((prev) => (prev === 'utilities' ? 'none' : 'utilities'));
       } else if (e.code === 'KeyO') {
         e.preventDefault();
         soundEngine.playClick();

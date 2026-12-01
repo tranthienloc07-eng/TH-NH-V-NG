@@ -156,6 +156,8 @@ export interface EntityLedgerRecord {
   taxCIT: number;
   taxPIT: number;
   maintenanceCost: number;
+  spontaneousSurchargeTax?: number;
+  isSpontaneous?: boolean;
   netIncome: number;
 }
 
@@ -170,6 +172,7 @@ export interface LedgerEntry {
   totalRevenue: number;
   totalTaxCIT: number;
   totalTaxPIT: number;
+  totalSpontaneousSurchargeTax?: number;
   totalMaintenanceCost: number;
   buildingMaintenanceCost: number; // Tổng phí duy trì của các công trình kiến trúc, dịch vụ, kinh tế
   infraMaintenanceCost: number;    // Tổng phí duy trì của đường bộ road_* và cống ngầm sub_drainage
@@ -212,6 +215,9 @@ export interface TileData {
   landValue: number;        // Khung giá đất (Tỷ VNĐ, đất hoang khởi điểm 0.0005 - 0.001 Tỷ = 500k - 1 Triệu VNĐ)
   isReservedPublicLand?: boolean; // Đã khoanh quỹ đất công (giảm 70% phí GPMB cho công trình công/đường bộ)
   reservedCostPaid?: number;      // Số tiền đặt cọc đã chi khi khoanh quỹ đất công (Tỷ VNĐ)
+  publicLandAgeDays?: number;     // ECON04.0: Số ngày tồn tại của ô đất công đã khoanh (< 60 ngày bị giảm hoàn vốn)
+  auctionRemainingDays?: number;  // ECON04.0: Số ngày đếm ngược còn lại của phiên đấu giá đất công
+  auctionTotalDays?: number;      // ECON04.0: Tổng thời gian phiên đấu giá đất công
   hasDrainage: boolean;     // Đã hoàn thiện cống ngầm thoát nước chưa
   drainageRemainingDays?: number; // Thời gian thi công lắp ống thoát nước (1 ngày)
   isDrainageUpgraded?: boolean;   // Cống nâng cấp tại chỗ Cấp 2 (1 ô tâm + 6 ô xung quanh)
@@ -294,6 +300,9 @@ export interface TileDetailedReport {
   economicEfficiencyPercent: number;
   taxPIT: number;
   pitTaxRevenue: number;
+  isSpontaneous?: boolean;
+  spontaneousSurchargeTax?: number;
+  spontaneousSurchargeRatePercent?: number;
   maintenanceCost: number;
   netIncome: number;
   netEconomicContribution: number;
@@ -393,6 +402,7 @@ export interface MacroMetrics {
   totalRegionalPopulation?: number;     // Tổng dân số gộp trên toàn bộ các vùng đã mở khóa
   totalRegionalJobs?: number;           // Tổng việc làm gộp trên toàn bộ các vùng đã mở khóa
   monthlyPropertyTax?: number;          // Thuế BĐS định kỳ từ res_high và com_* (Tỷ/tháng)
+  monthlySpontaneousSurchargeTax?: number; // ECON04.0: Tổng thuế phụ thu đặc biệt công trình Tự phát (Tỷ/tháng)
   monthlyLandUseRevenue?: number;       // Tiền sử dụng đất 1 lần thu trong tháng (Tỷ/tháng)
   monthlyBankNet?: number;              // Dòng tiền ngân hàng dự kiến trong tháng (Tỷ/tháng)
   highLandValueResLowWithoutTransit?: number; // Số ô res_low tại vùng giá đất > 8 Tỷ nhưng chưa bật Bus/BRT
