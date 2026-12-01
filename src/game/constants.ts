@@ -260,11 +260,11 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     baseGrossOutputBillion: 0,
     maintenanceBillion: 0.02,
   },
-  // Nhà phố / Nhà ống hẻm nhỏ: Sức chứa 8 người (4 - 8 người), khởi tạo 0/8, hoàn thiện nhanh trong 1 ngày
+  // Nhà phố / Nhà ống hẻm nhỏ: Sức chứa 15 người (LABOR02.0), khởi tạo 0/15, hoàn thiện nhanh trong 1 ngày
   res_low: {
     costBillion: 0.8,
     constructionDays: 1,
-    maxCapacity: 8,
+    maxCapacity: 15,
     minimumWealthLevel: 'low',
     requiredWorkers: { unskilled: 0, skilled: 0, educated: 0 },
     baseGrossOutputBillion: 0,
@@ -280,12 +280,12 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     baseGrossOutputBillion: 0,
     maintenanceBillion: 0,
   },
-  // Chung cư tầm trung / cao cấp: Giá 32 Tỷ VNĐ (mốc 30-35 Tỷ VNĐ), Sức chứa 600 người (200-1000 người),
+  // Chung cư tầm trung / cao cấp: Giá 32 Tỷ VNĐ (mốc 30-35 Tỷ VNĐ), Sức chứa 200 người (LABOR02.0),
   // MinimumWealthLevel = 'high' (Cấm lao động phổ thông, chỉ nhận Lao động trung cấp & Có bằng cấp!)
   res_high: {
     costBillion: 32,
     constructionDays: 5,
-    maxCapacity: 600,
+    maxCapacity: 200,
     minimumWealthLevel: 'high',
     requiredWorkers: { unskilled: 0, skilled: 0, educated: 0 },
     baseGrossOutputBillion: 0,
@@ -503,6 +503,26 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     requiredWorkers: { unskilled: 8, skilled: 14, educated: 8 },
     baseGrossOutputBillion: 2.5,
     maintenanceBillion: 0.35,
+  },
+  // LABOR02.0 - Viện Nghiên Cứu: 150 Bằng cấp · 80 Trung cấp · 0 Phổ thông
+  research_institute: {
+    costBillion: 30,
+    constructionDays: 5,
+    maxCapacity: 0,
+    minimumWealthLevel: 'high',
+    requiredWorkers: { unskilled: 0, skilled: 80, educated: 150 },
+    baseGrossOutputBillion: 0,
+    maintenanceBillion: 0.55,
+  },
+  // LABOR02.0 - Đại học Quốc Gia: 120 Bằng cấp · 120 Trung cấp · 0 Phổ thông
+  national_university: {
+    costBillion: 42,
+    constructionDays: 5,
+    maxCapacity: 0,
+    minimumWealthLevel: 'high',
+    requiredWorkers: { unskilled: 0, skilled: 120, educated: 120 },
+    baseGrossOutputBillion: 0,
+    maintenanceBillion: 0.7,
   },
   gateway_port: {
     costBillion: 0,
@@ -926,6 +946,32 @@ export const TOOLS: ToolMetadata[] = [
     description:
       'Đặt cọc 100% giá đất hiện tại để khoanh quỹ đất công. Hỗ trợ giảm 70% chi phí GPMB công, Nhả đất hoàn 85% cọc, Cầm cố vay 70% giá trị đất, hoặc Đấu giá Đất Đỏ thu 100% giá trị đất.',
   },
+  {
+    id: 'research_institute',
+    name: 'Viện Nghiên Cứu (30 Tỷ · 150 Bằng Cấp · 80 Trung Cấp · 5 Ngày)',
+    shortName: 'Viện Nghiên Cứu',
+    category: 'special',
+    cost: BUILDING_SPECS.research_institute.costBillion,
+    constructionDays: BUILDING_SPECS.research_institute.constructionDays,
+    keyHint: '4',
+    roleClue: 'Đào tạo & thu hút 150 Bằng cấp · 80 Trung cấp · 0 Phổ thông',
+    prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 4',
+    description:
+      'Viện Nghiên Cứu là trung tâm đào tạo nhân lực chất lượng cao, tạo 230 việc làm (150 Bằng cấp, 80 Trung cấp) và cộng hưởng phủ sóng An Sinh giáo dục cho khu vực lân cận.',
+  },
+  {
+    id: 'national_university',
+    name: 'Đại Học Quốc Gia (42 Tỷ · 120 Bằng Cấp · 120 Trung Cấp · 5 Ngày)',
+    shortName: 'Đại Học Quốc Gia',
+    category: 'special',
+    cost: BUILDING_SPECS.national_university.costBillion,
+    constructionDays: BUILDING_SPECS.national_university.constructionDays,
+    keyHint: '5',
+    roleClue: 'Đào tạo & thu hút 120 Bằng cấp · 120 Trung cấp · 0 Phổ thông',
+    prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 5',
+    description:
+      'Đại học Quốc Gia quy mô lớn tạo 240 việc làm tri thức (120 Bằng cấp, 120 Trung cấp), là hạt nhân phủ sóng An Sinh giáo dục và nâng tầm nguồn nhân lực toàn vùng.',
+  },
 ];
 
 export const TILE_LABELS: Record<TileType, string> = {
@@ -956,6 +1002,8 @@ export const TILE_LABELS: Record<TileType, string> = {
   clinic: 'Bưu Điện & Dịch Vụ Công',
   community: 'Nhà Văn Hóa Phường',
   infra_train_station: 'Ga Tàu Liên Vùng',
+  research_institute: 'Viện Nghiên Cứu Nhân Lực',
+  national_university: 'Đại Học Quốc Gia',
   road_alley: 'Đường Đất / Hẻm Nhỏ',
   road_urban: 'Đường Nhựa Đô Thị',
   road_ring: 'Đường Vành Đai Đô Thị',
@@ -996,6 +1044,8 @@ export const DEFAULT_CUSTOM_NAME_PREFIX: Record<TileType, string> = {
   clinic: 'Bưu Điện & Dịch Vụ Công',
   community: 'Nhà Văn Hóa Phường',
   infra_train_station: 'Ga Tàu Liên Vùng',
+  research_institute: 'Viện Nghiên Cứu Thịnh Vượng',
+  national_university: 'Đại Học Quốc Gia Thịnh Vượng',
   gateway_port: 'Cảng Biển Quốc Tế',
   gateway_station: 'Ga Đường Sắt Liên Vùng',
 };
@@ -1031,6 +1081,24 @@ export function isWorkplaceTile(type: TileType): boolean {
   const req = BUILDING_SPECS[type]?.requiredWorkers;
   if (!req) return false;
   return req.unskilled + req.skilled + req.educated > 0;
+}
+
+/**
+ * LABOR02.0: Tăng định biên lao động Phổ thông thêm +40% tại các cơ sở mà
+ * Phổ thông là phân khúc chiếm ưu thế (nhiều hơn cả Trung cấp và Bằng cấp).
+ * Chỉ áp dụng cho nhu cầu tuyển dụng/bố trí việc làm, KHÔNG sửa BUILDING_SPECS gốc.
+ */
+export function getEffectiveRequiredWorkers(
+  requiredWorkers: LaborTierCounts
+): LaborTierCounts {
+  const { unskilled, skilled, educated } = requiredWorkers;
+  const isUnskilledDominant =
+    unskilled > 0 && unskilled > skilled && unskilled >= educated;
+  return {
+    unskilled: isUnskilledDominant ? Math.ceil(unskilled * 1.4) : unskilled,
+    skilled,
+    educated,
+  };
 }
 
 export function isBuiltStructure(type: TileType): boolean {
@@ -1095,7 +1163,9 @@ export function isPublicServiceModule(type: TileType): boolean {
     type === 'pub_security' ||
     type === 'park' ||
     type === 'clinic' ||
-    type === 'community'
+    type === 'community' ||
+    type === 'research_institute' ||
+    type === 'national_university'
   );
 }
 
@@ -1768,6 +1838,8 @@ export const TOOL_UNLOCK_LEVEL: Record<ToolId, CityLevel> = {
 
   showbiz_stadium: 5,
   infra_train_station: 5,
+  research_institute: 4,
+  national_university: 5,
 };
 
 export type PolicyLockKey =

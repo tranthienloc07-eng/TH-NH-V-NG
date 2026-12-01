@@ -1890,10 +1890,8 @@ export default function App() {
                   lastEventBanner: `🔒 ${getPolicyUnlockRequirementLabel('region_9x9')}`,
                 }));
               }}
-              onToggleHeatmap={() =>
-                setHeatmapMode((prev) =>
-                  prev === 'land_value' ? 'none' : 'land_value'
-                )
+              onToggleHeatmap={(mode) =>
+                setHeatmapMode((prev) => (prev === mode ? 'none' : mode))
               }
               onSetDayTickInterval={handleChangeDayTickInterval}
               onToggleAutoRoadConnect={handleToggleAutoRoadConnect}

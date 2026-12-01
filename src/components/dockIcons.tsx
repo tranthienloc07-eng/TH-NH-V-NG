@@ -227,6 +227,20 @@ export function renderMinimalistDockIcon(iconId: string): React.ReactNode {
           <path d="M12 8v8M8 12h8" />
         </svg>
       );
+    case 'research_institute':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9 3v6l-5 9a2 2 0 0 0 1.8 3h12.4a2 2 0 0 0 1.8-3l-5-9V3" />
+          <path d="M7 3h10M8 15h8" />
+        </svg>
+      );
+    case 'national_university':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2 20h20M4 20V9l8-5 8 5v11" />
+          <path d="M8 20v-6M12 20v-6M16 20v-6M2 9l10-6 10 6" />
+        </svg>
+      );
 
     // Utility & Policy icons
     case 'util_bank':

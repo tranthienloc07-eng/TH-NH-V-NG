@@ -16,6 +16,7 @@ import {
   generateDefaultBuildingIdentity,
   generateDeterministicVietnameseDisplayName,
   getDifficultySpec,
+  getEffectiveRequiredWorkers,
   GRID_SIZE,
   hasNeighborOfType,
   isBuiltStructure,
@@ -418,7 +419,9 @@ export function getRegionLaborBalance(
         );
       }
       if (isWorkplaceTile(tile.type) && tile.constructionRemainingDays === 0) {
-        demand.unskilled += tile.requiredWorkers?.unskilled ?? 0;
+        demand.unskilled += getEffectiveRequiredWorkers(
+          tile.requiredWorkers ?? { unskilled: 0, skilled: 0, educated: 0 }
+        ).unskilled;
         demand.skilled += tile.requiredWorkers?.skilled ?? 0;
         demand.educated += tile.requiredWorkers?.educated ?? 0;
         filled.unskilled += tile.assignedWorkers?.unskilled ?? 0;
@@ -698,7 +701,7 @@ export function runJobPathfindingSystem(
   });
 
   for (const wp of workplaces) {
-    const req = wp.requiredWorkers;
+    const req = getEffectiveRequiredWorkers(wp.requiredWorkers);
     demandUnskilled += req.unskilled;
     demandSkilled += req.skilled;
     demandEducated += req.educated;
@@ -717,7 +720,13 @@ export function runJobPathfindingSystem(
       educated: fillE,
     };
 
-    if (fillU < req.unskilled || fillS < req.skilled || fillE < req.educated) {
+    // Cảnh báo thiếu nhân sự dựa trên định biên gốc (không phạt oan vì +40% Phổ thông).
+    const baseReq = wp.requiredWorkers;
+    if (
+      fillU < baseReq.unskilled ||
+      fillS < baseReq.skilled ||
+      fillE < baseReq.educated
+    ) {
       staffShortageBuildings++;
     }
   }
@@ -1422,6 +1431,16 @@ export function getTileDetailedReport(
         corporateTaxRate = eduMedCitRate;
         break;
       }
+      case 'research_institute':
+        categoryLabel = 'Nhóm Đào Tạo · Viện Nghiên Cứu Nhân Lực';
+        dominantLaborLabel =
+          'Cần 150 Bằng cấp & 80 Trung cấp · 0 Phổ thông · Phủ sóng An Sinh giáo dục';
+        break;
+      case 'national_university':
+        categoryLabel = 'Nhóm Đào Tạo · Đại Học Quốc Gia';
+        dominantLaborLabel =
+          'Cần 120 Bằng cấp & 120 Trung cấp · 0 Phổ thông · Hạt nhân nhân lực toàn vùng';
+        break;
       default:
         categoryLabel = 'Hạ Tầng Công Cộng & An Sinh';
         dominantLaborLabel = 'Cán bộ hành chính, kỹ sư điện nước & chiến sĩ PCCC';
@@ -1486,7 +1505,9 @@ export function getTileDetailedReport(
     tile.type === 'pub_hospital' ||
     tile.type === 'pub_school' ||
     tile.type === 'pub_security' ||
-    tile.type === 'pub_edu_med'
+    tile.type === 'pub_edu_med' ||
+    tile.type === 'research_institute' ||
+    tile.type === 'national_university'
   ) {
     const serviceCapPct = isUnderConstruction
       ? 0
@@ -2109,6 +2130,12 @@ export function calculateMacroEconomy(
             break;
           case 'priv_school':
             eduMedCount += 0.55;
+            break;
+          case 'research_institute':
+            eduMedCount += 2.5;
+            break;
+          case 'national_university':
+            eduMedCount += 3.0;
             break;
           case 'pub_security':
             securityCount++;

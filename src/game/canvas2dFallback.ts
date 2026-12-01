@@ -40,7 +40,7 @@ interface FallbackMountParams {
   ) => void;
   setResetCamera: (fn: () => void) => void;
   setSyncToolGhost?: (fn: (tool: ToolId) => void) => void;
-  getHeatmapMode?: () => 'none' | 'land_value';
+  getHeatmapMode?: () => 'none' | 'land_value' | 'welfare' | 'utility' | 'drainage';
 }
 
 const TILE_COLORS: Record<TileType, { base: string; roof: string; height: number }> = {
@@ -73,6 +73,8 @@ const TILE_COLORS: Record<TileType, { base: string; roof: string; height: number
   clinic: { base: '#f8fafc', roof: '#ef4444', height: 22 },
   community: { base: '#fde68a', roof: '#dc2626', height: 20 },
   infra_train_station: { base: '#94a3b8', roof: '#0284c7', height: 28 },
+  research_institute: { base: '#e0e7ff', roof: '#4f46e5', height: 46 },
+  national_university: { base: '#ede9fe', roof: '#7c3aed', height: 52 },
   util_power_water: { base: '#bae6fd', roof: '#0369a1', height: 26 },
   showbiz_stadium: { base: '#e9d5ff', roof: '#9333ea', height: 44 },
   gateway_port: { base: '#475569', roof: '#0ea5e9', height: 24 },
@@ -722,6 +724,58 @@ export function mountIsometricCanvasFallback({
                 : lv >= 5
                 ? '#f59e0b'
                 : lv >= 1
+                ? '#10b981'
+                : '#64748b';
+          } else if (activeHeatmap === 'welfare' && tile.type !== 'river_water') {
+            const coveredCategories = new Set<string>();
+            for (let rz = Math.max(0, z - 5); rz <= Math.min(GRID_SIZE - 1, z + 5); rz++) {
+              for (let rx = Math.max(0, x - 5); rx <= Math.min(GRID_SIZE - 1, x + 5); rx++) {
+                const src = state.grid[rz]?.[rx];
+                if (!src || src.constructionRemainingDays > 0) continue;
+                const dist = Math.max(Math.abs(rx - x), Math.abs(rz - z));
+                if (src.type === 'pub_hospital' || src.type === 'priv_hospital') {
+                  if (dist <= 5) coveredCategories.add('medical');
+                } else if (src.type === 'pub_edu_med') {
+                  if (dist <= 5) {
+                    coveredCategories.add('medical');
+                    coveredCategories.add('education');
+                  }
+                } else if (src.type === 'clinic') {
+                  if (dist <= 4) coveredCategories.add('medical');
+                } else if (
+                  src.type === 'pub_school' ||
+                  src.type === 'priv_school' ||
+                  src.type === 'research_institute' ||
+                  src.type === 'national_university'
+                ) {
+                  if (dist <= 5) coveredCategories.add('education');
+                } else if (src.type === 'park' && dist <= 3) {
+                  coveredCategories.add('park');
+                } else if (src.type === 'community' && dist <= 4) {
+                  coveredCategories.add('park');
+                } else if (src.type === 'pub_security' && dist <= 4) {
+                  coveredCategories.add('security');
+                } else if (src.type === 'pub_admin' && dist <= 4) {
+                  coveredCategories.add('admin');
+                }
+              }
+            }
+            groundBase =
+              coveredCategories.size >= 3
+                ? '#10b981'
+                : coveredCategories.size >= 1
+                ? '#f59e0b'
+                : '#64748b';
+          } else if (activeHeatmap === 'utility' && tile.type !== 'river_water') {
+            const load = state.metrics.utilityLoadPercent ?? 0;
+            groundBase = load > 125 ? '#dc2626' : load > 100 ? '#f59e0b' : '#10b981';
+          } else if (activeHeatmap === 'drainage' && tile.type !== 'river_water') {
+            groundBase =
+              tile.hasDrainage && tile.isDrainageUpgraded
+                ? '#0d9488'
+                : tile.hasDrainage
+                ? '#2563eb'
+                : tile.drainageCoveredBy
                 ? '#10b981'
                 : '#64748b';
           }

@@ -131,10 +131,10 @@ test('1. Realistic Vietnamese currency & capacity scale (50B start, 8M alley, 65
 
   // Mid/high apartment: 32 Billion VND (within 30-35B), capacity 600 (within 200-1000)
   assert.equal(BUILDING_SPECS.res_high.costBillion, 32);
-  assert.equal(BUILDING_SPECS.res_high.maxCapacity, 600);
+  assert.equal(BUILDING_SPECS.res_high.maxCapacity, 200);
 
-  // Townhouse / Tube house: capacity 8 (within 4-8), 1 day construction
-  assert.equal(BUILDING_SPECS.res_low.maxCapacity, 8);
+  // Townhouse / Tube house: capacity 15 (LABOR02.0), 1 day construction
+  assert.equal(BUILDING_SPECS.res_low.maxCapacity, 15);
   assert.equal(BUILDING_SPECS.res_low.constructionDays, 1);
 
   // Mini apartment: capacity 120 (within 100-150)
@@ -185,7 +185,7 @@ test('3. Decoupled Shell & Core (0 / MaxCapacity) + Natural Immigration + Minimu
 
   const newlyBuiltApt = state.grid[7][6];
   assert.equal(newlyBuiltApt.currentOccupants, 0);
-  assert.equal(newlyBuiltApt.maxCapacity, 600);
+  assert.equal(newlyBuiltApt.maxCapacity, 200);
   assert.equal(newlyBuiltApt.constructionRemainingDays, 5);
 
   const initialReport = getTileDetailedReport(
@@ -195,7 +195,7 @@ test('3. Decoupled Shell & Core (0 / MaxCapacity) + Natural Immigration + Minimu
     state.metrics
   );
   assert.equal(initialReport.currentOccupants, 0);
-  assert.equal(initialReport.maxCapacity, 600);
+  assert.equal(initialReport.maxCapacity, 200);
 
   // Advance 1 day -> road at (6, 6) finishes construction (1 day), apartment has 4 days left and still 0 occupants
   state = stepSimulationDay(state);
@@ -209,13 +209,13 @@ test('3. Decoupled Shell & Core (0 / MaxCapacity) + Natural Immigration + Minimu
   }
   assert.equal(state.grid[7][6].constructionRemainingDays, 0);
 
-  // Immigrate gradually: population increases step-by-step (not jumping straight to 600)
+  // Immigrate gradually: population increases step-by-step (not jumping straight to 200)
   const popAfterFinish = state.grid[7][6].currentOccupants;
-  assert.ok(popAfterFinish > 0 && popAfterFinish < 600);
+  assert.ok(popAfterFinish > 0 && popAfterFinish < 200);
 
   state = stepSimulationDay(state);
   const popNextDay = state.grid[7][6].currentOccupants;
-  assert.ok(popNextDay > popAfterFinish && popNextDay < 600);
+  assert.ok(popNextDay > popAfterFinish && popNextDay < 200);
 
   // Verify MinimumWealthLevel = 'high': Strictly ZERO unskilled workers in Luxury High-Rise Apartment!
   const aptAfterImmigration = state.grid[7][6];
@@ -1353,9 +1353,13 @@ test('19. Public Infrastructure Capacity (util_power_water), Admin Tax Leakage (
   assert.ok((metricsOverloaded.utilityLoadPercent ?? 0) > 100);
   // Output of commercial/industrial/agri drops by 35% (x0.65) and Happiness drops by 8 points
   const marketGrossOverloaded = state.grid[4][5].revenue ?? 0;
-  assert.equal(
-    marketGrossOverloaded,
-    Number((marketGrossNormal * 0.65).toFixed(3))
+  const expectedOverloadedRevenue = Number(
+    (marketGrossNormal * 0.65).toFixed(3)
+  );
+  // LABOR02.0: định biên Phổ thông +40% làm sai số làm tròn 0,001 tỷ — chấp nhận dung sai 0,002.
+  assert.ok(
+    Math.abs(marketGrossOverloaded - expectedOverloadedRevenue) <= 0.002,
+    `Expected overloaded revenue ≈ ${expectedOverloadedRevenue}, got ${marketGrossOverloaded}`
   );
   assert.equal(metricsOverloaded.happiness, metricsNormal.happiness - 8);
 

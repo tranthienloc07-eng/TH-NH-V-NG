@@ -11,6 +11,7 @@ import {
   formatVnd,
   generateDeterministicVietnameseDisplayName,
   getDifficultySpec,
+  getEffectiveRequiredWorkers,
   getPolicyUnlockRequirementLabel,
   getRegionIdFromKey,
   getRegionName,
@@ -499,15 +500,80 @@ export function runConstructionSystemDay(grid: TileData[][]): {
 }
 
 /**
+ * LABOR02.0: Van giảm nhập cư tự động.
+ * Hãm dòng người nhập cư khi thành phố thiếu việc làm (thất nghiệp cao)
+ * hoặc thiếu hạ tầng an sinh xã hội (socialStability thấp).
+ */
+export interface ImmigrationValveStatus {
+  reductionPercent: number;
+  jobReductionPercent: number;
+  welfareReductionPercent: number;
+  reason: string;
+}
+
+export function evaluateImmigrationValve(
+  grid: TileData[][],
+  metrics: MacroMetrics
+): ImmigrationValveStatus {
+  const laborSupply =
+    (metrics.labor?.unskilled ?? 0) +
+    (metrics.labor?.skilled ?? 0) +
+    (metrics.labor?.educated ?? 0);
+  const employed = metrics.labor?.totalEmployed ?? 0;
+  const unemploymentRatio =
+    laborSupply > 0 ? Math.max(0, laborSupply - employed) / laborSupply : 0;
+
+  // Thiếu việc làm: bắt đầu hãm từ 12% thất nghiệp, tối đa 45%.
+  const jobReductionPercent = Math.round(
+    Math.max(0, Math.min(45, ((unemploymentRatio - 0.12) / 0.38) * 45))
+  );
+
+  // Thiếu hạ tầng an sinh: bắt đầu hãm khi socialStability < 45, tối đa 35%.
+  const welfareScore = metrics.socialStability ?? 100;
+  const welfareReductionPercent = Math.round(
+    Math.max(0, Math.min(35, ((45 - welfareScore) / 45) * 35))
+  );
+
+  const reductionPercent = Math.max(
+    0,
+    Math.min(60, jobReductionPercent + welfareReductionPercent)
+  );
+
+  const reasons: string[] = [];
+  if (jobReductionPercent > 0) {
+    reasons.push(
+      `thiếu việc làm (thất nghiệp ${Math.round(unemploymentRatio * 100)}%)`
+    );
+  }
+  if (welfareReductionPercent > 0) {
+    reasons.push(`thiếu hạ tầng an sinh (An Sinh ${Math.round(welfareScore)}/100)`);
+  }
+
+  return {
+    reductionPercent,
+    jobReductionPercent,
+    welfareReductionPercent,
+    reason:
+      reductionPercent > 0
+        ? `Van nhập cư đang hãm ${reductionPercent}% do ${reasons.join(' và ')}.`
+        : 'Van nhập cư mở hoàn toàn (0%): việc làm và hạ tầng an sinh đáp ứng đủ.',
+  };
+}
+
+/**
  * HỆ THỐNG 2: ImmigrationSystem — Sinh dân tự nhiên có điều kiện
  */
 export function runImmigrationSystemStep(
   grid: TileData[][],
   policies: MacroPolicies,
-  happiness: number
+  happiness: number,
+  metrics?: MacroMetrics
 ): number {
   let totalNewImmigrants = 0;
   const brainDrainActive = policies.pitEducated > 25;
+  const immigrationFactor = metrics
+    ? Math.max(0, 1 - evaluateImmigrationValve(grid, metrics).reductionPercent / 100)
+    : 1;
 
   let openUnskilledJobs = 0;
   let openSkilledJobs = 0;
@@ -517,9 +583,10 @@ export function runImmigrationSystemStep(
     for (let x = 0; x < grid[z].length; x++) {
       const t = grid[z][x];
       if (isWorkplaceTile(t.type) && t.constructionRemainingDays === 0) {
+        const effectiveReq = getEffectiveRequiredWorkers(t.requiredWorkers);
         openUnskilledJobs += Math.max(
           0,
-          t.requiredWorkers.unskilled - t.assignedWorkers.unskilled
+          effectiveReq.unskilled - t.assignedWorkers.unskilled
         );
         openSkilledJobs += Math.max(
           0,
@@ -585,6 +652,12 @@ export function runImmigrationSystemStep(
       }
 
       if (stepIn <= 0) continue;
+
+      // LABOR02.0: Van giảm nhập cư tự động hãm số người dọn vào mỗi ngày.
+      if (immigrationFactor < 1) {
+        stepIn = Math.floor(stepIn * immigrationFactor);
+        if (stepIn <= 0) continue;
+      }
 
       let addEducated =
         compositionTotal > 0
@@ -1684,7 +1757,8 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     : runImmigrationSystemStep(
         nextGrid,
         state.policies,
-        state.metrics.happiness
+        state.metrics.happiness,
+        state.metrics
       );
 
   const nextDay = state.day + 1;
@@ -1743,6 +1817,9 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
   );
 
   const prevLevel = state.cityLevel ?? 1;
+  const immigrationValve = evaluateImmigrationValve(nextGrid, nextMetrics);
+  nextMetrics.immigrationReductionPercent = immigrationValve.reductionPercent;
+  nextMetrics.immigrationValveReason = immigrationValve.reason;
   const nextCityLevel = computeCityLevel(
     nextMetrics.population,
     nextTreasuryAfterDailyFlood,
@@ -1906,7 +1983,8 @@ export function stepSimulationMonth(state: CityGameState): CityGameState {
       runImmigrationSystemStep(
         nextGrid,
         state.policies,
-        state.metrics.happiness
+        state.metrics.happiness,
+        state.metrics
       );
     }
   }
@@ -2761,6 +2839,10 @@ export function generateCityAdvisorBriefing(
   const recommendations: AdvisorRecommendation[] = [];
 
   const laborSnapshot = getRegionLaborBalance(grid, policies);
+  const immigrationValveStatus = evaluateImmigrationValve(grid, metrics);
+  diagnostics.push(
+    `Van nhập cư: giảm ${immigrationValveStatus.reductionPercent}% dòng người nhập cư — ${immigrationValveStatus.reason}`
+  );
   if (metrics.hasActivePublicAdmin) {
     diagnostics.push(
       `Thống kê nhân lực UBND (Chưa có việc): Phổ thông ${laborSnapshot.surplus.unskilled} · Trung cấp ${laborSnapshot.surplus.skilled} · Bằng cấp ${laborSnapshot.surplus.educated} người.`

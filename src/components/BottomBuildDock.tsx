@@ -94,7 +94,7 @@ const CATEGORY_TABS: {
     id: 'special',
     iconId: 'cat_special',
     title: 'Giải Tỏa, Cống & Quỹ Đất',
-    shortcut: 'F4 · 1-3',
+    shortcut: 'F4 · 1-5',
     tabKey: 'F4',
   },
 ];
@@ -194,9 +194,55 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   const showHoverTitleTooltip = !dockCollapsed && Boolean(activeDockPreview);
   const showTooltipStack =
     !activePolicyDrawer &&
-    (heatmapMode === 'land_value' ||
+    (heatmapMode !== 'none' ||
       showFinancialPreviewBar ||
       showHoverTitleTooltip);
+
+  const heatmapLegend =
+    heatmapMode === 'none'
+      ? null
+      : (
+          {
+            land_value: {
+              title: '🗺 Giá đất [L]',
+              testId: 'land-value-heatmap-legend',
+              items: [
+                { color: 'bg-slate-500 border-slate-300/50', label: '<1 Tỷ (Xám)' },
+                { color: 'bg-emerald-500 border-emerald-200/60', label: '1–5 Tỷ (Xanh)' },
+                { color: 'bg-amber-400 border-amber-100/60', label: '5–15 Tỷ (Vàng)' },
+                { color: 'bg-orange-600 border-orange-200/60', label: '>15 Tỷ (Đỏ cam)' },
+              ],
+            },
+            welfare: {
+              title: '🏥 An sinh [U]',
+              testId: 'welfare-heatmap-legend',
+              items: [
+                { color: 'bg-emerald-500 border-emerald-200/60', label: '≥3 nhóm dịch vụ (Xanh)' },
+                { color: 'bg-amber-400 border-amber-100/60', label: '1–2 nhóm (Vàng)' },
+                { color: 'bg-slate-500 border-slate-300/50', label: 'Chưa phủ (Xám)' },
+              ],
+            },
+            utility: {
+              title: '⚡ Điện / Nước [I]',
+              testId: 'utility-heatmap-legend',
+              items: [
+                { color: 'bg-emerald-500 border-emerald-200/60', label: 'Đủ tải ≤100% (Xanh)' },
+                { color: 'bg-amber-400 border-amber-100/60', label: 'Cận tải 100–125% (Vàng)' },
+                { color: 'bg-red-600 border-red-200/60', label: 'Thiếu hụt >125% (Đỏ)' },
+              ],
+            },
+            drainage: {
+              title: '🌊 Độ phủ cống [O]',
+              testId: 'drainage-heatmap-legend',
+              items: [
+                { color: 'bg-teal-600 border-teal-200/60', label: 'Cống Cấp 2 · 1+6 ô (Xanh ngọc)' },
+                { color: 'bg-blue-600 border-blue-200/60', label: 'Cống Cấp 1 · 1 ô (Xanh dương)' },
+                { color: 'bg-emerald-500 border-emerald-200/60', label: 'Vùng phủ Cấp 2 7/7 ô (Xanh lá)' },
+                { color: 'bg-slate-500 border-slate-300/50', label: 'Chưa thoát nước (Xám)' },
+              ],
+            },
+          } as const
+        )[heatmapMode];
 
   const emitDockPreview = (tooltip: DockTooltipInfo) => {
     setHoveredDockTooltip(tooltip);
@@ -243,37 +289,32 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
               data-testid="bottom-hud-tooltip-stack"
               className="pointer-events-none flex flex-col items-center gap-1.5 w-full max-w-[min(760px,calc(100vw-24px))]"
             >
-              {/* Thanh Chú Thích Bản Đồ Nhiệt Giá Đất */}
-              {heatmapMode === 'land_value' && (
+              {/* Thanh Chú Thích Bản Đồ Nhiệt Theo Lớp Đang Bật */}
+              {heatmapLegend && (
                 <div
-                  data-testid="land-value-heatmap-legend"
+                  data-testid={heatmapLegend.testId}
                   onMouseMove={stopHudPropagation}
                   onMouseOver={stopHudPropagation}
                   onClick={stopHudPropagation}
                   className="hud-container pointer-events-auto w-fit max-w-full rounded-lg border border-orange-400/60 bg-[#0b1520]/95 px-2.5 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-2 text-xs lg:text-[10px] text-slate-100"
                 >
                   <span className="font-extrabold text-orange-300 whitespace-nowrap">
-                    🗺 Giá đất [L]:
+                    {heatmapLegend.title}:
                   </span>
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 border border-slate-300/50" />
-                    &lt;1 Tỷ (Xám)
-                  </span>
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 border border-emerald-200/60" />
-                    1–5 Tỷ (Xanh)
-                  </span>
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-amber-400 border border-amber-100/60" />
-                    5–15 Tỷ (Vàng)
-                  </span>
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-orange-600 border border-orange-200/60" />
-                    &gt;15 Tỷ (Đỏ cam)
-                  </span>
+                  {heatmapLegend.items.map((item) => (
+                    <span
+                      key={item.label}
+                      className="inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <span
+                        className={`w-2.5 h-2.5 rounded-sm border ${item.color}`}
+                      />
+                      {item.label}
+                    </span>
+                  ))}
                   <button
                     type="button"
-                    aria-label="Tắt bản đồ nhiệt giá đất"
+                    aria-label="Tắt bản đồ nhiệt"
                     onClick={() => {
                       soundEngine.playClick();
                       setHeatmapMode('none');

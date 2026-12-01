@@ -340,6 +340,18 @@ export function useGameHotkeys({
         setHeatmapMode((prev) =>
           prev === 'land_value' ? 'none' : 'land_value'
         );
+      } else if (e.code === 'KeyU') {
+        e.preventDefault();
+        soundEngine.playClick();
+        setHeatmapMode((prev) => (prev === 'welfare' ? 'none' : 'welfare'));
+      } else if (e.code === 'KeyI') {
+        e.preventDefault();
+        soundEngine.playClick();
+        setHeatmapMode((prev) => (prev === 'utility' ? 'none' : 'utility'));
+      } else if (e.code === 'KeyO') {
+        e.preventDefault();
+        soundEngine.playClick();
+        setHeatmapMode((prev) => (prev === 'drainage' ? 'none' : 'drainage'));
       } else if (e.code === 'KeyK') {
         e.preventDefault();
         soundEngine.playClick();

@@ -68,7 +68,12 @@ import {
 } from '../game/types';
 
 export type GraphicQuality = 'high' | 'medium';
-export type HeatmapMode = 'none' | 'land_value';
+export type HeatmapMode =
+  | 'none'
+  | 'land_value'
+  | 'welfare'
+  | 'utility'
+  | 'drainage';
 
 export interface HoverTileInfo {
   x: number;
@@ -964,6 +969,27 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       }),
       heatOrange: new THREE.MeshStandardMaterial({
         color: 0xea580c,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+      heatRed: new THREE.MeshStandardMaterial({
+        color: 0xdc2626,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+      heatTeal: new THREE.MeshStandardMaterial({
+        color: 0x0d9488,
+        roughness: 0.72,
+        metalness: 0.08,
+        bumpMap: bumpTex,
+        bumpScale: 0.015,
+      }),
+      heatBlue: new THREE.MeshStandardMaterial({
+        color: 0x2563eb,
         roughness: 0.72,
         metalness: 0.08,
         bumpMap: bumpTex,
@@ -2270,6 +2296,67 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       reflectiveWater.position.y = targetWaterY;
       container.dataset.waterSurfaceY = targetWaterY.toFixed(2);
 
+      // MDP02-Rev3: Bản đồ phủ An sinh theo 5 nhóm (y tế, giáo dục, công viên,
+      // an ninh, hành chính). Mỗi ô đếm số nhóm dịch vụ đang phủ sóng.
+      const welfareCoverageSets = new Map<string, Set<string>>();
+      const stampWelfare = (srcX: number, srcZ: number, category: string, radius: number) => {
+        for (let dz = -radius; dz <= radius; dz++) {
+          const nz = srcZ + dz;
+          if (nz < 0 || nz >= GRID_SIZE) continue;
+          for (let dx = -radius; dx <= radius; dx++) {
+            const nx = srcX + dx;
+            if (nx < 0 || nx >= GRID_SIZE) continue;
+            if (Math.max(Math.abs(dx), Math.abs(dz)) > radius) continue;
+            const key = `${nx},${nz}`;
+            let set = welfareCoverageSets.get(key);
+            if (!set) {
+              set = new Set<string>();
+              welfareCoverageSets.set(key, set);
+            }
+            set.add(category);
+          }
+        }
+      };
+      for (let z = 0; z < GRID_SIZE; z++) {
+        for (let x = 0; x < GRID_SIZE; x++) {
+          const src = grid[z][x];
+          if (!src || src.constructionRemainingDays > 0) continue;
+          switch (src.type) {
+            case 'pub_hospital':
+            case 'priv_hospital':
+              stampWelfare(x, z, 'medical', 5);
+              break;
+            case 'pub_edu_med':
+              stampWelfare(x, z, 'medical', 5);
+              stampWelfare(x, z, 'education', 5);
+              break;
+            case 'clinic':
+              stampWelfare(x, z, 'medical', 4);
+              break;
+            case 'pub_school':
+            case 'priv_school':
+            case 'research_institute':
+            case 'national_university':
+              stampWelfare(x, z, 'education', 5);
+              break;
+            case 'park':
+              stampWelfare(x, z, 'park', 3);
+              break;
+            case 'community':
+              stampWelfare(x, z, 'park', 4);
+              break;
+            case 'pub_security':
+              stampWelfare(x, z, 'security', 4);
+              break;
+            case 'pub_admin':
+              stampWelfare(x, z, 'admin', 4);
+              break;
+            default:
+              break;
+          }
+        }
+      }
+
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
           const tile = grid[z][x];
@@ -2361,6 +2448,30 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
                 westBridgeDeckY: nbWest ? getBridgeDeckHeight(nbWest) : 1.35,
                 eastBridgeDeckY: nbEast ? getBridgeDeckHeight(nbEast) : 1.35,
                 tileSurfaceWorldY: baseTileSurfaceY,
+                northHighway: Boolean(
+                  !isBridgeTile &&
+                    tile.type !== 'road_highway' &&
+                    nbNorth?.type === 'road_highway' &&
+                    canRoadsConnect(tile.type, nbNorth.type)
+                ),
+                southHighway: Boolean(
+                  !isBridgeTile &&
+                    tile.type !== 'road_highway' &&
+                    nbSouth?.type === 'road_highway' &&
+                    canRoadsConnect(tile.type, nbSouth.type)
+                ),
+                westHighway: Boolean(
+                  !isBridgeTile &&
+                    tile.type !== 'road_highway' &&
+                    nbWest?.type === 'road_highway' &&
+                    canRoadsConnect(tile.type, nbWest.type)
+                ),
+                eastHighway: Boolean(
+                  !isBridgeTile &&
+                    tile.type !== 'road_highway' &&
+                    nbEast?.type === 'road_highway' &&
+                    canRoadsConnect(tile.type, nbEast.type)
+                ),
               }
             : undefined;
 
@@ -2379,7 +2490,11 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
                 bridgeCtx.northBridge ? bridgeCtx.northBridgeDeckY : 0
               }${bridgeCtx.southBridge ? bridgeCtx.southBridgeDeckY : 0}${
                 bridgeCtx.westBridge ? bridgeCtx.westBridgeDeckY : 0
-              }${bridgeCtx.eastBridge ? bridgeCtx.eastBridgeDeckY : 0}`
+              }${bridgeCtx.eastBridge ? bridgeCtx.eastBridgeDeckY : 0}${
+                bridgeCtx.northHighway ? 'NH' : ''
+              }${bridgeCtx.southHighway ? 'SH' : ''}${
+                bridgeCtx.westHighway ? 'WH' : ''
+              }${bridgeCtx.eastHighway ? 'EH' : ''}`
             : '';
           const tileKey = `${x},${z}`;
           const activeRegKey = `${stateRef.current.activeRegion.rx},${stateRef.current.activeRegion.rz}`;
@@ -2389,16 +2504,21 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             1;
           const isMediumOrTouchQuality =
             isTouch || graphicQualityRef.current === 'medium';
+          const welfareCoverage = welfareCoverageSets.get(`${x},${z}`)?.size ?? 0;
           const tileSig = `rg:${activeRegKey}|cl:${activeCityLevel}|qm:${
             isMediumOrTouchQuality ? 1 : 0
           }|${season}|${activeHeatmap}|${tile.type}|${tile.elevation}|${
             tile.isUpgraded ? 1 : 0
           }|fb:${tile.isFlagBoulevard ? 1 : 0}|${tile.isFlooded ? 1 : 0}|${
             tile.hasDrainage ? 1 : 0
-          }|du:${tile.isDrainageUpgraded ? 1 : 0}|${
+          }|du:${tile.isDrainageUpgraded ? 1 : 0}|dc:${
+            tile.drainageCoveredBy ? 1 : 0
+          }|wc:${welfareCoverage}|${
             tile.isReservedPublicLand ? 1 : 0
           }|${
             activeHeatmap === 'land_value' ? tile.landValue.toFixed(1) : ''
+          }|${
+            activeHeatmap === 'utility' ? utilityLoadPercent : ''
           }|${tile.constructionRemainingDays}|${tile.constructionTotalDays}|${
             tile.sidewalkVendors ? 1 : 0
           }|${tile.disputeTurns > 0 ? 1 : 0}|${roadConn.north ? 1 : 0}${
@@ -2441,6 +2561,32 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
                   : lv >= 5
                   ? sharedTileMaterials.heatAmber
                   : lv >= 1
+                  ? sharedTileMaterials.heatGreen
+                  : sharedTileMaterials.heatGray;
+            } else if (activeHeatmap === 'welfare') {
+              // Bản đồ An Sinh: ≥3 nhóm Xanh · 1–2 nhóm Vàng · 0 nhóm Xám
+              baseMesh.material =
+                welfareCoverage >= 3
+                  ? sharedTileMaterials.heatGreen
+                  : welfareCoverage >= 1
+                  ? sharedTileMaterials.heatAmber
+                  : sharedTileMaterials.heatGray;
+            } else if (activeHeatmap === 'utility') {
+              // Bản đồ Điện/Nước: ≤100% Xanh · 100–125% Vàng · >125% Đỏ
+              baseMesh.material =
+                utilityLoadPercent > 125
+                  ? sharedTileMaterials.heatRed
+                  : utilityLoadPercent > 100
+                  ? sharedTileMaterials.heatAmber
+                  : sharedTileMaterials.heatGreen;
+            } else if (activeHeatmap === 'drainage') {
+              // Bản đồ Cống: Cấp 2 Xanh ngọc · Cấp 1 Xanh dương · Vùng phủ Cấp 2 Xanh lá · Chưa thoát nước Xám
+              baseMesh.material =
+                tile.hasDrainage && tile.isDrainageUpgraded
+                  ? sharedTileMaterials.heatTeal
+                  : tile.hasDrainage
+                  ? sharedTileMaterials.heatBlue
+                  : tile.drainageCoveredBy
                   ? sharedTileMaterials.heatGreen
                   : sharedTileMaterials.heatGray;
             } else if (tile.type === 'lowland_marsh') {

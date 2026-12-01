@@ -37,7 +37,7 @@ export interface TopHudBarProps {
   onSwitchSeason: (season: SeasonType) => void;
   onOpenRegionMap: () => void;
   onLockedRegionClick: () => void;
-  onToggleHeatmap: () => void;
+  onToggleHeatmap: (mode: HeatmapMode) => void;
   onToggleAutoRoadConnect: () => void;
   onSetDayTickInterval: (intervalMs: number) => void;
   onOpenSettlementModal: () => void;
@@ -105,6 +105,18 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   onToggleToolsMenu,
   onCloseHudMenus,
 }) => {
+  // MDP02-Rev3: 4 lớp bản đồ nhiệt L · U · I · O
+  const heatmapOptions: {
+    mode: Exclude<HeatmapMode, 'none'>;
+    icon: string;
+    label: string;
+    shortcut: string;
+  }[] = [
+    { mode: 'land_value', icon: '🗺', label: 'Giá đất', shortcut: 'L' },
+    { mode: 'welfare', icon: '🏥', label: 'An sinh', shortcut: 'U' },
+    { mode: 'utility', icon: '⚡', label: 'Điện/Nước', shortcut: 'I' },
+    { mode: 'drainage', icon: '🌊', label: 'Cống', shortcut: 'O' },
+  ];
   // Mobile (<900px / lg): nút tối thiểu 40px chiều cao, chữ tối thiểu 12px (text-xs).
   // Desktop (lg+): giữ nguyên kích thước gọn sắc nét vừa trọn 1 hàng ở 1280px.
   const toolbarBtnBase =
@@ -884,30 +896,39 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="heatmap-land-value-btn"
-                  title="Bật/Tắt Bản đồ nhiệt Giá đất [L]"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    e.currentTarget.blur();
-                    onToggleHeatmap();
-                    onCloseHudMenus();
-                  }}
-                  className={`${menuItemBase} ${
-                    heatmapMode === 'land_value'
-                      ? 'bg-orange-400 text-slate-950'
-                      : 'bg-slate-900/70 hover:bg-slate-800 text-orange-200'
-                  }`}
-                >
-                  <span>
-                    🗺 Giá đất{!isTouchDevice && <span className="hidden lg:inline"> [L]</span>}
-                  </span>
-                  <span className="text-[10px] font-mono opacity-80">
-                    {heatmapMode === 'land_value' ? 'BẬT' : 'TẮT'}
-                  </span>
-                </button>
+                {heatmapOptions.map((option) => {
+                  const isActive = heatmapMode === option.mode;
+                  return (
+                    <button
+                      key={option.mode}
+                      type="button"
+                      role="menuitem"
+                      data-testid={`heatmap-${option.mode}-btn`}
+                      title={`Bật/Tắt Bản đồ nhiệt ${option.label} [${option.shortcut}]`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                        onToggleHeatmap(option.mode);
+                        onCloseHudMenus();
+                      }}
+                      className={`${menuItemBase} ${
+                        isActive
+                          ? 'bg-orange-400 text-slate-950'
+                          : 'bg-slate-900/70 hover:bg-slate-800 text-orange-200'
+                      }`}
+                    >
+                      <span>
+                        {option.icon} {option.label}
+                        {!isTouchDevice && (
+                          <span className="hidden lg:inline"> [{option.shortcut}]</span>
+                        )}
+                      </span>
+                      <span className="text-[10px] font-mono opacity-80">
+                        {isActive ? 'BẬT' : 'TẮT'}
+                      </span>
+                    </button>
+                  );
+                })}
 
                 <button
                   type="button"

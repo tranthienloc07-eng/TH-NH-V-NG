@@ -322,6 +322,10 @@ export function recalculateGridLandValues(grid: TileData[][]): void {
         return 1.8;
       case 'showbiz_stadium':
         return 3.4;
+      case 'research_institute':
+        return 4.2;
+      case 'national_university':
+        return 5.0;
       case 'ind_factory':
         return -3.8;
       default:
@@ -549,7 +553,9 @@ export function validateBuildPrerequisites(
     targetType === 'priv_hospital' ||
     targetType === 'priv_school' ||
     targetType === 'showbiz_stadium' ||
-    targetType === 'infra_train_station';
+    targetType === 'infra_train_station' ||
+    targetType === 'research_institute' ||
+    targetType === 'national_university';
 
   if (requiresMainRoad && !nearMainRoad) {
     return {
