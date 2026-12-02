@@ -95,7 +95,7 @@ const CATEGORY_TABS: {
     id: 'special',
     iconId: 'cat_special',
     title: 'Giải Tỏa, Cống & Quỹ Đất',
-    shortcut: 'F4 · 1-5',
+    shortcut: 'F4 · 1-3',
     tabKey: 'F4',
   },
 ];

@@ -1,3 +1,4 @@
+import { formatVnd } from './constants';
 import { computeDrainageCoverage, evaluatePublicInfraAndAdminStatus } from './economy';
 import { HeatmapMode, TileData } from './types';
 
@@ -446,6 +447,28 @@ export function evaluateTileLandValueStatus(tile: TileData): {
     return { landValue: lv, colorHex: 0x10b981, colorCss: '#10B981' };
   }
   return { landValue: lv, colorHex: 0x64748b, colorCss: '#64748B' };
+}
+
+/**
+ * FIX-06.3 (Report 03): Nguồn dữ liệu duy nhất cho Tooltip đất trống / đất trũng,
+ * đọc trực tiếp từ evaluateTileLandValueStatus(tile).landValue đồng bộ với Heatmap [L].
+ */
+export function formatEmptyLandHoverSummary(tile: TileData): {
+  title: string;
+  subtitle: string;
+  landValue: number;
+  planningFeeLabel: string;
+} {
+  const { landValue } = evaluateTileLandValueStatus(tile);
+  const isMarsh = tile.type === 'lowland_marsh';
+  const title = isMarsh ? 'Đất Trũng Nông Nghiệp' : 'Đất Trống Quy Hoạch';
+  const planningFeeLabel = isMarsh ? '500.000đ' : '800.000đ';
+  return {
+    title,
+    subtitle: `${title} · Giá trị đất: ${formatVnd(landValue)}/ô (Phí quy hoạch: ${planningFeeLabel})`,
+    landValue,
+    planningFeeLabel,
+  };
 }
 
 export function computeGridHeatmapColors(

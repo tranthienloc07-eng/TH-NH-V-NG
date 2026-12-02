@@ -100,6 +100,15 @@ import {
   SPONTANEOUS_SURCHARGE_TAX_RATE,
   startPublicLandAuction,
   upgradeDrainageAtTile,
+  evaluateTieredImmigrationValves,
+  formatEmptyLandHoverSummary,
+  getEffectiveRequiredWorkers,
+  getActiveTrainingFacilityBoost,
+  RESIDENTIAL_TIER_COMPOSITION,
+  runImmigrationSystemStep,
+  runJobPathfindingSystem,
+  runTrainingUpskillingDay,
+  TILE_LABELS,
 } from './rules';
 import { computeCameraAmbienceProfile, soundEngine } from './audio';
 import {
@@ -2493,7 +2502,7 @@ test('29. FN01 Credit Cap, 45% DSR Lock, Stepped Interest, Credit Inflation Surc
   eaState.grid[5][5].constructionRemainingDays = 0;
   eaState.grid[5][5].isFlooded = false;
   eaState.grid[5][5].requiredWorkers = { unskilled: 10, skilled: 0, educated: 0 };
-  eaState.grid[5][5].assignedWorkers = { unskilled: 10, skilled: 0, educated: 0 };
+  eaState.grid[5][5].assignedWorkers = { unskilled: 14, skilled: 0, educated: 0 };
   eaState.grid[5][5].localSupplyIndex = 90;
   eaState.grid[5][5].lowEfficiencyMonths = 2;
 
@@ -2501,7 +2510,7 @@ test('29. FN01 Credit Cap, 45% DSR Lock, Stepped Interest, Credit Inflation Surc
   eaState.grid[5][3].constructionRemainingDays = 0;
   eaState.grid[5][3].isFlooded = false;
   eaState.grid[5][3].requiredWorkers = { unskilled: 10, skilled: 0, educated: 0 };
-  eaState.grid[5][3].assignedWorkers = { unskilled: 10, skilled: 0, educated: 0 };
+  eaState.grid[5][3].assignedWorkers = { unskilled: 14, skilled: 0, educated: 0 };
   eaState.grid[5][3].localSupplyIndex = 45;
 
   const ea02Briefing = generateCityAdvisorBriefing(eaState);
@@ -3795,5 +3804,275 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
     assert.equal(HEATMAP_LAYERS.length, 4);
   });
 });
+
+describe('[SUP-FIX-LABOR-HUD-2026.06] FIX-06.1 to FIX-06.4 (Reports 01-06)', () => {
+  it('FIX-06.1 (Report 01): regulates Phổ thông / Trung cấp / Bằng cấp independently without cross-tier global choke', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 500;
+    for (let x = 2; x <= 10; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+
+    // Phổ thông: 100 demand, 96 employed (unemployment 4% < 8%) + open res_low -> MUST stay open (100%)
+    // Trung cấp: 10 demand, 15 idle (> 10% demand) -> MUST throttle/close independently
+    // Bằng cấp: 20 demand, 18 employed, 0 idle (0 <= 10%) -> MUST stay open (100%)
+    state = applyToolToTile(state, 3, 4, 'res_low').nextState;
+    state.grid[4][3].constructionRemainingDays = 0;
+    state.grid[4][3].occupantsByTier = { unskilled: 5, skilled: 0, educated: 0 };
+    state.grid[4][3].currentOccupants = 5;
+
+    state = applyToolToTile(state, 4, 4, 'res_mid').nextState;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state.grid[4][4].occupantsByTier = { unskilled: 48, skilled: 25, educated: 12 };
+    state.grid[4][4].currentOccupants = 85;
+
+    state = applyToolToTile(state, 5, 4, 'res_high').nextState;
+    state.grid[4][5].constructionRemainingDays = 0;
+    state.grid[4][5].occupantsByTier = { unskilled: 0, skilled: 0, educated: 6 };
+    state.grid[4][5].currentOccupants = 6;
+
+    // Workplace absorbing ~52 unskilled + 10 skilled + 18 educated -> unskilled idle ~1 (1.8% < 8%)
+    state = applyToolToTile(state, 6, 4, 'ind_factory').nextState;
+    state.grid[4][6].constructionRemainingDays = 0;
+    state.grid[4][6].requiredWorkers = { unskilled: 37, skilled: 10, educated: 18 };
+    // effectiveReq.unskilled = Math.ceil(37 * 1.4) = 52
+
+    state.metrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0);
+    const valves = evaluateTieredImmigrationValves(state);
+
+    assert.equal(valves.unskilled.status, 'open');
+    assert.equal(valves.unskilled.reductionPercent, 0);
+    assert.ok(valves.skilled.reductionPercent > 0);
+    assert.equal(valves.educated.status, 'open');
+    assert.equal(valves.educated.reductionPercent, 0);
+
+    const briefing = generateCityAdvisorBriefing({ ...state, metrics: state.metrics });
+    assert.ok(
+      briefing.diagnostics.some(
+        (d) => d.includes('Phổ thông') && d.includes('Trung cấp') && d.includes('Bằng cấp')
+      )
+    );
+  });
+
+  it('FIX-06.2 (Report 02): hard-caps assignedWorkers <= effectiveRequiredWorkers, syncs +40% denominator, and locks deterministic apartment ratios', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 500;
+    state.cityLevel = 5;
+    for (let x = 2; x <= 12; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+
+    // Build all 3 housing tiers and fill via deterministic runImmigrationSystemStep
+    state = applyToolToTile(state, 3, 4, 'res_low').nextState;
+    state = applyToolToTile(state, 4, 4, 'res_mid').nextState;
+    state = applyToolToTile(state, 5, 4, 'res_high').nextState;
+    state.grid[4][3].constructionRemainingDays = 0;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state.grid[4][5].constructionRemainingDays = 0;
+
+    assert.equal(BUILDING_SPECS.res_low.maxCapacity, 15);
+    assert.equal(BUILDING_SPECS.res_mid.maxCapacity, 120);
+    assert.equal(BUILDING_SPECS.res_high.maxCapacity, 200);
+
+    // Add util_power_water + pub_admin first so com_mall / com_office / ind_fdi pass build prerequisites
+    state = applyToolToTile(state, 11, 4, 'util_power_water').nextState;
+    state = applyToolToTile(state, 12, 4, 'pub_admin').nextState;
+    state.grid[4][11].constructionRemainingDays = 0;
+    state.grid[4][12].constructionRemainingDays = 0;
+    state.metrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0);
+
+    // Add sufficient workplaces across row z=4 and z=6 so all 3 tier valves stay open during full fill (need >= 63 PT, 150 TC, 122 BC)
+    state = applyToolToTile(state, 6, 4, 'com_market').nextState;
+    state = applyToolToTile(state, 7, 4, 'com_market').nextState;
+    state = applyToolToTile(state, 8, 4, 'com_mall').nextState;
+    state = applyToolToTile(state, 3, 6, 'com_mall').nextState;
+    state = applyToolToTile(state, 4, 6, 'com_office').nextState;
+    state = applyToolToTile(state, 5, 6, 'com_office').nextState;
+    state = applyToolToTile(state, 6, 6, 'com_office').nextState;
+    state = applyToolToTile(state, 7, 6, 'ind_fdi').nextState;
+    state = applyToolToTile(state, 8, 6, 'ind_fdi').nextState;
+    for (const [tx, tz] of [
+      [6, 4],
+      [7, 4],
+      [8, 4],
+      [3, 6],
+      [4, 6],
+      [5, 6],
+      [6, 6],
+      [7, 6],
+      [8, 6],
+    ]) {
+      state.grid[tz][tx].constructionRemainingDays = 0;
+    }
+
+    for (let d = 0; d < 30; d++) {
+      state.metrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0);
+      runImmigrationSystemStep(state.grid, state.policies, 90, state.metrics);
+    }
+
+    assert.deepEqual(state.grid[4][3].occupantsByTier, RESIDENTIAL_TIER_COMPOSITION.res_low);
+    assert.deepEqual(state.grid[4][4].occupantsByTier, RESIDENTIAL_TIER_COMPOSITION.res_mid);
+    assert.deepEqual(state.grid[4][5].occupantsByTier, RESIDENTIAL_TIER_COMPOSITION.res_high);
+
+    // Build park (2 -> 3 PT)
+    state = applyToolToTile(state, 10, 4, 'park').nextState;
+    state.grid[4][10].constructionRemainingDays = 0;
+
+    // Even if over-assigned manually in stale data, computeTileEconomics & getTileDetailedReport hard-cap cleanly
+    state.grid[4][6].assignedWorkers = { unskilled: 38, skilled: 10, educated: 5 };
+    const marketEffReq = getEffectiveRequiredWorkers(state.grid[4][6].requiredWorkers);
+    assert.equal(marketEffReq.unskilled, 31);
+    const rep = getTileDetailedReport(state.grid, state.grid[4][6], state.policies, state.metrics);
+    assert.equal(rep.requiredWorkersTotal, 39);
+    assert.equal(rep.assignedWorkersTotal, 39);
+    assert.ok(rep.assignedWorkers.unskilled <= rep.requiredWorkers.unskilled);
+    assert.ok(rep.assignedWorkers.skilled <= rep.requiredWorkers.skilled);
+    assert.ok(rep.assignedWorkers.educated <= rep.requiredWorkers.educated);
+    assert.ok(rep.staffingRatio <= 1);
+
+    // Running job pathfinding enforces strict hard cap on every building
+    runJobPathfindingSystem(state.grid, state.policies);
+    const parkTile = state.grid[4][10];
+    const parkEff = getEffectiveRequiredWorkers(parkTile.requiredWorkers);
+    assert.ok(parkTile.assignedWorkers.unskilled <= parkEff.unskilled);
+  });
+
+  it('FIX-06.3 (Reports 03, 04, 06): syncs empty land value with Heatmap [L], renames housing tiers, and moves research/university cleanly to F3 infra', () => {
+    const state = createInitialGameState(true, 'easy');
+    const emptyTile = state.grid[2][2];
+    emptyTile.landValue = 2.4;
+    const lvStatus = evaluateTileLandValueStatus(emptyTile);
+    const hoverSummary = formatEmptyLandHoverSummary(emptyTile);
+    assert.equal(hoverSummary.landValue, lvStatus.landValue);
+    assert.ok(hoverSummary.subtitle.includes('Đất Trống Quy Hoạch'));
+    assert.ok(hoverSummary.subtitle.includes('2,4 Tỷ/ô'));
+    assert.ok(hoverSummary.subtitle.includes('800.000đ'));
+
+    const resLowTool = TOOLS.find((t) => t.id === 'res_low');
+    const resMidTool = TOOLS.find((t) => t.id === 'res_mid');
+    const resHighTool = TOOLS.find((t) => t.id === 'res_high');
+    assert.equal(resLowTool?.shortName, 'Nhà Ống Phố Cổ (15)');
+    assert.equal(resMidTool?.shortName, 'Chung Cư Mini (120)');
+    assert.equal(resHighTool?.shortName, 'CC Cao Cấp (200)');
+    assert.equal(TILE_LABELS.res_low, 'Nhà Ống Phố Cổ');
+    assert.equal(TILE_LABELS.res_mid, 'Chung Cư Mini');
+    assert.equal(TILE_LABELS.res_high, 'CC Cao Cấp');
+
+    // No stale (600) or (8 dân) in TOOLS labels/descriptions
+    for (const t of TOOLS) {
+      assert.equal(t.shortName.includes('600'), false);
+      assert.equal(t.name.includes('600'), false);
+      assert.equal(t.name.includes('0 / 8'), false);
+    }
+
+    const researchTool = TOOLS.find((t) => t.id === 'research_institute');
+    const uniTool = TOOLS.find((t) => t.id === 'national_university');
+    assert.equal(researchTool?.category, 'infra');
+    assert.equal(uniTool?.category, 'infra');
+    assert.equal(researchTool?.keyHint, '');
+    assert.equal(uniTool?.keyHint, '');
+
+    const infraTools = TOOLS.filter((t) => t.category === 'infra');
+    const nonEmptyHints = infraTools.map((t) => t.keyHint).filter(Boolean);
+    assert.equal(new Set(nonEmptyHints).size, nonEmptyHints.length);
+  });
+
+  it('FIX-06.4 (Report 05): rebalances training staffing, enforces 3-tier job priority, upskills workers daily, boosts Ind/FDI CIT, and offsets public payroll PIT', () => {
+    assert.deepEqual(BUILDING_SPECS.research_institute.requiredWorkers, {
+      unskilled: 0,
+      skilled: 60,
+      educated: 90,
+    });
+    assert.deepEqual(BUILDING_SPECS.national_university.requiredWorkers, {
+      unskilled: 0,
+      skilled: 70,
+      educated: 150,
+    });
+
+    // 1. Public-sector spam without CIT industry MUST NOT turn a PIT profit
+    let pubState = createInitialGameState(true, 'easy');
+    pubState.treasury = 500;
+    for (let x = 2; x <= 10; x++) {
+      pubState = applyToolToTile(pubState, x, 5, 'road_urban').nextState;
+      pubState.grid[5][x].constructionRemainingDays = 0;
+    }
+    pubState = applyToolToTile(pubState, 3, 4, 'res_high').nextState;
+    pubState.grid[4][3].constructionRemainingDays = 0;
+    pubState.grid[4][3].occupantsByTier = { unskilled: 0, skilled: 90, educated: 110 };
+    pubState.grid[4][3].currentOccupants = 200;
+
+    pubState = applyToolToTile(pubState, 4, 4, 'util_power_water').nextState;
+    pubState = applyToolToTile(pubState, 5, 4, 'pub_admin').nextState;
+    pubState = applyToolToTile(pubState, 6, 4, 'national_university').nextState;
+    pubState.grid[4][4].constructionRemainingDays = 0;
+    pubState.grid[4][5].constructionRemainingDays = 0;
+    pubState.grid[4][6].constructionRemainingDays = 0;
+
+    const pubMacro = calculateMacroEconomy(
+      pubState.grid,
+      pubState.policies,
+      pubState.season,
+      0,
+      pubState.treasury,
+      0,
+      pubState.difficulty
+    );
+    // Priority 3 (util_power_water + pub_admin) staffed 100% BEFORE Priority 1 (national_university)!
+    assert.equal(pubState.grid[4][4].assignedWorkers.educated, 7);
+    assert.equal(pubState.grid[4][5].assignedWorkers.educated, 10);
+    assert.equal(pubState.grid[4][6].assignedWorkers.educated, 93); // remaining 110 - 7 - 10 = 93
+    assert.ok((pubMacro.publicSectorPayrollOffset ?? 0) > 0);
+    assert.ok(
+      pubMacro.netBalance < 0,
+      `Public spam without CIT industry must yield deficit, got netBalance=${pubMacro.netBalance}`
+    );
+
+    const pubSettlement = runEndOfMonthSettlement(
+      pubState.grid,
+      pubState.policies,
+      pubMacro,
+      pubState.month,
+      pubState.year,
+      pubState.season,
+      pubState.treasury,
+      0,
+      0,
+      pubState.difficulty
+    );
+    assert.equal(pubSettlement.totalTaxPIT, 0);
+    assert.ok(pubSettlement.netIncome < 0);
+
+    // 2. Priority 2 (ind_fdi) MUST be staffed before Priority 1 (national_university)
+    pubState = applyToolToTile(pubState, 7, 4, 'ind_fdi').nextState;
+    pubState.grid[4][7].constructionRemainingDays = 0;
+    calculateMacroEconomy(pubState.grid, pubState.policies, pubState.season, 0, pubState.treasury, 0);
+    // ind_fdi needs 35 educated -> gets all 35 before national_university gets remainder
+    assert.equal(pubState.grid[4][7].assignedWorkers.educated, 35);
+    assert.equal(pubState.grid[4][6].assignedWorkers.educated, 58); // 110 - 7 - 10 - 35 = 58
+
+    // 3. Active training center (+8% per building, max +24%) & daily upskilling (5/day for university)
+    const boost = getActiveTrainingFacilityBoost(pubState.grid);
+    assert.equal(boost.activeCount, 1);
+    assert.equal(boost.multiplier, 1.08);
+
+    // Add res_mid with idle skilled/unskilled workers and run daily upskilling
+    pubState = applyToolToTile(pubState, 8, 4, 'res_mid').nextState;
+    pubState.grid[4][8].constructionRemainingDays = 0;
+    pubState.grid[4][8].occupantsByTier = { unskilled: 20, skilled: 40, educated: 10 };
+    pubState.grid[4][8].currentOccupants = 70;
+    const beforePop = pubState.grid[4][8].currentOccupants;
+    const upskilled = runTrainingUpskillingDay(pubState.grid, pubState.policies);
+    assert.equal(upskilled, 5);
+    assert.equal(
+      pubState.grid[4][8].occupantsByTier.unskilled +
+        pubState.grid[4][8].occupantsByTier.skilled +
+        pubState.grid[4][8].occupantsByTier.educated,
+      beforePop
+    );
+  });
+});
+
 
 

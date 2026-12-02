@@ -178,14 +178,14 @@ export const PRIVATE_AUCTION_BUILDING_POOL: PrivateAuctionBuildingEntry[] = [
   { type: 'com_office', minCityLevel: 5, requiredEducated: 8 },
 ];
 
-/** Tỷ lệ phân bổ cư dân theo 3 phân khúc nhà ở (Phổ thông / Trung cấp / Bằng cấp). */
+/** Tỷ lệ phân bổ cư dân cố định theo 3 phân khúc nhà ở (Phổ thông / Trung cấp / Bằng cấp). */
 export const RESIDENTIAL_TIER_COMPOSITION: Record<
   'res_low' | 'res_mid' | 'res_high',
   LaborTierCounts
 > = {
-  res_low: { unskilled: 10, skilled: 2, educated: 0 },
-  res_mid: { unskilled: 6, skilled: 16, educated: 2 },
-  res_high: { unskilled: 6, skilled: 18, educated: 24 },
+  res_low: { unskilled: 15, skilled: 0, educated: 0 },
+  res_mid: { unskilled: 48, skilled: 60, educated: 12 },
+  res_high: { unskilled: 0, skilled: 90, educated: 110 },
 };
 
 export interface BuildingSpecification {
@@ -510,23 +510,23 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     baseGrossOutputBillion: 2.5,
     maintenanceBillion: 0.35,
   },
-  // LABOR02.0 - Viện Nghiên Cứu: 150 Bằng cấp · 80 Trung cấp · 0 Phổ thông
+  // FIX-06.4 - Viện Nghiên Cứu: 90 Bằng cấp · 60 Trung cấp · 0 Phổ thông (150 nhân sự)
   research_institute: {
     costBillion: 30,
     constructionDays: 5,
     maxCapacity: 0,
     minimumWealthLevel: 'high',
-    requiredWorkers: { unskilled: 0, skilled: 80, educated: 150 },
+    requiredWorkers: { unskilled: 0, skilled: 60, educated: 90 },
     baseGrossOutputBillion: 0,
     maintenanceBillion: 0.55,
   },
-  // LABOR02.0 - Đại học Quốc Gia: 120 Bằng cấp · 120 Trung cấp · 0 Phổ thông
+  // FIX-06.4 - Đại học Quốc Gia: 150 Bằng cấp · 70 Trung cấp · 0 Phổ thông (220 nhân sự)
   national_university: {
     costBillion: 42,
     constructionDays: 5,
     maxCapacity: 0,
     minimumWealthLevel: 'high',
-    requiredWorkers: { unskilled: 0, skilled: 120, educated: 120 },
+    requiredWorkers: { unskilled: 0, skilled: 70, educated: 150 },
     baseGrossOutputBillion: 0,
     maintenanceBillion: 0.7,
   },
@@ -629,42 +629,42 @@ export const TOOLS: ToolMetadata[] = [
   },
   {
     id: 'res_low',
-    name: 'Nhà Phố / Nhà Ống Hẻm (0 / 8 Người · 1 Ngày)',
-    shortName: 'Nhà Ống (8 dân)',
+    name: 'Nhà Ống Phố Cổ (0 / 15 Người · 1 Ngày)',
+    shortName: 'Nhà Ống Phố Cổ (15)',
     category: 'zoning',
     cost: BUILDING_SPECS.res_low.costBillion,
     constructionDays: BUILDING_SPECS.res_low.constructionDays,
     keyHint: '1',
-    roleClue: 'Sức chứa 0/8 người · Cần sát Đường [F1 · 1-4]',
+    roleClue: 'Sức chứa 0/15 người (100% Phổ thông) · Cần sát Đường [F1 · 1-4]',
     prerequisiteLabel: 'Yêu cầu đặt sát cạnh Đường [F1 · 1-4]',
     description:
-      'Khu nhà ống hẻm nhỏ (MaxCapacity: 8 người, khởi tạo 0/8). Yêu cầu đặt sát cạnh đường giao thông. Sau 1 ngày xây xong, người lao động phổ thông sẽ di cư tự nhiên vào ở.',
+      'Nhà Ống Phố Cổ (MaxCapacity: 15 người, khởi tạo 0/15, 100% lao động Phổ thông). Yêu cầu đặt sát cạnh đường giao thông. Sau 1 ngày xây xong, người lao động Phổ thông sẽ di cư tự nhiên vào ở.',
   },
   {
     id: 'res_mid',
-    name: 'Chung Cư Mini / Thấp Tầng (0 / 120 Người · 3 Ngày)',
-    shortName: 'CC Mini (120 dân)',
+    name: 'Chung Cư Mini (0 / 120 Người · 3 Ngày)',
+    shortName: 'Chung Cư Mini (120)',
     category: 'zoning',
     cost: BUILDING_SPECS.res_mid.costBillion,
     constructionDays: BUILDING_SPECS.res_mid.constructionDays,
     keyHint: '2',
-    roleClue: '0/120 người · Cần sát Đường [F1 · 1-4]',
+    roleClue: '0/120 người (48 PT · 60 TC · 12 BC) · Cần sát Đường [F1 · 1-4]',
     prerequisiteLabel: 'Yêu cầu đặt sát cạnh Đường [F1 · 1-4]',
     description:
-      'Chung cư mini tầm thấp (30-50 hộ ~ 120 người, khởi tạo 0/120). Yêu cầu đặt sát đường giao thông để thu hút nhân viên dịch vụ & kỹ thuật viên trung cấp.',
+      'Chung Cư Mini tầm thấp (MaxCapacity: 120 người, tỷ lệ chuẩn 40% Phổ thông · 50% Trung cấp · 10% Bằng cấp). Yêu cầu đặt sát đường giao thông.',
   },
   {
     id: 'res_high',
-    name: 'Chung Cư Cao Cấp (0 / 600 Người · 32 Tỷ · 5 Ngày)',
-    shortName: 'CC Cao Cấp (600)',
+    name: 'CC Cao Cấp (0 / 200 Người · 32 Tỷ · 5 Ngày)',
+    shortName: 'CC Cao Cấp (200)',
     category: 'zoning',
     cost: BUILDING_SPECS.res_high.costBillion,
     constructionDays: BUILDING_SPECS.res_high.constructionDays,
     keyHint: '3',
-    roleClue: '0/600 người · Cần Đường Nhựa / Vành Đai / Cao Tốc',
+    roleClue: '0/200 người (0 PT · 90 TC · 110 BC) · Cần Đường Nhựa / Vành Đai / Cao Tốc',
     prerequisiteLabel: 'Yêu cầu sát Đường Nhựa [F1 · 2], Vành Đai [F1 · 3] hoặc Cao Tốc [F1 · 4]',
     description:
-      'Chung cư cao tầng (32 Tỷ VNĐ, MaxCapacity: 600 người). Yêu cầu đặt sát Đường Nhựa/Vành Đai/Cao Tốc (không thể xây trong hẻm nhỏ) và chỉ cho phép Lao động trung cấp & Có bằng cấp sinh sống.',
+      'Chung cư cao cấp cao tầng (32 Tỷ VNĐ, MaxCapacity: 200 người, tỷ lệ chuẩn 45% Trung cấp · 55% Bằng cấp). Yêu cầu đặt sát Đường Nhựa/Vành Đai/Cao Tốc và không cho phép Lao động Phổ thông vào ở.',
   },
   {
     id: 'com_market',
@@ -907,11 +907,37 @@ export const TOOLS: ToolMetadata[] = [
     category: 'infra',
     cost: BUILDING_SPECS.infra_train_station.costBillion,
     constructionDays: BUILDING_SPECS.infra_train_station.constructionDays,
-    keyHint: 'T',
-    roleClue: '30 Nhân sự · Mở khóa Giao thương Nhân lực liên vùng · Lv.5',
+    keyHint: '',
+    roleClue: 'Tab [F3] · 30 Nhân sự · Mở khóa Giao thương Nhân lực liên vùng · Lv.5',
     prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 5',
     description:
       'Nhà ga đường sắt liên vùng (Level 5) kết nối hành lang vận tải hành khách, mở khóa giao thương điều phối nhân lực giữa 5 vùng.',
+  },
+  {
+    id: 'research_institute',
+    name: 'Viện Nghiên Cứu (30 Tỷ · 90 Bằng Cấp · 60 Trung Cấp · 5 Ngày)',
+    shortName: 'Viện Nghiên Cứu',
+    category: 'infra',
+    cost: BUILDING_SPECS.research_institute.costBillion,
+    constructionDays: BUILDING_SPECS.research_institute.constructionDays,
+    keyHint: '',
+    roleClue: 'Tab [F3] · 150 nhân sự (90 Bằng cấp · 60 Trung cấp) · +8% CIT CN/FDI · Nâng bậc nhân lực',
+    prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 4',
+    description:
+      'Viện Nghiên Cứu cần 150 nhân sự (90 Bằng cấp, 60 Trung cấp, 0 Phổ thông). Giúp nâng bậc 3 lao động nhàn rỗi/ngày và tăng +8% sản lượng/CIT cho Công nghiệp & FDI (tối đa +24%).',
+  },
+  {
+    id: 'national_university',
+    name: 'Đại Học Quốc Gia (42 Tỷ · 150 Bằng Cấp · 70 Trung Cấp · 5 Ngày)',
+    shortName: 'Đại Học Quốc Gia',
+    category: 'infra',
+    cost: BUILDING_SPECS.national_university.costBillion,
+    constructionDays: BUILDING_SPECS.national_university.constructionDays,
+    keyHint: '',
+    roleClue: 'Tab [F3] · 220 nhân sự (150 Bằng cấp · 70 Trung cấp) · +8% CIT CN/FDI · Nâng bậc nhân lực',
+    prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 5',
+    description:
+      'Đại học Quốc Gia cần 220 nhân sự (150 Bằng cấp, 70 Trung cấp, 0 Phổ thông). Giúp nâng bậc 5 lao động nhàn rỗi/ngày, phủ sóng An Sinh giáo dục và tăng +8% sản lượng/CIT cho Công nghiệp & FDI (tối đa +24%).',
   },
   {
     id: 'sub_drainage',
@@ -952,41 +978,15 @@ export const TOOLS: ToolMetadata[] = [
     description:
       'Đặt cọc 100% giá đất hiện tại để khoanh quỹ đất công (yêu cầu đủ Đường + Điện + Nước). Hỗ trợ mở phiên Đấu giá Đất Đỏ (10N, thu 100% giá đất), giảm 70% GPMB hoặc cầm cố vay 70%. Hủy trước 60 ngày chỉ hoàn 50% cọc (từ 60 ngày hoàn đủ 85%).',
   },
-  {
-    id: 'research_institute',
-    name: 'Viện Nghiên Cứu (30 Tỷ · 150 Bằng Cấp · 80 Trung Cấp · 5 Ngày)',
-    shortName: 'Viện Nghiên Cứu',
-    category: 'special',
-    cost: BUILDING_SPECS.research_institute.costBillion,
-    constructionDays: BUILDING_SPECS.research_institute.constructionDays,
-    keyHint: '4',
-    roleClue: 'Đào tạo & thu hút 150 Bằng cấp · 80 Trung cấp · 0 Phổ thông',
-    prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 4',
-    description:
-      'Viện Nghiên Cứu là trung tâm đào tạo nhân lực chất lượng cao, tạo 230 việc làm (150 Bằng cấp, 80 Trung cấp) và cộng hưởng phủ sóng An Sinh giáo dục cho khu vực lân cận.',
-  },
-  {
-    id: 'national_university',
-    name: 'Đại Học Quốc Gia (42 Tỷ · 120 Bằng Cấp · 120 Trung Cấp · 5 Ngày)',
-    shortName: 'Đại Học Quốc Gia',
-    category: 'special',
-    cost: BUILDING_SPECS.national_university.costBillion,
-    constructionDays: BUILDING_SPECS.national_university.constructionDays,
-    keyHint: '5',
-    roleClue: 'Đào tạo & thu hút 120 Bằng cấp · 120 Trung cấp · 0 Phổ thông',
-    prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 5',
-    description:
-      'Đại học Quốc Gia quy mô lớn tạo 240 việc làm tri thức (120 Bằng cấp, 120 Trung cấp), là hạt nhân phủ sóng An Sinh giáo dục và nâng tầm nguồn nhân lực toàn vùng.',
-  },
 ];
 
 export const TILE_LABELS: Record<TileType, string> = {
-  empty_land: 'Đất Trống Quy Hoạch (800.000đ/ô)',
-  lowland_marsh: 'Đất Trũng Nông Nghiệp (500.000đ/ô)',
+  empty_land: 'Đất Trống Quy Hoạch',
+  lowland_marsh: 'Đất Trũng Nông Nghiệp',
   river_water: 'Sông Thịnh Vượng',
-  res_low: 'Nhà Ống Hẻm Nhỏ',
-  res_mid: 'Chung Cư Mini / Thấp Tầng',
-  res_high: 'Chung Cư Cao Cấp (Cao Tầng)',
+  res_low: 'Nhà Ống Phố Cổ',
+  res_mid: 'Chung Cư Mini',
+  res_high: 'CC Cao Cấp',
   com_street: 'Dãy Shophouse & Hàng Quán',
   com_market: 'Chợ Truyền Thống',
   com_mall: 'Trung Tâm Thương Mại',
@@ -1274,7 +1274,7 @@ export function getBuildingFinancialPreview(
 
   const costBillion = Number((spec.costBillion * inflationMult).toFixed(4));
   const upkeepBillion = Number((spec.maintenanceBillion * diffMult).toFixed(4));
-  const req = spec.requiredWorkers;
+  const req = getEffectiveRequiredWorkers(spec.requiredWorkers);
   const requiredWorkersTotal = req.unskilled + req.skilled + req.educated;
 
   let workersLabel = '0 người';

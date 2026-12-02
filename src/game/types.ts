@@ -32,9 +32,9 @@ export type TileType =
   | 'empty_land'
   | 'lowland_marsh'
   | 'river_water'
-  | 'res_low'          // Nhà phố / Nhà ống hẻm nhỏ (Sức chứa 4 - 8 người)
-  | 'res_mid'          // Chung cư mini / thấp tầng (Sức chứa 100 - 150 người)
-  | 'res_high'         // Chung cư cao cấp cao tầng (Sức chứa 200 - 1000 người, chỉ Trung cấp & Có bằng cấp)
+  | 'res_low'          // Nhà Ống Phố Cổ (Sức chứa 15 người, 100% Phổ thông)
+  | 'res_mid'          // Chung Cư Mini (Sức chứa 120 người, 40% PT / 50% TC / 10% BC)
+  | 'res_high'         // CC Cao Cấp (Sức chứa 200 người, 0% PT / 45% TC / 55% BC)
   | 'com_street'       // Hàng quán nhỏ lẻ & Shophouse mặt tiền
   | 'com_market'       // Chợ truyền thống
   | 'com_mall'         // Siêu thị & Trung tâm thương mại lớn
@@ -56,8 +56,8 @@ export type TileType =
   | 'clinic'           // Bưu Điện & Dịch Vụ Công (+6 An Sinh bán kính 4 ô, +2% PCI)
   | 'community'        // Nhà Văn hóa phường (+10 An Sinh bán kính 4 ô)
   | 'infra_train_station' // Ga Tàu liên vùng Lv.5 (Giao thương & điều phối nhân lực liên vùng)
-  | 'research_institute' // Viện Nghiên Cứu (150 Bằng cấp · 80 Trung cấp · 0 Phổ thông)
-  | 'national_university' // Đại học Quốc Gia (120 Bằng cấp · 120 Trung cấp · 0 Phổ thông)
+  | 'research_institute' // Viện Nghiên Cứu (90 Bằng cấp · 60 Trung cấp · 0 Phổ thông = 150)
+  | 'national_university' // Đại học Quốc Gia (150 Bằng cấp · 70 Trung cấp · 0 Phổ thông = 220)
   | 'road_alley'       // Đường đất / Đường hẻm nhỏ (5 - 10 Triệu VNĐ / ô)
   | 'road_urban'       // Đường nhựa nhỏ / đô thị (50 - 80 Triệu VNĐ / ô)
   | 'road_ring'        // Đường Vành Đai (0.22 Tỷ / ô, Upkeep 0.01 Tỷ / ô / tháng, không nối trực tiếp road_alley)
@@ -246,7 +246,7 @@ export interface TileData {
   // --- Tách biệt Vỏ & Lõi (BuildingData & Construction) ---
   constructionTotalDays: number;     // Tổng số ngày cần để xây dựng hoàn thiện
   constructionRemainingDays: number; // Số ngày xây dựng còn lại (0 = đã hoàn thiện)
-  maxCapacity: number;               // Sức chứa cư dân tối đa (Nhà ống: 8, Chung cư mini: 120, Chung cư cao cấp: 600)
+  maxCapacity: number;               // Sức chứa cư dân tối đa (Nhà Ống Phố Cổ: 15, Chung Cư Mini: 120, CC Cao Cấp: 200)
   currentOccupants: number;          // Số người đang ở thực tế (khởi tạo = 0 khi vừa xây xong)
   occupantsByTier: LaborTierCounts;  // Phân tầng cư dân đang cư trú thực tế trong tòa nhà
   minimumWealthLevel: WealthLevel;   // Phân tầng BĐS ('high' cấm lao động phổ thông vào ở)
@@ -419,8 +419,34 @@ export interface MacroMetrics {
   monthlyFloodDamageCost?: number;      // MDP-01: Tổng chi phí ngập tháng đã khóa trần 35% doanh thu gộp
   agroClusters?: AgroClusterPool[];     // SUP-ECON-AGRO-001: Cụm nông thủy sản liên kết
   unprotectedUrbanTileCount?: number;   // Số ô đô thị chưa được cống bảo vệ
-  immigrationReductionPercent?: number; // LABOR02.0: % van giảm nhập cư tự động (0 - 60)
-  immigrationValveReason?: string;      // LABOR02.0: Lý do van giảm nhập cư đang hoạt động
+  immigrationReductionPercent?: number; // % van giảm nhập cư tổng hợp (0 - 100)
+  immigrationValveReason?: string;      // Mô tả trạng thái điều tiết nhập cư
+  tieredImmigrationValves?: TieredImmigrationValves; // SUP-FIX-06.1: Van nhập cư độc lập 3 tầng (Phổ thông / Trung cấp / Bằng cấp)
+  publicSectorPayrollOffset?: number;   // SUP-FIX-06.4: Khấu trừ PIT khối công lập (Tỷ VNĐ/tháng)
+}
+
+export interface ImmigrationTierValveDetail {
+  tier: keyof LaborTierCounts;
+  label: 'Phổ thông' | 'Trung cấp' | 'Bằng cấp';
+  status: 'open' | 'throttled' | 'closed';
+  reductionPercent: number;
+  valveFactor: number;
+  supplyCount: number;
+  demandCount: number;
+  employedCount: number;
+  idleCount: number;
+  unemploymentRatePercent: number;
+  idleToDemandPercent: number;
+  openHousingSlots: number;
+  reason: string;
+}
+
+export interface TieredImmigrationValves {
+  unskilled: ImmigrationTierValveDetail;
+  skilled: ImmigrationTierValveDetail;
+  educated: ImmigrationTierValveDetail;
+  overallReductionPercent: number;
+  summaryLabel: string;
 }
 
 export type CrisisType = 'welfare' | 'budget' | 'flood' | 'composite';

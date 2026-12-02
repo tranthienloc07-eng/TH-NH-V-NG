@@ -424,14 +424,24 @@ export function getRegionLaborBalance(
         );
       }
       if (isWorkplaceTile(tile.type) && tile.constructionRemainingDays === 0) {
-        demand.unskilled += getEffectiveRequiredWorkers(
+        const effReq = getEffectiveRequiredWorkers(
           tile.requiredWorkers ?? { unskilled: 0, skilled: 0, educated: 0 }
-        ).unskilled;
-        demand.skilled += tile.requiredWorkers?.skilled ?? 0;
-        demand.educated += tile.requiredWorkers?.educated ?? 0;
-        filled.unskilled += tile.assignedWorkers?.unskilled ?? 0;
-        filled.skilled += tile.assignedWorkers?.skilled ?? 0;
-        filled.educated += tile.assignedWorkers?.educated ?? 0;
+        );
+        demand.unskilled += effReq.unskilled;
+        demand.skilled += effReq.skilled;
+        demand.educated += effReq.educated;
+        filled.unskilled += Math.max(
+          0,
+          Math.min(effReq.unskilled, tile.assignedWorkers?.unskilled ?? 0)
+        );
+        filled.skilled += Math.max(
+          0,
+          Math.min(effReq.skilled, tile.assignedWorkers?.skilled ?? 0)
+        );
+        filled.educated += Math.max(
+          0,
+          Math.min(effReq.educated, tile.assignedWorkers?.educated ?? 0)
+        );
       }
     }
   }
@@ -675,11 +685,33 @@ export function runJobPathfindingSystem(
     return minDist <= maxCommuteRange ? 1 : 0;
   };
 
+  const getJobPriorityTier = (type: TileType): number => {
+    // FIX-06.4: Phân tầng 3 cấp tuyển dụng nghiêm ngặt:
+    // Nhóm 1 (tier=3): Hạ tầng thiết yếu (Điện/Nước, Hành chính, Y tế/Giáo dục công, PCCC/An ninh, Bưu điện, Công viên, Nhà VH)
+    if (
+      type === 'util_power_water' ||
+      type === 'pub_admin' ||
+      type === 'pub_hospital' ||
+      type === 'pub_school' ||
+      type === 'pub_edu_med' ||
+      type === 'pub_security' ||
+      type === 'clinic' ||
+      type === 'community' ||
+      type === 'park'
+    ) {
+      return 3;
+    }
+    // Nhóm 3 (tier=1): Khối Đào tạo & Nghiên cứu (chỉ tuyển sau khi Nhóm 1 & Nhóm 2 đã bố trí xong)
+    if (type === 'research_institute' || type === 'national_university') {
+      return 1;
+    }
+    // Nhóm 2 (tier=2): Sản xuất, Nông nghiệp, Thương mại, Dịch vụ tư nhân, FDI, Showbiz, Ga tàu
+    return 2;
+  };
+
   workplaces.sort((a, b) => {
-    const aPriority =
-      a.type === 'util_power_water' || a.type === 'pub_admin' ? 1 : 0;
-    const bPriority =
-      b.type === 'util_power_water' || b.type === 'pub_admin' ? 1 : 0;
+    const aPriority = getJobPriorityTier(a.type);
+    const bPriority = getJobPriorityTier(b.type);
     if (bPriority !== aPriority) return bPriority - aPriority;
 
     const aInRange = isWithinTransitRange(a);
@@ -711,9 +743,10 @@ export function runJobPathfindingSystem(
     demandSkilled += req.skilled;
     demandEducated += req.educated;
 
-    const fillU = Math.min(req.unskilled, remUnskilled);
-    const fillS = Math.min(req.skilled, remSkilled);
-    const fillE = Math.min(req.educated, remEducated);
+    // FIX-06.2: Khóa cứng bất biến assignedWorkers[tier] <= effectiveRequiredWorkers[tier]
+    const fillU = Math.max(0, Math.min(req.unskilled, remUnskilled));
+    const fillS = Math.max(0, Math.min(req.skilled, remSkilled));
+    const fillE = Math.max(0, Math.min(req.educated, remEducated));
 
     remUnskilled -= fillU;
     remSkilled -= fillS;
@@ -725,12 +758,10 @@ export function runJobPathfindingSystem(
       educated: fillE,
     };
 
-    // Cảnh báo thiếu nhân sự dựa trên định biên gốc (không phạt oan vì +40% Phổ thông).
-    const baseReq = wp.requiredWorkers;
     if (
-      fillU < baseReq.unskilled ||
-      fillS < baseReq.skilled ||
-      fillE < baseReq.educated
+      fillU < req.unskilled ||
+      fillS < req.skilled ||
+      fillE < req.educated
     ) {
       staffShortageBuildings++;
     }
@@ -937,6 +968,151 @@ export interface TileEconomicsResult {
 }
 
 /**
+ * FIX-06.4: Đếm số cơ sở đào tạo & nghiên cứu đang hoạt động (>= 30% nhân sự, không ngập)
+ * để cộng thưởng +8% sản lượng/thuế CIT cho Công nghiệp & FDI (tối đa +24%).
+ */
+export function getActiveTrainingFacilityBoost(grid: TileData[][]): {
+  activeCount: number;
+  multiplier: number;
+} {
+  let activeCount = 0;
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const t = grid[z][x];
+      if (
+        (t.type !== 'research_institute' && t.type !== 'national_university') ||
+        t.constructionRemainingDays > 0 ||
+        t.isFlooded
+      ) {
+        continue;
+      }
+      const effReq = getEffectiveRequiredWorkers(t.requiredWorkers);
+      const reqTotal = effReq.unskilled + effReq.skilled + effReq.educated;
+      const assTotal =
+        Math.min(effReq.unskilled, t.assignedWorkers.unskilled) +
+        Math.min(effReq.skilled, t.assignedWorkers.skilled) +
+        Math.min(effReq.educated, t.assignedWorkers.educated);
+      if (reqTotal > 0 && assTotal / reqTotal >= 0.3) {
+        activeCount++;
+      }
+    }
+  }
+  const multiplier = Number((1 + Math.min(0.24, activeCount * 0.08)).toFixed(4));
+  return { activeCount, multiplier };
+}
+
+/**
+ * FIX-06.4: Xác định các công trình hưởng lương ngân sách công để khấu trừ khoản PIT tự thu – tự chi.
+ */
+export function isPublicPayrollFacility(type: TileType): boolean {
+  return (
+    type === 'util_power_water' ||
+    type === 'pub_admin' ||
+    type === 'pub_hospital' ||
+    type === 'pub_school' ||
+    type === 'pub_edu_med' ||
+    type === 'pub_security' ||
+    type === 'park' ||
+    type === 'clinic' ||
+    type === 'community' ||
+    type === 'research_institute' ||
+    type === 'national_university'
+  );
+}
+
+/**
+ * FIX-06.4: Tính PIT thực ròng sau khi khấu trừ quỹ lương công chức/hạ tầng công
+ * và không tính PIT ảo từ lao động thất nghiệp.
+ */
+export function computeMacroPitSummary(
+  grid: TileData[][],
+  policies: MacroPolicies,
+  taxCollectionMultiplier: number,
+  pci: number,
+  employedCounts?: LaborTierCounts
+): {
+  grossEmployedPit: number;
+  officeExtraPit: number;
+  publicSectorPayrollOffset: number;
+  netPitRevenue: number;
+} {
+  const emp: LaborTierCounts = employedCounts ?? { unskilled: 0, skilled: 0, educated: 0 };
+  let sumEmployedU = employedCounts ? emp.unskilled : 0;
+  let sumEmployedS = employedCounts ? emp.skilled : 0;
+  let sumEmployedE = employedCounts ? emp.educated : 0;
+  let pubU = 0;
+  let pubS = 0;
+  let pubE = 0;
+  let officeExtraPit = 0;
+
+  const officePitBoost = pci >= 65 ? 1.35 : 0.75;
+
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const t = grid[z][x];
+      if (!isWorkplaceTile(t.type) || t.constructionRemainingDays > 0) continue;
+      const effReq = getEffectiveRequiredWorkers(t.requiredWorkers);
+      const assU = Math.max(0, Math.min(effReq.unskilled, t.assignedWorkers.unskilled));
+      const assS = Math.max(0, Math.min(effReq.skilled, t.assignedWorkers.skilled));
+      const assE = Math.max(0, Math.min(effReq.educated, t.assignedWorkers.educated));
+
+      if (!employedCounts) {
+        sumEmployedU += assU;
+        sumEmployedS += assS;
+        sumEmployedE += assE;
+      }
+
+      if (isPublicPayrollFacility(t.type)) {
+        pubU += assU;
+        pubS += assS;
+        pubE += assE;
+      }
+
+      if (t.type === 'com_office') {
+        officeExtraPit += Number(
+          (
+            (assS * 0.035 * (policies.pitMid / 100) +
+              assE * 0.085 * (policies.pitEducated / 100)) *
+            officePitBoost *
+            taxCollectionMultiplier
+          ).toFixed(3)
+        );
+      }
+    }
+  }
+
+  const grossEmployedPit = Number(
+    (
+      (sumEmployedU * 0.012 * (policies.pitLow / 100) +
+        sumEmployedS * 0.028 * (policies.pitMid / 100) +
+        sumEmployedE * 0.065 * (policies.pitEducated / 100)) *
+      taxCollectionMultiplier
+    ).toFixed(3)
+  );
+
+  const publicSectorPayrollOffset = Number(
+    (
+      (pubU * 0.012 * (policies.pitLow / 100) +
+        pubS * 0.028 * (policies.pitMid / 100) +
+        pubE * 0.065 * (policies.pitEducated / 100)) *
+      taxCollectionMultiplier
+    ).toFixed(3)
+  );
+
+  const netPitRevenue = Math.max(
+    0,
+    Number((grossEmployedPit + officeExtraPit - publicSectorPayrollOffset).toFixed(3))
+  );
+
+  return {
+    grossEmployedPit,
+    officeExtraPit: Number(officeExtraPit.toFixed(3)),
+    publicSectorPayrollOffset,
+    netPitRevenue,
+  };
+}
+
+/**
  * Hàm tính toán kinh tế ô đất dùng chung duy nhất (Single Source of Truth)
  * cho cả 3 nơi:
  * 1. Báo cáo chi tiết ô (`getTileDetailedReport`)
@@ -964,18 +1140,28 @@ export function computeTileEconomics(
   const spec = BUILDING_SPECS[tile.type] ?? BUILDING_SPECS.empty_land;
   const infraStatus = evaluatePublicInfraAndAdminStatus(grid);
 
+  const effectiveReq = getEffectiveRequiredWorkers(tile.requiredWorkers);
+  const clampedAssignedU = Math.max(
+    0,
+    Math.min(effectiveReq.unskilled, tile.assignedWorkers.unskilled)
+  );
+  const clampedAssignedS = Math.max(
+    0,
+    Math.min(effectiveReq.skilled, tile.assignedWorkers.skilled)
+  );
+  const clampedAssignedE = Math.max(
+    0,
+    Math.min(effectiveReq.educated, tile.assignedWorkers.educated)
+  );
+
   const reqWorkersTotal =
-    tile.requiredWorkers.unskilled +
-    tile.requiredWorkers.skilled +
-    tile.requiredWorkers.educated;
+    effectiveReq.unskilled + effectiveReq.skilled + effectiveReq.educated;
   const assignedWorkersTotal =
-    tile.assignedWorkers.unskilled +
-    tile.assignedWorkers.skilled +
-    tile.assignedWorkers.educated;
+    clampedAssignedU + clampedAssignedS + clampedAssignedE;
 
   const staffingRatio =
     reqWorkersTotal > 0
-      ? assignedWorkersTotal / reqWorkersTotal
+      ? Math.min(1, assignedWorkersTotal / reqWorkersTotal)
       : isComplete
       ? 1
       : 0;
@@ -1059,6 +1245,8 @@ export function computeTileEconomics(
     officeCitAuraMultiplier = 1 + Math.min(0.15, nearbyOffices * 0.05);
   }
 
+  const trainingBoost = getActiveTrainingFacilityBoost(grid);
+
   let citRate = 0;
   let extraMultiplier = 1.0;
 
@@ -1077,9 +1265,12 @@ export function computeTileEconomics(
       agroClusters.farmRadiusMap
     );
     extraMultiplier =
-      (hasAgriBonus ? 1.25 : 0.9) * (0.85 + (localSupplyIndex / 100) * 0.15);
+      (hasAgriBonus ? 1.25 : 0.9) *
+      (0.85 + (localSupplyIndex / 100) * 0.15) *
+      trainingBoost.multiplier;
   } else if (tile.type === 'ind_factory') {
     citRate = policies.citIndustry;
+    extraMultiplier = trainingBoost.multiplier;
   } else if (
     tile.type === 'com_market' ||
     tile.type === 'com_street' ||
@@ -1109,7 +1300,7 @@ export function computeTileEconomics(
     extraMultiplier = privateSuitability.multiplier;
   } else if (tile.type === 'ind_fdi') {
     citRate = policies.citFdi;
-    extraMultiplier = fdiPciFactor;
+    extraMultiplier = fdiPciFactor * trainingBoost.multiplier;
   } else if (tile.type === 'showbiz_stadium') {
     citRate = policies.citShowbiz;
     extraMultiplier = concertMultiplier;
@@ -1166,8 +1357,8 @@ export function computeTileEconomics(
     const officePitBoost = pci >= 65 ? 1.35 : 0.75;
     pitRevenueBillion = Number(
       (
-        (tile.assignedWorkers.skilled * 0.035 * (policies.pitMid / 100) +
-          tile.assignedWorkers.educated * 0.085 * (policies.pitEducated / 100)) *
+        (clampedAssignedS * 0.035 * (policies.pitMid / 100) +
+          clampedAssignedE * 0.085 * (policies.pitEducated / 100)) *
         officePitBoost *
         taxCollectionMultiplier
       ).toFixed(3)
@@ -1285,6 +1476,13 @@ export function getTileDetailedReport(
     difficulty
   );
 
+  const effectiveReq = getEffectiveRequiredWorkers(tile.requiredWorkers);
+  const clampedAssigned: LaborTierCounts = {
+    unskilled: Math.max(0, Math.min(effectiveReq.unskilled, tile.assignedWorkers.unskilled)),
+    skilled: Math.max(0, Math.min(effectiveReq.skilled, tile.assignedWorkers.skilled)),
+    educated: Math.max(0, Math.min(effectiveReq.educated, tile.assignedWorkers.educated)),
+  };
+
   const reqTotal = econ.reqWorkersTotal;
   const assignedTotal = econ.assignedWorkersTotal;
   const staffingRatio = econ.staffingRatio;
@@ -1296,12 +1494,9 @@ export function getTileDetailedReport(
   if (isUnderConstruction) {
     missingWorkersWarning = `Đang thi công xây dựng: Còn ${tile.constructionRemainingDays}/${tile.constructionTotalDays} ngày để hoàn thiện.`;
   } else if (reqTotal > 0 && assignedTotal < reqTotal) {
-    const missingEdu =
-      tile.requiredWorkers.educated - tile.assignedWorkers.educated;
-    const missingSkilled =
-      tile.requiredWorkers.skilled - tile.assignedWorkers.skilled;
-    const missingUnskilled =
-      tile.requiredWorkers.unskilled - tile.assignedWorkers.unskilled;
+    const missingEdu = Math.max(0, effectiveReq.educated - clampedAssigned.educated);
+    const missingSkilled = Math.max(0, effectiveReq.skilled - clampedAssigned.skilled);
+    const missingUnskilled = Math.max(0, effectiveReq.unskilled - clampedAssigned.unskilled);
 
     if (
       (tile.type === 'pub_edu_med' ||
@@ -1320,7 +1515,7 @@ export function getTileDetailedReport(
     } else if (missingSkilled > 0) {
       missingWorkersWarning = `Thiếu ${missingSkilled} Lao động trung cấp (Cần xây Chung Cư Mini / Cao Cấp).`;
     } else if (missingUnskilled > 0) {
-      missingWorkersWarning = `Thiếu ${missingUnskilled} Lao động phổ thông (Cần xây Khu Nhà Ống Hẻm Nhỏ).`;
+      missingWorkersWarning = `Thiếu ${missingUnskilled} Lao động phổ thông (Cần xây Nhà Ống Phố Cổ [F2 · 1]).`;
     }
   }
 
@@ -1339,22 +1534,22 @@ export function getTileDetailedReport(
     educatedCount = tile.occupantsByTier.educated;
 
     if (tile.type === 'res_low') {
-      categoryLabel = 'Nhà Phố / Nhà Ống (Sức chứa 4-8 người)';
+      categoryLabel = 'Nhà Ống Phố Cổ (Sức chứa 15 người)';
       dominantLaborLabel =
-        'Phân tầng Thấp: Cho phép Lao động phổ thông & Tiểu thương sinh sống';
+        'Phân tầng Thấp (100% Phổ thông · 15 PT · 0 TC · 0 BC)';
     } else if (tile.type === 'res_mid') {
-      categoryLabel = 'Chung Cư Mini / Thấp Tầng (30-50 hộ)';
+      categoryLabel = 'Chung Cư Mini (Sức chứa 120 người)';
       dominantLaborLabel =
-        'Phân tầng Trung cấp: Kỹ thuật viên, nhân viên dịch vụ & gia đình trẻ';
+        'Phân tầng Trung cấp (40% PT · 50% TC · 10% BC -> 48 PT · 60 TC · 12 BC)';
     } else {
-      categoryLabel = 'Chung Cư Cao Cấp (Phân tầng Thu nhập Cao)';
+      categoryLabel = 'CC Cao Cấp (Sức chứa 200 người · Thu nhập Cao)';
       dominantLaborLabel =
-        'Cấm Lao động phổ thông (0 người) · Chỉ Lao động trung cấp & Có bằng cấp sinh sống';
+        'Cấm Lao động phổ thông (0% PT · 45% TC · 55% BC -> 0 PT · 90 TC · 110 BC)';
     }
   } else if (isWorkplaceTile(tile.type)) {
-    unskilledCount = tile.assignedWorkers.unskilled;
-    skilledCount = tile.assignedWorkers.skilled;
-    educatedCount = tile.assignedWorkers.educated;
+    unskilledCount = clampedAssigned.unskilled;
+    skilledCount = clampedAssigned.skilled;
+    educatedCount = clampedAssigned.educated;
 
     switch (tile.type) {
       case 'com_market':
@@ -1466,12 +1661,12 @@ export function getTileDetailedReport(
       case 'research_institute':
         categoryLabel = 'Nhóm Đào Tạo · Viện Nghiên Cứu Nhân Lực';
         dominantLaborLabel =
-          'Cần 150 Bằng cấp & 80 Trung cấp · 0 Phổ thông · Phủ sóng An Sinh giáo dục';
+          'Cần 90 Bằng cấp & 60 Trung cấp · 0 Phổ thông · Nâng cấp 3 nhân sự/ngày & +8% SL CN/FDI';
         break;
       case 'national_university':
         categoryLabel = 'Nhóm Đào Tạo · Đại Học Quốc Gia';
         dominantLaborLabel =
-          'Cần 120 Bằng cấp & 120 Trung cấp · 0 Phổ thông · Hạt nhân nhân lực toàn vùng';
+          'Cần 150 Bằng cấp & 70 Trung cấp · 0 Phổ thông · Nâng cấp 5 nhân sự/ngày & +8% SL CN/FDI';
         break;
       default:
         categoryLabel = 'Hạ Tầng Công Cộng & An Sinh';
@@ -1708,8 +1903,8 @@ export function getTileDetailedReport(
     minimumWealthLevel: tile.minimumWealthLevel,
     requiredWorkersTotal: reqTotal,
     assignedWorkersTotal: assignedTotal,
-    requiredWorkers: tile.requiredWorkers,
-    assignedWorkers: tile.assignedWorkers,
+    requiredWorkers: effectiveReq,
+    assignedWorkers: clampedAssigned,
     staffingRatio,
     missingWorkersWarning,
     totalStaffOrPop,
@@ -2415,14 +2610,14 @@ export function calculateMacroEconomy(
   const highLandValueResLowWithoutTransit =
     population >= 450 && transitLevel === 0 ? highLandValueResLowCount : 0;
 
-  const rawEmployedPitRevenue =
-    jobResult.totalEmployed.unskilled * 0.012 * (policies.pitLow / 100) +
-    jobResult.totalEmployed.skilled * 0.028 * (policies.pitMid / 100) +
-    jobResult.totalEmployed.educated * 0.065 * (policies.pitEducated / 100);
-  const employedPitRevenue = Number(
-    (rawEmployedPitRevenue * infraStatus.taxCollectionMultiplier).toFixed(3)
+  const pitSummary = computeMacroPitSummary(
+    grid,
+    policies,
+    infraStatus.taxCollectionMultiplier,
+    pci,
+    jobResult.totalEmployed
   );
-  const pitRevenue = Math.max(totalResidentPitRevenue, employedPitRevenue);
+  const pitRevenue = pitSummary.netPitRevenue;
 
   // Thu phí BOT 30.000 VNĐ/lượt (0.00003 Tỷ/lượt) bù đắp bảo trì đường bộ
   const arterialRoadUnits =
@@ -2853,6 +3048,7 @@ export function calculateMacroEconomy(
     monthlyFloodDamageCost: floodDamageCost,
     agroClusters: agroClusters.clusters,
     unprotectedUrbanTileCount,
+    publicSectorPayrollOffset: pitSummary.publicSectorPayrollOffset,
   };
 }
 
@@ -3117,6 +3313,12 @@ export function runEndOfMonthSettlement(
     (welfareCost + floodDamageCost).toFixed(2)
   );
 
+  const pitSummary = computeMacroPitSummary(
+    grid,
+    policies,
+    infraStatus.taxCollectionMultiplier,
+    metrics.pci
+  );
   const roundedRev = Number(
     (
       totalRevenue +
@@ -3126,7 +3328,7 @@ export function runEndOfMonthSettlement(
     ).toFixed(2)
   );
   const roundedCit = Number((totalTaxCIT + tollAndSidewalkRev).toFixed(2));
-  const roundedPit = Number(totalTaxPIT.toFixed(2));
+  const roundedPit = Number(pitSummary.netPitRevenue.toFixed(2));
   const buildingMaintenanceCost = Number(rawBuildingMaint.toFixed(3));
   const infraMaintenanceCost = Number((rawInfraMaint + transitCost).toFixed(3));
   const roundedMaint = Number(

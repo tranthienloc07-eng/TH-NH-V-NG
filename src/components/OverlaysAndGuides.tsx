@@ -12,12 +12,14 @@ import {
   EXPANSION_POP_TARGET,
   EXPANSION_TREASURY_TARGET,
   FLAG_BOULEVARD_UPGRADE_COST_BILLION,
+  formatEmptyLandHoverSummary,
   formatVnd,
   PUBLIC_LAND_AUCTION_DURATION_DAYS,
   PUBLIC_LAND_MIN_HOLD_DAYS,
   SPONTANEOUS_SURCHARGE_TAX_PERCENT,
   getConnectedRoadUrbanFlagUpgradeCandidates,
   getCulvertCoveredTiles,
+  getEffectiveRequiredWorkers,
   getRegionIdFromKey,
   getRegionLaborBalance,
   getRegionName,
@@ -72,7 +74,9 @@ export const BuildingHoverTooltip: React.FC<{
   if (!tile) return null;
 
   const built = isBuiltStructure(tile.type);
-  if (selectedTool === 'inspect' && !built) return null;
+  const isEmptyOrMarshLand =
+    !built && (tile.type === 'empty_land' || tile.type === 'lowland_marsh');
+  if (selectedTool === 'inspect' && !built && !isEmptyOrMarshLand) return null;
 
   const isPlacingRoad =
     !built && selectedTool && isRoadTile(selectedTool as TileType);
@@ -88,14 +92,16 @@ export const BuildingHoverTooltip: React.FC<{
     ? detectGhostCollision(grid, hoverInfo.x, hoverInfo.z, selectedTool)
     : { isColliding: false };
 
+  const effectiveReq = getEffectiveRequiredWorkers(tile.requiredWorkers);
   const reqWorkers =
-    tile.requiredWorkers.unskilled +
-    tile.requiredWorkers.skilled +
-    tile.requiredWorkers.educated;
+    effectiveReq.unskilled + effectiveReq.skilled + effectiveReq.educated;
   const assWorkers =
-    tile.assignedWorkers.unskilled +
-    tile.assignedWorkers.skilled +
-    tile.assignedWorkers.educated;
+    Math.min(effectiveReq.unskilled, tile.assignedWorkers.unskilled) +
+    Math.min(effectiveReq.skilled, tile.assignedWorkers.skilled) +
+    Math.min(effectiveReq.educated, tile.assignedWorkers.educated);
+  const emptyLandSummary = isEmptyOrMarshLand
+    ? formatEmptyLandHoverSummary(tile)
+    : null;
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
@@ -170,6 +176,15 @@ export const BuildingHoverTooltip: React.FC<{
       {isWorkplaceTile(tile.type) && (
         <div className="text-[10px] font-mono text-sky-300 break-words">
           Nhân sự: {assWorkers} / {reqWorkers} người
+        </div>
+      )}
+
+      {emptyLandSummary && (
+        <div
+          data-testid="empty-land-value-tooltip"
+          className="text-[10px] font-semibold text-emerald-300 break-words"
+        >
+          {emptyLandSummary.subtitle}
         </div>
       )}
 
@@ -1434,7 +1449,7 @@ export const HowToPlayModal: React.FC<{
               2. Di Cư Tự Nhiên &amp; Phân Tầng Bất Động Sản
             </h3>
             <p className="text-slate-300">
-              • <strong>Tách biệt Vỏ &amp; Lõi (0 / MaxCapacity):</strong> Khi vừa xây xong nhà ở hoặc bệnh viện, số người là <strong>0 / Sức chứa tối đa</strong> (Nhà ống: 0/8 người, Chung cư mini: 0/120 người, Chung cư cao cấp: 0/600 người).
+              • <strong>Tách biệt Vỏ &amp; Lõi (0 / MaxCapacity):</strong> Khi vừa xây xong nhà ở hoặc bệnh viện, số người là <strong>0 / Sức chứa tối đa</strong> (Nhà Ống Phố Cổ: 0/15 người, Chung Cư Mini: 0/120 người, CC Cao Cấp: 0/200 người).
             </p>
             <p className="text-slate-300">
               • <strong>Hệ thống Di cư:</strong> Mỗi ngày trong game, người dân sẽ di cư từ từ từng nhóm vào các khu dân cư còn chỗ trống khi có đường nối và điện nước.

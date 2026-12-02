@@ -15,6 +15,7 @@ import {
   generateDeterministicVietnameseDisplayName,
   getBuildingFinancialPreview,
   getDifficultySpec,
+  getEffectiveRequiredWorkers,
   getToolUnlockRequirementLabel,
   GRID_SIZE,
   hasNeighborOfType,
@@ -41,7 +42,7 @@ import {
   GlobalLedger,
   renameBuildingCustomName,
 } from './economy';
-import { evaluateTileUtilitiesStatus } from './heatmaps';
+import { evaluateTileLandValueStatus, evaluateTileUtilitiesStatus } from './heatmaps';
 import {
   BankLoan,
   CityGameState,
@@ -984,7 +985,7 @@ export function evaluatePlacementRisk(
     state.policies,
     state.difficulty ?? 'hard'
   );
-  const req = spec.requiredWorkers;
+  const req = getEffectiveRequiredWorkers(spec.requiredWorkers);
   const reqTotal = req.unskilled + req.skilled + req.educated;
 
   const availUnskilled = Math.max(
@@ -1265,11 +1266,12 @@ export function applyToolToTile(
   const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
 
   if (activeTool === 'inspect') {
+    const lv = evaluateTileLandValueStatus(tile).landValue;
     return {
       nextState: {
         ...state,
         selectedTile: { x, z },
-        lastEventBanner: `Đang khảo sát ô (${x + 1}, ${z + 1}): ${TILE_LABELS[tile.type]} — Giá đất ${formatVnd(tile.landValue, true)}.`,
+        lastEventBanner: `Đang khảo sát ô (${x + 1}, ${z + 1}): ${TILE_LABELS[tile.type]} — Giá trị đất: ${formatVnd(lv, true)}/ô.`,
       },
       success: true,
       message: `Đã chọn ô (${x + 1}, ${z + 1})`,
@@ -1924,6 +1926,12 @@ export function applyToolToTile(
     );
   }
 
+  const effectiveSpecReq = getEffectiveRequiredWorkers(spec.requiredWorkers);
+  const effectiveSpecReqTotal =
+    effectiveSpecReq.unskilled +
+    effectiveSpecReq.skilled +
+    effectiveSpecReq.educated;
+
   const netBuildCashflow = Number((landUseRevenue - totalCost).toFixed(4));
   const buildLedgerEntry: LedgerEntry = {
     id: `BUILD-Y${state.year}-M${state.month}-D${state.day}-${tile.instanceId ?? nextSeq}`,
@@ -1958,11 +1966,7 @@ export function applyToolToTile(
         occupantsOrWorkers:
           spec.maxCapacity > 0
             ? `0/${spec.maxCapacity} dân`
-            : `${
-                spec.requiredWorkers.unskilled +
-                spec.requiredWorkers.skilled +
-                spec.requiredWorkers.educated
-              } nhân sự`,
+            : `${effectiveSpecReqTotal} nhân sự`,
         revenue: landUseRevenue,
         taxCIT: 0,
         taxPIT: 0,
@@ -1979,15 +1983,8 @@ export function applyToolToTile(
   const capNote =
     spec.maxCapacity > 0
       ? ` · Sức chứa 0/${spec.maxCapacity} người`
-      : spec.requiredWorkers.unskilled +
-          spec.requiredWorkers.skilled +
-          spec.requiredWorkers.educated >
-        0
-      ? ` · Cần 0/${
-          spec.requiredWorkers.unskilled +
-          spec.requiredWorkers.skilled +
-          spec.requiredWorkers.educated
-        } nhân sự`
+      : effectiveSpecReqTotal > 0
+      ? ` · Cần 0/${effectiveSpecReqTotal} nhân sự`
       : '';
 
   const nextCityLevel = computeCityLevel(

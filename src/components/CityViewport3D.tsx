@@ -2959,9 +2959,16 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         const hasBuilding = Boolean(
           targetTile && isBuiltStructure(targetTile.type)
         );
+        const isInspectableLand = Boolean(
+          targetTile &&
+            (targetTile.type === 'empty_land' ||
+              targetTile.type === 'lowland_marsh')
+        );
 
         hoverReticle.position.set(wx, 0.14, wz);
-        hoverReticle.visible = isFreePanMode ? hasBuilding : true;
+        hoverReticle.visible = isFreePanMode
+          ? hasBuilding || isInspectableLand
+          : true;
 
         updateGhostAtGridTile(hit, tool);
         updateCulvertCoverageHighlight(hit);
@@ -2988,7 +2995,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           roadSnapPreviewGroup.visible = false;
         }
 
-        if (isFreePanMode && !hasBuilding) {
+        if (isFreePanMode && !hasBuilding && !isInspectableLand) {
           onTileHoverRef.current(null);
         } else {
           onTileHoverRef.current({

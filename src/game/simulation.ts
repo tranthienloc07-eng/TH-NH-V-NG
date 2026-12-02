@@ -63,6 +63,7 @@ import {
   CrisisType,
   DifficultyLevel,
   GameStateMode,
+  ImmigrationTierValveDetail,
   InterRegionTradeRoute,
   LaborTierCounts,
   MacroMetrics,
@@ -72,6 +73,7 @@ import {
   RegionState,
   RunSnapshot,
   SeasonType,
+  TieredImmigrationValves,
   TileData,
   ToolId,
   TradeResourceType,
@@ -501,9 +503,8 @@ export function runConstructionSystemDay(grid: TileData[][]): {
 }
 
 /**
- * LABOR02.0: Van giảm nhập cư tự động.
- * Hãm dòng người nhập cư khi thành phố thiếu việc làm (thất nghiệp cao)
- * hoặc thiếu hạ tầng an sinh xã hội (socialStability thấp).
+ * FIX-06.1 (Report 01): Điều tiết Van Nhập Cư Độc Lập 3 Tầng (Phổ thông / Trung cấp / Bằng cấp).
+ * Hủy bỏ van tổng dựa trên thất nghiệp gộp để không làm nghẽn oan nhóm đang thiếu người.
  */
 export interface ImmigrationValveStatus {
   reductionPercent: number;
@@ -512,57 +513,354 @@ export interface ImmigrationValveStatus {
   reason: string;
 }
 
-export function evaluateImmigrationValve(
-  grid: TileData[][],
-  metrics: MacroMetrics
-): ImmigrationValveStatus {
-  const laborSupply =
-    (metrics.labor?.unskilled ?? 0) +
-    (metrics.labor?.skilled ?? 0) +
-    (metrics.labor?.educated ?? 0);
-  const employed = metrics.labor?.totalEmployed ?? 0;
-  const unemploymentRatio =
-    laborSupply > 0 ? Math.max(0, laborSupply - employed) / laborSupply : 0;
-
-  // Thiếu việc làm: bắt đầu hãm từ 12% thất nghiệp, tối đa 45%.
-  const jobReductionPercent = Math.round(
-    Math.max(0, Math.min(45, ((unemploymentRatio - 0.12) / 0.38) * 45))
-  );
-
-  // Thiếu hạ tầng an sinh: bắt đầu hãm khi socialStability < 45, tối đa 35%.
-  const welfareScore = metrics.socialStability ?? 100;
-  const welfareReductionPercent = Math.round(
-    Math.max(0, Math.min(35, ((45 - welfareScore) / 45) * 35))
-  );
-
-  const reductionPercent = Math.max(
-    0,
-    Math.min(60, jobReductionPercent + welfareReductionPercent)
-  );
-
-  const reasons: string[] = [];
-  if (jobReductionPercent > 0) {
-    reasons.push(
-      `thiếu việc làm (thất nghiệp ${Math.round(unemploymentRatio * 100)}%)`
-    );
+export function evaluateTieredImmigrationValves(
+  state: Pick<CityGameState, 'grid'> & {
+    policies?: MacroPolicies;
+    metrics?: MacroMetrics;
   }
-  if (welfareReductionPercent > 0) {
-    reasons.push(`thiếu hạ tầng an sinh (An Sinh ${Math.round(welfareScore)}/100)`);
+): TieredImmigrationValves {
+  const policies = state.policies ?? createDefaultPolicies();
+  const balance = getRegionLaborBalance(state.grid, policies);
+
+  let remHousingU = 0;
+  let remHousingS = 0;
+  let remHousingE = 0;
+
+  for (let z = 0; z < state.grid.length; z++) {
+    for (let x = 0; x < (state.grid[z]?.length ?? 0); x++) {
+      const tile = state.grid[z][x];
+      if (
+        !tile ||
+        !isResidentialTile(tile.type) ||
+        tile.constructionRemainingDays > 0 ||
+        tile.isFlooded
+      ) {
+        continue;
+      }
+      const emptySpace = Math.max(0, tile.maxCapacity - tile.currentOccupants);
+      if (emptySpace <= 0) continue;
+      const comp =
+        tile.type === 'res_high'
+          ? RESIDENTIAL_TIER_COMPOSITION.res_high
+          : tile.type === 'res_mid'
+          ? RESIDENTIAL_TIER_COMPOSITION.res_mid
+          : RESIDENTIAL_TIER_COMPOSITION.res_low;
+      remHousingU += Math.min(emptySpace, Math.max(0, comp.unskilled - tile.occupantsByTier.unskilled));
+      remHousingS += Math.min(emptySpace, Math.max(0, comp.skilled - tile.occupantsByTier.skilled));
+      remHousingE += Math.min(emptySpace, Math.max(0, comp.educated - tile.occupantsByTier.educated));
+    }
   }
+
+  // 1. Nhóm Phổ thông: mở tối đa khi thất nghiệp Phổ thông < 8% và còn chỗ trống res_low / res_mid
+  const uSupply = balance.supply.unskilled;
+  const uEmployed = balance.filled.unskilled;
+  const uIdle = balance.surplus.unskilled;
+  const uRate = uSupply > 0 ? uIdle / uSupply : 0;
+  const uIdleToDemandPct =
+    balance.demand.unskilled > 0
+      ? Math.round((uIdle / balance.demand.unskilled) * 100)
+      : uIdle > 0
+      ? 100
+      : 0;
+  let unskilledValve: ImmigrationTierValveDetail;
+  if (remHousingU <= 0) {
+    unskilledValve = {
+      tier: 'unskilled',
+      label: 'Phổ thông',
+      status: 'closed',
+      reductionPercent: 100,
+      valveFactor: 0,
+      supplyCount: uSupply,
+      employedCount: uEmployed,
+      unemploymentRatePercent: Math.round(uRate * 100),
+      idleToDemandPercent: uIdleToDemandPct,
+      idleCount: uIdle,
+      demandCount: balance.demand.unskilled,
+      openHousingSlots: 0,
+      reason: 'Đóng 100%: hết chỗ ở Nhà Ống Phố Cổ / Chung Cư Mini.',
+    };
+  } else if (uRate < 0.08) {
+    unskilledValve = {
+      tier: 'unskilled',
+      label: 'Phổ thông',
+      status: 'open',
+      reductionPercent: 0,
+      valveFactor: 1,
+      supplyCount: uSupply,
+      employedCount: uEmployed,
+      unemploymentRatePercent: Math.round(uRate * 100),
+      idleToDemandPercent: uIdleToDemandPct,
+      idleCount: uIdle,
+      demandCount: balance.demand.unskilled,
+      openHousingSlots: remHousingU,
+      reason: `Mở 100%: thất nghiệp Phổ thông ${Math.round(uRate * 100)}% (< 8%) & còn ${remHousingU} chỗ.`,
+    };
+  } else if (uRate >= 0.35) {
+    unskilledValve = {
+      tier: 'unskilled',
+      label: 'Phổ thông',
+      status: 'closed',
+      reductionPercent: 100,
+      valveFactor: 0,
+      supplyCount: uSupply,
+      employedCount: uEmployed,
+      unemploymentRatePercent: Math.round(uRate * 100),
+      idleToDemandPercent: uIdleToDemandPct,
+      idleCount: uIdle,
+      demandCount: balance.demand.unskilled,
+      openHousingSlots: remHousingU,
+      reason: `Đóng 100%: thất nghiệp Phổ thông ${Math.round(uRate * 100)}% (≥ 35%).`,
+    };
+  } else {
+    const red = Math.max(25, Math.min(95, Math.round(25 + ((uRate - 0.08) / 0.27) * 70)));
+    unskilledValve = {
+      tier: 'unskilled',
+      label: 'Phổ thông',
+      status: 'throttled',
+      reductionPercent: red,
+      valveFactor: Number(((100 - red) / 100).toFixed(2)),
+      supplyCount: uSupply,
+      employedCount: uEmployed,
+      unemploymentRatePercent: Math.round(uRate * 100),
+      idleToDemandPercent: uIdleToDemandPct,
+      idleCount: uIdle,
+      demandCount: balance.demand.unskilled,
+      openHousingSlots: remHousingU,
+      reason: `Giảm ${red}%: thất nghiệp Phổ thông ${Math.round(uRate * 100)}% (ngưỡng 8%).`,
+    };
+  }
+
+  // 2 & 3. Nhóm Trung cấp & Bằng cấp: hãm/đóng độc lập khi nhàn rỗi vượt 10% tổng nhu cầu của chính nhóm đó
+  const buildSkilledOrEducatedValve = (
+    tier: 'skilled' | 'educated',
+    label: 'Trung cấp' | 'Bằng cấp',
+    supplyCount: number,
+    employedCount: number,
+    idleCount: number,
+    demandCount: number,
+    openSlots: number
+  ): ImmigrationTierValveDetail => {
+    const uPct = supplyCount > 0 ? Math.round((idleCount / supplyCount) * 100) : 0;
+    const idleToDemandPct =
+      demandCount > 0 ? Math.round((idleCount / demandCount) * 100) : idleCount > 0 ? 100 : 0;
+    if (openSlots <= 0) {
+      return {
+        tier,
+        label,
+        status: 'closed',
+        reductionPercent: 100,
+        valveFactor: 0,
+        supplyCount,
+        employedCount,
+        unemploymentRatePercent: uPct,
+        idleToDemandPercent: idleToDemandPct,
+        idleCount,
+        demandCount,
+        openHousingSlots: 0,
+        reason: `Đóng 100%: hết chỗ ở Chung Cư Mini / CC Cao Cấp cho ${label}.`,
+      };
+    }
+    if (demandCount > 0) {
+      if (idleCount <= demandCount * 0.1) {
+        return {
+          tier,
+          label,
+          status: 'open',
+          reductionPercent: 0,
+          valveFactor: 1,
+          supplyCount,
+          employedCount,
+          unemploymentRatePercent: uPct,
+          idleToDemandPercent: idleToDemandPct,
+          idleCount,
+          demandCount,
+          openHousingSlots: openSlots,
+          reason: `Mở 100%: nhàn rỗi ${idleCount}/${demandCount} (≤ 10% nhu cầu ${label}).`,
+        };
+      }
+      const idleToDemand = idleCount / demandCount;
+      if (idleToDemand >= 0.4) {
+        return {
+          tier,
+          label,
+          status: 'closed',
+          reductionPercent: 100,
+          valveFactor: 0,
+          supplyCount,
+          employedCount,
+          unemploymentRatePercent: uPct,
+          idleToDemandPercent: idleToDemandPct,
+          idleCount,
+          demandCount,
+          openHousingSlots: openSlots,
+          reason: `Đóng 100%: nhàn rỗi ${idleCount} (${Math.round(idleToDemand * 100)}% nhu cầu ${label}).`,
+        };
+      }
+      const red = Math.max(
+        30,
+        Math.min(95, Math.round(30 + ((idleToDemand - 0.1) / 0.3) * 65))
+      );
+      return {
+        tier,
+        label,
+        status: 'throttled',
+        reductionPercent: red,
+        valveFactor: Number(((100 - red) / 100).toFixed(2)),
+        supplyCount,
+        employedCount,
+        unemploymentRatePercent: uPct,
+        idleToDemandPercent: idleToDemandPct,
+        idleCount,
+        demandCount,
+        openHousingSlots: openSlots,
+        reason: `Giảm ${red}%: nhàn rỗi ${idleCount} vượt 10% nhu cầu ${label} (${demandCount}).`,
+      };
+    }
+    // Chưa có công trình tuyển dụng nhóm này: cho phép lấp nhẹ giai đoạn khởi đầu (< 45 dân) rồi đóng
+    if (supplyCount < 45) {
+      return {
+        tier,
+        label,
+        status: 'throttled',
+        reductionPercent: 50,
+        valveFactor: 0.5,
+        supplyCount,
+        employedCount,
+        unemploymentRatePercent: uPct,
+        idleToDemandPercent: idleToDemandPct,
+        idleCount,
+        demandCount: 0,
+        openHousingSlots: openSlots,
+        reason: `Giảm 50%: chưa có việc làm ${label}, đón cư dân nền ban đầu.`,
+      };
+    }
+    return {
+      tier,
+      label,
+      status: 'closed',
+      reductionPercent: 100,
+      valveFactor: 0,
+      supplyCount,
+      employedCount,
+      unemploymentRatePercent: uPct,
+      idleToDemandPercent: idleToDemandPct,
+      idleCount,
+      demandCount: 0,
+      openHousingSlots: openSlots,
+      reason: `Đóng 100%: chưa có nhu cầu tuyển dụng ${label}.`,
+    };
+  };
+
+  const skilledValve = buildSkilledOrEducatedValve(
+    'skilled',
+    'Trung cấp',
+    balance.supply.skilled,
+    balance.filled.skilled,
+    balance.surplus.skilled,
+    balance.demand.skilled,
+    remHousingS
+  );
+  const educatedValve = buildSkilledOrEducatedValve(
+    'educated',
+    'Bằng cấp',
+    balance.supply.educated,
+    balance.filled.educated,
+    balance.surplus.educated,
+    balance.demand.educated,
+    remHousingE
+  );
+
+  const activeTiers = [unskilledValve, skilledValve, educatedValve].filter(
+    (t) => t.openHousingSlots > 0
+  );
+  const overallReductionPercent =
+    activeTiers.length > 0
+      ? Math.round(
+          activeTiers.reduce((acc, t) => acc + t.reductionPercent, 0) / activeTiers.length
+        )
+      : 0;
+
+  const fmtSummary = (v: ImmigrationTierValveDetail): string =>
+    v.status === 'open'
+      ? `${v.label}: Mở 100%`
+      : v.status === 'closed'
+      ? `${v.label}: Đóng`
+      : `${v.label}: Giảm ${v.reductionPercent}%`;
+
+  const summaryLabel = `${fmtSummary(unskilledValve)} · ${fmtSummary(skilledValve)} · ${fmtSummary(educatedValve)}`;
 
   return {
-    reductionPercent,
-    jobReductionPercent,
-    welfareReductionPercent,
-    reason:
-      reductionPercent > 0
-        ? `Van nhập cư đang hãm ${reductionPercent}% do ${reasons.join(' và ')}.`
-        : 'Van nhập cư mở hoàn toàn (0%): việc làm và hạ tầng an sinh đáp ứng đủ.',
+    unskilled: unskilledValve,
+    skilled: skilledValve,
+    educated: educatedValve,
+    overallReductionPercent,
+    summaryLabel,
   };
 }
 
+export function evaluateImmigrationValve(
+  grid: TileData[][],
+  metrics: MacroMetrics,
+  policies?: MacroPolicies
+): ImmigrationValveStatus {
+  const valves = evaluateTieredImmigrationValves({ grid, policies, metrics });
+  const parts = [
+    `Phổ thông: ${valves.unskilled.status === 'open' ? 'Mở 100%' : `Giảm ${valves.unskilled.reductionPercent}%`}`,
+    `Trung cấp: ${valves.skilled.status === 'open' ? 'Mở 100%' : `Giảm ${valves.skilled.reductionPercent}%`}`,
+    `Bằng cấp: ${valves.educated.status === 'open' ? 'Mở 100%' : `Giảm ${valves.educated.reductionPercent}%`}`,
+  ];
+  return {
+    reductionPercent: valves.overallReductionPercent,
+    jobReductionPercent: valves.overallReductionPercent,
+    welfareReductionPercent: 0,
+    reason: `Điều tiết 3 tầng độc lập — ${parts.join(' · ')}.`,
+  };
+}
+
+function computeDeterministicTargetComposition(
+  targetTotal: number,
+  comp: LaborTierCounts
+): LaborTierCounts {
+  const compTotal = comp.unskilled + comp.skilled + comp.educated;
+  if (targetTotal <= 0 || compTotal <= 0) {
+    return { unskilled: 0, skilled: 0, educated: 0 };
+  }
+  if (targetTotal >= compTotal) {
+    return { ...comp };
+  }
+  const exactU = (targetTotal * comp.unskilled) / compTotal;
+  const exactS = (targetTotal * comp.skilled) / compTotal;
+  const exactE = (targetTotal * comp.educated) / compTotal;
+
+  let u = Math.min(comp.unskilled, Math.floor(exactU));
+  let s = Math.min(comp.skilled, Math.floor(exactS));
+  let e = Math.min(comp.educated, Math.floor(exactE));
+
+  let rem = targetTotal - (u + s + e);
+  const remainders: { tier: keyof LaborTierCounts; frac: number }[] = [
+    { tier: 'unskilled' as const, frac: exactU - Math.floor(exactU) },
+    { tier: 'skilled' as const, frac: exactS - Math.floor(exactS) },
+    { tier: 'educated' as const, frac: exactE - Math.floor(exactE) },
+  ].sort((a, b) => b.frac - a.frac);
+
+  for (const item of remainders) {
+    if (rem <= 0) break;
+    if (item.tier === 'unskilled' && u < comp.unskilled) {
+      u++;
+      rem--;
+    } else if (item.tier === 'skilled' && s < comp.skilled) {
+      s++;
+      rem--;
+    } else if (item.tier === 'educated' && e < comp.educated) {
+      e++;
+      rem--;
+    }
+  }
+  return { unskilled: u, skilled: s, educated: e };
+}
+
 /**
- * HỆ THỐNG 2: ImmigrationSystem — Sinh dân tự nhiên có điều kiện
+ * HỆ THỐNG 2: ImmigrationSystem — Sinh dân tự nhiên 100% tất định & điều tiết độc lập 3 tầng
  */
 export function runImmigrationSystemStep(
   grid: TileData[][],
@@ -572,9 +870,7 @@ export function runImmigrationSystemStep(
 ): number {
   let totalNewImmigrants = 0;
   const brainDrainActive = policies.pitEducated > 25;
-  const immigrationFactor = metrics
-    ? Math.max(0, 1 - evaluateImmigrationValve(grid, metrics).reductionPercent / 100)
-    : 1;
+  const valves = evaluateTieredImmigrationValves({ grid, policies, metrics });
 
   let openUnskilledJobs = 0;
   let openSkilledJobs = 0;
@@ -587,15 +883,15 @@ export function runImmigrationSystemStep(
         const effectiveReq = getEffectiveRequiredWorkers(t.requiredWorkers);
         openUnskilledJobs += Math.max(
           0,
-          effectiveReq.unskilled - t.assignedWorkers.unskilled
+          effectiveReq.unskilled - Math.min(effectiveReq.unskilled, t.assignedWorkers.unskilled)
         );
         openSkilledJobs += Math.max(
           0,
-          t.requiredWorkers.skilled - t.assignedWorkers.skilled
+          effectiveReq.skilled - Math.min(effectiveReq.skilled, t.assignedWorkers.skilled)
         );
         openEducatedJobs += Math.max(
           0,
-          t.requiredWorkers.educated - t.assignedWorkers.educated
+          effectiveReq.educated - Math.min(effectiveReq.educated, t.assignedWorkers.educated)
         );
       }
     }
@@ -603,11 +899,24 @@ export function runImmigrationSystemStep(
 
   const happinessFactor = Math.max(0.25, happiness / 80);
 
+  const scaleWantByValve = (want: number, factor: number, capRem: number): number => {
+    if (want <= 0 || factor <= 0 || capRem <= 0) return 0;
+    if (factor >= 1) return Math.min(capRem, want);
+    const scaled = Math.floor(want * factor);
+    return Math.min(capRem, scaled > 0 ? scaled : factor >= 0.4 ? 1 : 0);
+  };
+
   for (let z = 0; z < grid.length; z++) {
     for (let x = 0; x < grid[z].length; x++) {
       const tile = grid[z][x];
       if (!isResidentialTile(tile.type)) continue;
       if (tile.constructionRemainingDays > 0 || tile.isFlooded) continue;
+
+      if (tile.type === 'res_high') {
+        tile.occupantsByTier.unskilled = 0;
+        tile.currentOccupants =
+          tile.occupantsByTier.skilled + tile.occupantsByTier.educated;
+      }
 
       const emptySpace = tile.maxCapacity - tile.currentOccupants;
       if (emptySpace <= 0) continue;
@@ -620,75 +929,174 @@ export function runImmigrationSystemStep(
       ]);
       if (!nearRoad) continue;
 
-      // Item 2: Phân bổ cư dân mới theo tỷ lệ 3 phân khúc của từng loại nhà ở
-      // (Phổ thông / Trung cấp / Bằng cấp). Brain drain làm giảm tỷ lệ Bằng cấp.
-      const composition =
+      // FIX-06.2: Khóa cứng tỷ lệ cư dân chung cư 100% tất định (0 random)
+      const comp =
         tile.type === 'res_high'
           ? RESIDENTIAL_TIER_COMPOSITION.res_high
           : tile.type === 'res_mid'
           ? RESIDENTIAL_TIER_COMPOSITION.res_mid
           : RESIDENTIAL_TIER_COMPOSITION.res_low;
-      const compositionTotal =
-        composition.unskilled + composition.skilled + composition.educated;
 
-      let stepIn = 0;
+      let baseStep = 0;
       if (tile.type === 'res_low') {
         const jobBoost = openUnskilledJobs > 0 ? 1 : 0;
-        stepIn = Math.min(
+        baseStep = Math.min(
           emptySpace,
           Math.max(1, Math.round((1 + jobBoost) * happinessFactor))
         );
       } else if (tile.type === 'res_mid') {
         const jobBoost = openSkilledJobs > 0 ? 4 : 0;
-        stepIn = Math.min(
+        baseStep = Math.min(
           emptySpace,
           Math.max(4, Math.round((8 + jobBoost) * happinessFactor))
         );
       } else if (tile.type === 'res_high') {
         const jobBoost = openEducatedJobs + openSkilledJobs > 0 ? 12 : 0;
-        stepIn = Math.min(
+        baseStep = Math.min(
           emptySpace,
           Math.max(15, Math.round((28 + jobBoost) * happinessFactor))
         );
       }
 
-      if (stepIn <= 0) continue;
+      if (baseStep <= 0) continue;
 
-      // LABOR02.0: Van giảm nhập cư tự động hãm số người dọn vào mỗi ngày.
-      if (immigrationFactor < 1) {
-        stepIn = Math.floor(stepIn * immigrationFactor);
-        if (stepIn <= 0) continue;
+      const curU = tile.occupantsByTier.unskilled;
+      const curS = tile.occupantsByTier.skilled;
+      const curE = tile.occupantsByTier.educated;
+      const capRemU = Math.max(0, comp.unskilled - curU);
+      const capRemS = Math.max(0, comp.skilled - curS);
+      const capRemE = Math.max(0, comp.educated - curE);
+
+      const targetTotal = Math.min(tile.maxCapacity, tile.currentOccupants + baseStep);
+      const ideal = computeDeterministicTargetComposition(targetTotal, comp);
+
+      let wantU = Math.max(0, Math.min(capRemU, ideal.unskilled - curU));
+      let wantS = Math.max(0, Math.min(capRemS, ideal.skilled - curS));
+      let wantE = Math.max(0, Math.min(capRemE, ideal.educated - curE));
+
+      // Nếu bước tăng làm tròn khiến tầng có chỗ trống không tăng, bù đúng 1 người theo thâm hụt chuẩn
+      if (wantU + wantS + wantE === 0) {
+        if (capRemU > 0 && valves.unskilled.valveFactor > 0) wantU = 1;
+        else if (capRemS > 0 && valves.skilled.valveFactor > 0) wantS = 1;
+        else if (capRemE > 0 && valves.educated.valveFactor > 0) wantE = 1;
       }
 
-      let addEducated =
-        compositionTotal > 0
-          ? Math.round((stepIn * composition.educated) / compositionTotal)
-          : 0;
-      let addSkilled =
-        compositionTotal > 0
-          ? Math.round((stepIn * composition.skilled) / compositionTotal)
-          : 0;
+      const addUnskilled = scaleWantByValve(wantU, valves.unskilled.valveFactor, capRemU);
+      let addSkilled = scaleWantByValve(wantS, valves.skilled.valveFactor, capRemS);
+      let addEducated = scaleWantByValve(wantE, valves.educated.valveFactor, capRemE);
 
-      // Brain drain: giảm một nửa lượng Bằng cấp, chuyển sang Trung cấp.
+      // Brain drain: giảm một nửa lượng Bằng cấp, chuyển phần thừa sang Trung cấp trong trần sức chứa.
       if (brainDrainActive && addEducated > 0) {
         const reducedEducated = Math.floor(addEducated * 0.5);
-        addSkilled += addEducated - reducedEducated;
+        const shift = addEducated - reducedEducated;
         addEducated = reducedEducated;
+        addSkilled = Math.min(capRemS, addSkilled + shift);
       }
 
-      // Đảm bảo tổng 3 phân khúc không vượt quá số người nhập cư thực tế.
-      addSkilled = Math.min(addSkilled, Math.max(0, stepIn - addEducated));
-      const addUnskilled = Math.max(0, stepIn - addEducated - addSkilled);
+      const actualAdded = addUnskilled + addSkilled + addEducated;
+      if (actualAdded <= 0) continue;
 
       tile.occupantsByTier.unskilled += addUnskilled;
       tile.occupantsByTier.skilled += addSkilled;
       tile.occupantsByTier.educated += addEducated;
-      tile.currentOccupants += stepIn;
-      totalNewImmigrants += stepIn;
+      tile.currentOccupants =
+        tile.occupantsByTier.unskilled +
+        tile.occupantsByTier.skilled +
+        tile.occupantsByTier.educated;
+      totalNewImmigrants += actualAdded;
     }
   }
 
   return totalNewImmigrants;
+}
+
+/**
+ * FIX-06.4 (Report 05): Viện Nghiên Cứu (3 người/ngày) & Đại Học Quốc Gia (5 người/ngày)
+ * nâng cấp trình độ cư dân nhàn rỗi (Phổ thông -> Trung cấp -> Bằng cấp) mà không tăng tổng dân số.
+ */
+export function runTrainingUpskillingDay(
+  grid: TileData[][],
+  policies: MacroPolicies
+): number {
+  let dailyBudget = 0;
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const t = grid[z][x];
+      if (
+        (t.type !== 'research_institute' && t.type !== 'national_university') ||
+        t.constructionRemainingDays > 0 ||
+        t.isFlooded
+      ) {
+        continue;
+      }
+      const effReq = getEffectiveRequiredWorkers(t.requiredWorkers);
+      const reqTotal = effReq.unskilled + effReq.skilled + effReq.educated;
+      const assTotal =
+        Math.min(effReq.unskilled, t.assignedWorkers.unskilled) +
+        Math.min(effReq.skilled, t.assignedWorkers.skilled) +
+        Math.min(effReq.educated, t.assignedWorkers.educated);
+      if (reqTotal > 0 && assTotal / reqTotal >= 0.3) {
+        dailyBudget += t.type === 'national_university' ? 5 : 3;
+      }
+    }
+  }
+  if (dailyBudget <= 0) return 0;
+
+  const balance = getRegionLaborBalance(grid, policies);
+  let availIdleU = balance.surplus.unskilled;
+  let availIdleS = balance.surplus.skilled;
+  if (availIdleU <= 0 && availIdleS <= 0) return 0;
+
+  let totalUpgraded = 0;
+  let remBudget = dailyBudget;
+
+  // Bước 1: Ưu tiên nâng Trung cấp nhàn rỗi -> Bằng cấp khi thành phố đang thiếu Bằng cấp
+  const needEduFirst = balance.deficit.educated > 0;
+  const upgradePass = (fromTier: 'unskilled' | 'skilled', toTier: 'skilled' | 'educated', maxAllow: number): number => {
+    if (maxAllow <= 0 || remBudget <= 0) return 0;
+    let upgraded = 0;
+    let limit = Math.min(maxAllow, remBudget);
+    for (let z = 0; z < grid.length && limit > 0; z++) {
+      for (let x = 0; x < (grid[z]?.length ?? 0) && limit > 0; x++) {
+        const tile = grid[z][x];
+        if (!isResidentialTile(tile.type) || tile.constructionRemainingDays > 0) continue;
+        if (fromTier === 'unskilled' && tile.type === 'res_high') continue;
+        const canMove = Math.min(limit, tile.occupantsByTier[fromTier]);
+        if (canMove > 0) {
+          tile.occupantsByTier[fromTier] -= canMove;
+          tile.occupantsByTier[toTier] += canMove;
+          upgraded += canMove;
+          limit -= canMove;
+          remBudget -= canMove;
+        }
+      }
+    }
+    return upgraded;
+  };
+
+  if (needEduFirst) {
+    const movedS = upgradePass('skilled', 'educated', availIdleS);
+    availIdleS -= movedS;
+    totalUpgraded += movedS;
+    const movedU = upgradePass('unskilled', 'skilled', availIdleU);
+    availIdleU -= movedU;
+    totalUpgraded += movedU;
+  } else {
+    const halfBudget = Math.max(1, Math.ceil(remBudget / 2));
+    const movedU = upgradePass('unskilled', 'skilled', Math.min(availIdleU, halfBudget));
+    availIdleU -= movedU;
+    totalUpgraded += movedU;
+    const movedS = upgradePass('skilled', 'educated', availIdleS);
+    availIdleS -= movedS;
+    totalUpgraded += movedS;
+    if (remBudget > 0 && availIdleU > 0) {
+      const movedU2 = upgradePass('unskilled', 'skilled', availIdleU);
+      availIdleU -= movedU2;
+      totalUpgraded += movedU2;
+    }
+  }
+
+  return totalUpgraded;
 }
 
 /**
@@ -1796,6 +2204,9 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
         state.metrics.happiness,
         state.metrics
       );
+  if (!state.isCrisis) {
+    runTrainingUpskillingDay(nextGrid, state.policies);
+  }
 
   const nextDay = state.day + 1;
   const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
@@ -1860,7 +2271,13 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
   );
 
   const prevLevel = state.cityLevel ?? 1;
-  const immigrationValve = evaluateImmigrationValve(nextGrid, nextMetrics);
+  const tieredValves = evaluateTieredImmigrationValves({
+    grid: nextGrid,
+    policies: state.policies,
+    metrics: nextMetrics,
+  });
+  const immigrationValve = evaluateImmigrationValve(nextGrid, nextMetrics, state.policies);
+  nextMetrics.tieredImmigrationValves = tieredValves;
   nextMetrics.immigrationReductionPercent = immigrationValve.reductionPercent;
   nextMetrics.immigrationValveReason = immigrationValve.reason;
   const nextCityLevel = computeCityLevel(
@@ -2356,6 +2773,19 @@ export function stepSimulationMonth(
     prevLevel
   );
   nextMetrics.monthlyBankNet = roundedBankNet;
+  const monthTieredValves = evaluateTieredImmigrationValves({
+    grid: nextGrid,
+    policies: state.policies,
+    metrics: nextMetrics,
+  });
+  const monthValveSummary = evaluateImmigrationValve(
+    nextGrid,
+    nextMetrics,
+    state.policies
+  );
+  nextMetrics.tieredImmigrationValves = monthTieredValves;
+  nextMetrics.immigrationReductionPercent = monthValveSummary.reductionPercent;
+  nextMetrics.immigrationValveReason = monthValveSummary.reason;
 
   const nextCityLevel = computeCityLevel(
     nextMetrics.population,
@@ -2787,12 +3217,15 @@ export function generateCityAdvisorBriefing(
           tile.instanceId ?? `BLD-${String(z * grid[0].length + x + 1).padStart(4, '0')}`;
         const displayName =
           tile.displayName ?? tile.customName ?? `${TILE_LABELS[t]} #${rawInstanceId}`;
-        const reqU = tile.requiredWorkers?.unskilled ?? 0;
-        const reqS = tile.requiredWorkers?.skilled ?? 0;
-        const reqE = tile.requiredWorkers?.educated ?? 0;
-        const assU = tile.assignedWorkers?.unskilled ?? 0;
-        const assS = tile.assignedWorkers?.skilled ?? 0;
-        const assE = tile.assignedWorkers?.educated ?? 0;
+        const effReq = getEffectiveRequiredWorkers(
+          tile.requiredWorkers ?? { unskilled: 0, skilled: 0, educated: 0 }
+        );
+        const reqU = effReq.unskilled;
+        const reqS = effReq.skilled;
+        const reqE = effReq.educated;
+        const assU = Math.min(reqU, tile.assignedWorkers?.unskilled ?? 0);
+        const assS = Math.min(reqS, tile.assignedWorkers?.skilled ?? 0);
+        const assE = Math.min(reqE, tile.assignedWorkers?.educated ?? 0);
         const missU = Math.max(0, reqU - assU);
         const missS = Math.max(0, reqS - assS);
         const missE = Math.max(0, reqE - assE);
@@ -2918,9 +3351,17 @@ export function generateCityAdvisorBriefing(
   const recommendations: AdvisorRecommendation[] = [];
 
   const laborSnapshot = getRegionLaborBalance(grid, policies);
-  const immigrationValveStatus = evaluateImmigrationValve(grid, metrics);
+  const tieredValves = evaluateTieredImmigrationValves({ grid, policies, metrics });
+  const fmtStream = (v: ImmigrationTierValveDetail): string =>
+    v.status === 'open'
+      ? `${v.label}: Mở 100%`
+      : v.status === 'closed'
+      ? `${v.label}: Đóng (${v.reason.includes('hết chỗ') ? 'hết nhà' : 'thừa LĐ'})`
+      : `${v.label}: Giảm ${v.reductionPercent}%`;
   diagnostics.push(
-    `Van nhập cư: giảm ${immigrationValveStatus.reductionPercent}% dòng người nhập cư — ${immigrationValveStatus.reason}`
+    `Điều tiết nhập cư 3 tầng: ${fmtStream(tieredValves.unskilled)} · ${fmtStream(
+      tieredValves.skilled
+    )} · ${fmtStream(tieredValves.educated)}.`
   );
   if (metrics.hasActivePublicAdmin) {
     diagnostics.push(
