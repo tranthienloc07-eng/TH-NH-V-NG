@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import {
-  computeFactoryVisualState,
-  computeTileCapacityRatio,
   DEFAULT_PRODUCTION_VISUAL_CONTEXT,
-  getRicePaddySeasonPalette,
   ProductionVisualContext,
 } from './productionVisuals';
 import { CityLevel, RoadConnections, TileData, TileType, VehicleType } from './types';
+import {
+  sharedMaterialLibrary,
+  VIETNAMESE_URBAN_PALETTE,
+} from './visualIdentity';
+import {
+  BuildingBuildHelpers,
+  buildUrbanResComStructure,
+} from './models3dUrban';
+import { buildCivicInfraStructure } from './models3dCivicInfra';
 
 export const TILE_WORLD_SIZE = 3.2;
 
@@ -17,30 +23,62 @@ export interface RiverBankConnections {
   eastLand: boolean;
 }
 
-let sharedMicroBumpTex: THREE.CanvasTexture | null = null;
-let sharedAsphaltBumpTex: THREE.CanvasTexture | null = null;
-let sharedWaterNormalTex: THREE.CanvasTexture | null = null;
-let sharedRedTileRoofTex: THREE.CanvasTexture | null = null;
-let sharedRedTileBumpTex: THREE.CanvasTexture | null = null;
+let sharedMicroBumpTex: THREE.Texture | null = null;
+let sharedAsphaltBumpTex: THREE.Texture | null = null;
+let sharedWaterNormalTex: THREE.Texture | null = null;
+let sharedRedTileRoofTex: THREE.Texture | null = null;
+let sharedRedTileBumpTex: THREE.Texture | null = null;
 let sharedContactShadowMat: THREE.MeshBasicMaterial | null = null;
 let sharedShadowDiscGeo: THREE.CircleGeometry | null = null;
 
-const roadTexCache = new Map<string, THREE.CanvasTexture>();
-const facadeTexCache = new Map<
-  string,
-  { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture }
->();
-const facadeMatCache = new Map<string, THREE.MeshStandardMaterial>();
+const roadTexCache = new Map<string, THREE.Texture>();
 const nightWindowMaterials = new Set<THREE.MeshStandardMaterial>();
 const streetlightBulbMaterials = new Set<THREE.MeshStandardMaterial>();
 let currentNightFactor = 0;
 
-export function getMicroBumpTexture(maxAnisotropy = 4): THREE.CanvasTexture {
-  if (sharedMicroBumpTex) return sharedMicroBumpTex;
+function createFallbackDataTexture(
+  r: number,
+  g: number,
+  b: number,
+  a = 255,
+  isColor = false
+): THREE.DataTexture {
+  const tex = new THREE.DataTexture(
+    new Uint8Array([r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a]),
+    2,
+    2,
+    THREE.RGBAFormat
+  );
+  if (isColor) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createCanvas2D(
+  width: number,
+  height: number
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  return { canvas, ctx };
+}
+
+export function getMicroBumpTexture(maxAnisotropy = 4): THREE.Texture {
+  if (sharedMicroBumpTex) return sharedMicroBumpTex;
+  const surf = createCanvas2D(128, 128);
+  if (!surf) {
+    sharedMicroBumpTex = createFallbackDataTexture(128, 128, 128);
+    return sharedMicroBumpTex;
+  }
+  const { canvas, ctx } = surf;
   ctx.fillStyle = '#808080';
   ctx.fillRect(0, 0, 128, 128);
   for (let y = 0; y < 128; y += 2) {
@@ -62,12 +100,14 @@ export function getMicroBumpTexture(maxAnisotropy = 4): THREE.CanvasTexture {
 /**
  * Hạt nhựa đường sần (Asphalt Micro-Grain Bump Map) cho road_urban, road_ring, road_highway
  */
-export function getAsphaltBumpTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+export function getAsphaltBumpTexture(maxAnisotropy = 4): THREE.Texture {
   if (sharedAsphaltBumpTex) return sharedAsphaltBumpTex;
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
+  const surf = createCanvas2D(128, 128);
+  if (!surf) {
+    sharedAsphaltBumpTex = createFallbackDataTexture(128, 128, 128);
+    return sharedAsphaltBumpTex;
+  }
+  const { canvas, ctx } = surf;
   ctx.fillStyle = '#787878';
   ctx.fillRect(0, 0, 128, 128);
   for (let y = 0; y < 128; y++) {
@@ -90,13 +130,15 @@ export function getAsphaltBumpTexture(maxAnisotropy = 4): THREE.CanvasTexture {
 /**
  * Procedural Normal Map gợn sóng cho Water shader (three/examples/jsm/objects/Water.js)
  */
-export function getWaterNormalTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+export function getWaterNormalTexture(maxAnisotropy = 4): THREE.Texture {
   if (sharedWaterNormalTex) return sharedWaterNormalTex;
+  const surf = createCanvas2D(256, 256);
+  if (!surf) {
+    sharedWaterNormalTex = createFallbackDataTexture(128, 128, 255);
+    return sharedWaterNormalTex;
+  }
   const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = surf;
   const imgData = ctx.createImageData(size, size);
   const data = imgData.data;
 
@@ -132,199 +174,53 @@ export function getWaterNormalTexture(maxAnisotropy = 4): THREE.CanvasTexture {
 }
 
 /**
- * Texture mái ngói đỏ Việt Nam (Vietnamese Terracotta Roof Tiles) cho res_low, com_market, pub_school
+ * Texture mái ngói đỏ Việt Nam (Vietnamese Terracotta Roof Tiles) — dùng SharedMaterialLibrary/visualIdentity
  */
 export function getVietnameseRedTileRoofTexture(
   maxAnisotropy = 4
-): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+): { map: THREE.Texture; bumpMap: THREE.Texture } {
   if (sharedRedTileRoofTex && sharedRedTileBumpTex) {
     return { map: sharedRedTileRoofTex, bumpMap: sharedRedTileBumpTex };
   }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
-
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = 128;
-  bumpCanvas.height = 128;
-  const bCtx = bumpCanvas.getContext('2d')!;
-
-  ctx.fillStyle = '#991b1b';
-  ctx.fillRect(0, 0, 128, 128);
-  bCtx.fillStyle = '#707070';
-  bCtx.fillRect(0, 0, 128, 128);
-
-  const rows = 8;
-  const cols = 8;
-  const rowH = 128 / rows;
-  const colW = 128 / cols;
-
-  for (let r = 0; r < rows; r++) {
-    const y = r * rowH;
-    const xShift = (r % 2) * (colW * 0.5);
-    for (let c = -1; c <= cols; c++) {
-      const x = c * colW + xShift;
-      const shade = ((r * 7 + c * 13) & 3) * 6;
-      ctx.fillStyle = `rgb(${185 + shade}, ${28 + Math.floor(shade / 2)}, ${28})`;
-      ctx.beginPath();
-      if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(x + 1, y + 1, colW - 2, rowH - 2, 4);
-      } else {
-        ctx.rect(x + 1, y + 1, colW - 2, rowH - 2);
-      }
-      ctx.fill();
-
-      ctx.strokeStyle = '#7f1d1d';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      bCtx.fillStyle = '#d4d4d4';
-      bCtx.fillRect(x + 2, y + 2, colW - 4, rowH - 5);
-      bCtx.fillStyle = '#383838';
-      bCtx.fillRect(x, y + rowH - 3, colW, 3);
-    }
-  }
-
-  const map = new THREE.CanvasTexture(canvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(2, 2);
-  map.anisotropy = maxAnisotropy;
-
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(2, 2);
-  bumpMap.anisotropy = maxAnisotropy;
-
-  sharedRedTileRoofTex = map;
-  sharedRedTileBumpTex = bumpMap;
-  return { map, bumpMap };
+  const roofMat = sharedMaterialLibrary.getRoofTileMaterial({
+    variant: 'terracotta_yinyang',
+    baseColorHex: '#a8382b',
+    ridgeColorHex: '#7c2d12',
+    repeatX: 2,
+    repeatY: 2,
+    maxAnisotropy,
+  });
+  sharedRedTileRoofTex = roofMat.map!;
+  sharedRedTileBumpTex = roofMat.bumpMap!;
+  return { map: sharedRedTileRoofTex, bumpMap: sharedRedTileBumpTex };
 }
 
 /**
- * Texture mặt tiền cao ốc (res_high, com_office, com_mall):
- * Lưới cửa sổ kính phản chiếu (roughness: 0.18, metalness: 0.55) kèm emissiveMap
- * (một số ô cửa sổ sáng đèn vàng ấm để dùng cho ban đêm).
+ * Texture mặt tiền cao ốc (res_high, com_office, com_mall) — kính phản quang xanh ngọc & hiện đại
  */
 export function getHighriseFacadeMaterial(
   variant: 'res_high' | 'com_office' | 'com_mall',
   maxAnisotropy = 4
 ): THREE.MeshStandardMaterial {
-  const cachedMat = facadeMatCache.get(variant);
-  if (cachedMat) return cachedMat;
-
-  let texPair = facadeTexCache.get(variant);
-  if (!texPair) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d')!;
-
-    const emCanvas = document.createElement('canvas');
-    emCanvas.width = 256;
-    emCanvas.height = 256;
-    const emCtx = emCanvas.getContext('2d')!;
-
-    // Nền khung nhôm kính (mullion frame)
-    if (variant === 'com_office') {
-      ctx.fillStyle = '#0f2942';
-    } else if (variant === 'com_mall') {
-      ctx.fillStyle = '#1e293b';
-    } else {
-      ctx.fillStyle = '#334155';
-    }
-    ctx.fillRect(0, 0, 256, 256);
-
-    emCtx.fillStyle = '#000000';
-    emCtx.fillRect(0, 0, 256, 256);
-
-    const cols = variant === 'com_mall' ? 6 : 8;
-    const rows = variant === 'com_mall' ? 6 : 12;
-    const cellW = 256 / cols;
-    const cellH = 256 / rows;
-    const padX = 4;
-    const padY = 3;
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const wx = c * cellW + padX;
-        const wy = r * cellH + padY;
-        const ww = cellW - padX * 2;
-        const wh = cellH - padY * 2;
-
-        // Kính phản chiếu bầu trời ban ngày
-        const grad = ctx.createLinearGradient(wx, wy, wx + ww, wy + wh);
-        if (variant === 'com_office') {
-          grad.addColorStop(0, '#38bdf8');
-          grad.addColorStop(0.5, '#0284c7');
-          grad.addColorStop(1, '#0369a1');
-        } else if (variant === 'com_mall') {
-          grad.addColorStop(0, '#7dd3fc');
-          grad.addColorStop(1, '#0ea5e9');
-        } else {
-          grad.addColorStop(0, '#bae6fd');
-          grad.addColorStop(1, '#0284c7');
-        }
-        ctx.fillStyle = grad;
-        ctx.fillRect(wx, wy, ww, wh);
-
-        // Nhiều ô cửa sổ sáng đèn vàng ấm vào ban đêm (emissiveMap)
-        const hash = (r * 31 + c * 17 + (variant === 'com_office' ? 7 : 13)) % 10;
-        const isLit = hash <= 6;
-        if (isLit) {
-          emCtx.fillStyle =
-            hash % 3 === 0
-              ? '#fde047'
-              : variant === 'com_mall' && hash === 5
-              ? '#7dd3fc'
-              : '#fbbf24';
-          emCtx.fillRect(wx + 1, wy + 1, ww - 2, wh - 2);
-        }
-      }
-    }
-
-    const map = new THREE.CanvasTexture(canvas);
-    map.colorSpace = THREE.SRGBColorSpace;
-    map.wrapS = THREE.RepeatWrapping;
-    map.wrapT = THREE.RepeatWrapping;
-    map.anisotropy = maxAnisotropy;
-
-    const emissiveMap = new THREE.CanvasTexture(emCanvas);
-    emissiveMap.colorSpace = THREE.SRGBColorSpace;
-    emissiveMap.wrapS = THREE.RepeatWrapping;
-    emissiveMap.wrapT = THREE.RepeatWrapping;
-    emissiveMap.anisotropy = maxAnisotropy;
-
-    texPair = { map, emissiveMap };
-    facadeTexCache.set(variant, texPair);
-  }
-
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: texPair.map,
-    roughness: 0.18,
-    metalness: 0.55,
-    bumpMap: getMicroBumpTexture(maxAnisotropy),
-    bumpScale: 0.01,
-    emissive: new THREE.Color(0xffd166),
-    emissiveMap: texPair.emissiveMap,
-    emissiveIntensity: 0.14 + currentNightFactor * 2.65,
+  const glassVariant =
+    variant === 'res_high'
+      ? 'emerald_teal'
+      : variant === 'com_mall'
+      ? 'mall_atrium'
+      : 'sky_azure';
+  return sharedMaterialLibrary.getGlassCurtainMaterial({
+    variant: glassVariant,
+    repeatX: 1,
+    repeatY: variant === 'com_office' ? 2 : 1,
+    maxAnisotropy,
   });
-  mat.userData.isSharedCachedMaterial = true;
-  facadeMatCache.set(variant, mat);
-  nightWindowMaterials.add(mat);
-  return mat;
 }
 
 let sharedWarmNightWindowMat: THREE.MeshStandardMaterial | null = null;
 let sharedFdiLedMat: THREE.MeshStandardMaterial | null = null;
 
 /**
- * Vật liệu ô cửa sổ kính phát sáng vàng ấm nổi bật vào ban đêm cho nhà ở (res_low, res_mid, res_high) & thương mại (com_*)
+ * Vật liệu ô cửa sổ kính phát sáng vàng ấm nổi bật vào ban đêm
  */
 export function getWarmNightWindowMaterial(): THREE.MeshStandardMaterial {
   if (sharedWarmNightWindowMat) return sharedWarmNightWindowMat;
@@ -341,7 +237,7 @@ export function getWarmNightWindowMaterial(): THREE.MeshStandardMaterial {
 }
 
 /**
- * Dải đèn LED xanh dương/cyan công nghệ cao cho Tổ Hợp FDI — sáng dịu ban ngày và rực sáng về đêm
+ * Dải đèn LED xanh dương/cyan công nghệ cao cho Tổ Hợp FDI
  */
 export function getFdiLedMaterial(): THREE.MeshStandardMaterial {
   if (sharedFdiLedMat) return sharedFdiLedMat;
@@ -358,11 +254,13 @@ export function getFdiLedMaterial(): THREE.MeshStandardMaterial {
 }
 
 /**
- * Cập nhật cường độ sáng đèn cửa sổ tòa nhà, dải LED FDI & bóng đèn đường theo pha Ngày/Đêm (0 = Sáng, 1 = Đêm)
+ * Cập nhật cường độ sáng đèn cửa sổ tòa nhà, dải LED FDI, vật liệu visualIdentity & bóng đèn đường
  */
 export function updateCityLightsEmissiveIntensity(nightFactor: number): void {
   const clamped = Math.max(0, Math.min(1, nightFactor));
   currentNightFactor = clamped;
+
+  sharedMaterialLibrary.updateNightIntensity(clamped);
 
   const facadeIntensity = 0.14 + clamped * 2.65;
   for (const mat of nightWindowMaterials) {
@@ -383,13 +281,12 @@ export function updateCityLightsEmissiveIntensity(nightFactor: number): void {
 
 /**
  * Tạo texture mặt đường tự động xoay & nối liền theo đúng 4 hướng (north, south, west, east)
- * Bao gồm: hạt nhựa sần (bumpMap), vạch phân làn sắc nét, bó vỉa hè lát gạch và Zebra Crosswalk tại ngã 3/ngã 4.
  */
 export function getConnectedRoadTexture(
   conn: RoadConnections,
   isHighway: boolean,
   maxAnisotropy = 4
-): THREE.CanvasTexture {
+): THREE.Texture {
   const hasNS = conn.north || conn.south;
   const hasWE = conn.west || conn.east;
   const fallbackEW = !hasNS && !hasWE && conn.orientation === 'EW';
@@ -407,17 +304,18 @@ export function getConnectedRoadTexture(
   const cached = roadTexCache.get(key);
   if (cached) return cached;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
+  const surf = createCanvas2D(256, 256);
+  if (!surf) {
+    const tex = createFallbackDataTexture(37, 43, 51, 255, true);
+    roadTexCache.set(key, tex);
+    return tex;
+  }
+  const { canvas, ctx } = surf;
 
-  // 1. Nền vỉa hè lát gạch (Urban) hoặc lề bê tông (Highway)
   ctx.fillStyle = isHighway ? '#64748b' : '#9c9284';
   ctx.fillRect(0, 0, 256, 256);
 
   if (!isHighway) {
-    // Hoạ tiết gạch lát vỉa hè (sidewalk paving grid)
     ctx.strokeStyle = 'rgba(68, 64, 60, 0.35)';
     ctx.lineWidth = 1;
     for (let p = 0; p < 256; p += 16) {
@@ -434,11 +332,9 @@ export function getConnectedRoadTexture(
   const roadWidth = 256 - margin * 2;
   const asphaltColor = isHighway ? '#1e242b' : '#252b33';
 
-  // Bó vỉa hè lát gạch (Curb border)
   ctx.fillStyle = isHighway ? '#cbd5e1' : '#d6d3d1';
   if (fullNS) {
     ctx.fillRect(margin - 5, 0, roadWidth + 10, 256);
-    // Viền bó vỉa đỏ-trắng đô thị
     for (let y = 0; y < 256; y += 32) {
       ctx.fillStyle = (y / 32) % 2 === 0 ? '#ef4444' : '#f8fafc';
       ctx.fillRect(margin - 4, y, 4, 32);
@@ -517,7 +413,6 @@ export function getConnectedRoadTexture(
     }
     ctx.restore();
   } else {
-    // Ngã ba (T-junction) hoặc Ngã tư (Cross-intersection)
     ctx.fillStyle = '#cbd5e1';
     ctx.fillRect(margin - 4, margin - 4, roadWidth + 8, roadWidth + 8);
     ctx.fillStyle = asphaltColor;
@@ -532,7 +427,6 @@ export function getConnectedRoadTexture(
     if (w) drawWestEastMarkings(ctx, 0, margin, isHighway);
     if (e) drawWestEastMarkings(ctx, 256 - margin, 256, isHighway);
 
-    // Vạch kẻ trắng qua đường (Zebra Crosswalk) sắc nét tại ngã 3 / ngã 4
     if (connCount >= 3) {
       ctx.fillStyle = '#f8fafc';
       for (let pos = margin + 10; pos < 256 - margin - 10; pos += 16) {
@@ -544,7 +438,6 @@ export function getConnectedRoadTexture(
     }
   }
 
-  // Hạt nhựa đường nhẹ trên bề mặt albedo
   ctx.fillStyle = 'rgba(255,255,255,0.03)';
   for (let i = 0; i < 180; i++) {
     const gx = (i * 53) % 256;
@@ -604,16 +497,19 @@ function getContactShadowMesh(radius: number): THREE.Mesh {
     sharedShadowDiscGeo.userData.isSharedCachedGeometry = true;
   }
   if (!sharedContactShadowMat) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 64;
-    const ctx = canvas.getContext('2d')!;
-    const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(8, 12, 18, 0.55)');
-    grad.addColorStop(1, 'rgba(8, 12, 18, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 64, 64);
-    const tex = new THREE.CanvasTexture(canvas);
+    const surf = createCanvas2D(64, 64);
+    let tex: THREE.Texture;
+    if (surf) {
+      const { canvas, ctx } = surf;
+      const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(8, 12, 18, 0.52)');
+      grad.addColorStop(1, 'rgba(8, 12, 18, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+      tex = new THREE.CanvasTexture(canvas);
+    } else {
+      tex = createFallbackDataTexture(8, 12, 18, 80);
+    }
     sharedContactShadowMat = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
@@ -622,10 +518,14 @@ function getContactShadowMesh(radius: number): THREE.Mesh {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+    sharedContactShadowMat.userData.isSharedCachedMaterial = true;
   }
   const m = new THREE.Mesh(sharedShadowDiscGeo, sharedContactShadowMat);
   m.scale.set(radius, 1, radius);
-  m.position.y = 0.02;
+  m.position.y = 0.015;
+  m.castShadow = false;
+  m.receiveShadow = false;
+  m.userData.isContactShadow = true;
   return m;
 }
 
@@ -655,20 +555,15 @@ function getMat(
   return m;
 }
 
-let sharedRedRoofMat: THREE.MeshStandardMaterial | null = null;
 function getRedTileRoofMat(maxAnisotropy = 4): THREE.MeshStandardMaterial {
-  if (sharedRedRoofMat) return sharedRedRoofMat;
-  const { map, bumpMap } = getVietnameseRedTileRoofTexture(maxAnisotropy);
-  sharedRedRoofMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map,
-    bumpMap,
-    bumpScale: 0.035,
-    roughness: 0.52,
-    metalness: 0.12,
+  return sharedMaterialLibrary.getRoofTileMaterial({
+    variant: 'terracotta_yinyang',
+    baseColorHex: '#a8382b',
+    ridgeColorHex: '#7c2d12',
+    repeatX: 2,
+    repeatY: 2,
+    maxAnisotropy,
   });
-  sharedRedRoofMat.userData.isSharedCachedMaterial = true;
-  return sharedRedRoofMat;
 }
 
 let sharedStreetlightBulbMat: THREE.MeshStandardMaterial | null = null;
@@ -722,34 +617,37 @@ function getRoadSurfaceMat(
 let sharedVietnamFlagMat: THREE.MeshStandardMaterial | null = null;
 function getVietnameseFlagMaterial(maxAnisotropy = 4): THREE.MeshStandardMaterial {
   if (sharedVietnamFlagMat) return sharedVietnamFlagMat;
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 86;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#da251d';
-  ctx.fillRect(0, 0, 128, 86);
+  const surf = createCanvas2D(128, 86);
+  let tex: THREE.Texture;
+  if (surf) {
+    const { canvas, ctx } = surf;
+    ctx.fillStyle = '#da251d';
+    ctx.fillRect(0, 0, 128, 86);
 
-  // Vẽ ngôi sao vàng 5 cánh sắc nét tại tâm cờ Tổ quốc
-  const cx = 64;
-  const cy = 43;
-  const outerR = 23;
-  const innerR = 9;
-  ctx.fillStyle = '#ffff00';
-  ctx.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
-    const r = i % 2 === 0 ? outerR : innerR;
-    const px = cx + Math.cos(angle) * r;
-    const py = cy + Math.sin(angle) * r;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+    const cx = 64;
+    const cy = 43;
+    const outerR = 23;
+    const innerR = 9;
+    ctx.fillStyle = '#ffff00';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+      const r = i % 2 === 0 ? outerR : innerR;
+      const px = cx + Math.cos(angle) * r;
+      const py = cy + Math.sin(angle) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    const canvasTex = new THREE.CanvasTexture(canvas);
+    canvasTex.colorSpace = THREE.SRGBColorSpace;
+    canvasTex.anisotropy = maxAnisotropy;
+    tex = canvasTex;
+  } else {
+    tex = createFallbackDataTexture(218, 37, 29, 255, true);
   }
-  ctx.closePath();
-  ctx.fill();
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
   sharedVietnamFlagMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: tex,
@@ -992,7 +890,7 @@ function addRoadStreetlightPost(
 }
 
 /**
- * Cây xanh tán tròn nhiều tầng (Multi-layered Rounded Canopy Tree) sử dụng shared cached geometries
+ * Cây xanh nhiệt đới đa sắc độ & nhiều tầng tán (Me Tây, Bằng Lăng tím, Dừa Nước ven sông)
  */
 function addRoundedCanopyTree(
   group: THREE.Group,
@@ -1000,78 +898,278 @@ function addRoundedCanopyTree(
   tz: number,
   s: number,
   tScale: number,
-  colorVariant = 0
+  colorVariant = 0,
+  baseY = 0
 ): void {
-  const trunkH = 0.62 * s * tScale;
+  const species = Math.abs(colorVariant) % 3;
+  if (species === 2) {
+    // Cây Dừa Nước / Cọ nhiệt đới nhiều tàu lá xòe
+    addTropicalPalmTree(group, tx, tz, s, tScale, baseY);
+    return;
+  }
+
+  const trunkH = 0.64 * s * tScale;
   const trunkGeo = getCachedGeometry('tree_trunk_cyl', () =>
-    new THREE.CylinderGeometry(0.08 * s, 0.13 * s, 0.62 * s, 8)
+    new THREE.CylinderGeometry(0.075 * s, 0.125 * s, 0.64 * s, 8)
   );
-  const trunk = new THREE.Mesh(trunkGeo, getMat(0x5c4033, 0.88, 0.04));
+  const trunkMat = sharedMaterialLibrary.getStandard(
+    VIETNAMESE_URBAN_PALETTE.darkTimber,
+    0.88,
+    0.04
+  );
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
   trunk.scale.set(tScale, tScale, tScale);
-  trunk.position.set(tx, trunkH / 2, tz);
+  trunk.position.set(tx, baseY + trunkH / 2, tz);
   trunk.castShadow = true;
+  trunk.receiveShadow = true;
   group.add(trunk);
 
   const mainFoliageGeo = getCachedGeometry('tree_canopy_main', () =>
-    new THREE.DodecahedronGeometry(0.56 * s, 1)
+    new THREE.DodecahedronGeometry(0.54 * s, 1)
   );
   const subFoliageGeo = getCachedGeometry('tree_canopy_sub', () =>
-    new THREE.DodecahedronGeometry(0.4 * s, 1)
+    new THREE.DodecahedronGeometry(0.38 * s, 1)
   );
   const topFoliageGeo = getCachedGeometry('tree_canopy_top', () =>
-    new THREE.DodecahedronGeometry(0.34 * s, 1)
+    new THREE.DodecahedronGeometry(0.32 * s, 1)
   );
 
-  const baseHue =
-    colorVariant % 3 === 0
-      ? 0x15803d
-      : colorVariant % 3 === 1
-      ? 0x16a34a
-      : 0x166534;
-  const midHue = colorVariant % 2 === 0 ? 0x22c55e : 0x16a34a;
-  const topHue = 0x4ade80;
+  const isBangLang = species === 1;
+  const isMeTay = species === 0;
 
-  // Tầng 1: Tán chính tròn rộng
+  const baseHue = isMeTay
+    ? VIETNAMESE_URBAN_PALETTE.canopyDeep
+    : VIETNAMESE_URBAN_PALETTE.canopyRich;
+  const midHue = isMeTay
+    ? VIETNAMESE_URBAN_PALETTE.canopyLush
+    : VIETNAMESE_URBAN_PALETTE.canopySunlit;
+  const topHue = isBangLang
+    ? VIETNAMESE_URBAN_PALETTE.bangLangPurple
+    : VIETNAMESE_URBAN_PALETTE.canopyYoung;
+
+  // Tầng 1: Tán rộng dạng ô (Me Tây tán rộng)
+  const spreadX = isMeTay ? 1.28 : 1.06;
   const lowerCanopy = new THREE.Mesh(
     mainFoliageGeo,
-    getMat(baseHue, 0.78, 0.05)
+    sharedMaterialLibrary.getStandard(baseHue, 0.8, 0.04)
   );
-  lowerCanopy.scale.set(1.15 * tScale, 0.82 * tScale, 1.15 * tScale);
-  lowerCanopy.position.set(tx, trunkH + 0.25 * s * tScale, tz);
+  lowerCanopy.scale.set(spreadX * tScale, 0.72 * tScale, spreadX * tScale);
+  lowerCanopy.position.set(tx, baseY + trunkH + 0.24 * s * tScale, tz);
   lowerCanopy.castShadow = true;
   lowerCanopy.receiveShadow = true;
   group.add(lowerCanopy);
 
-  // Tầng 2: Tán phụ lệch trái & phải tạo độ phồng tự nhiên
-  const leftCluster = new THREE.Mesh(subFoliageGeo, getMat(midHue, 0.75, 0.05));
-  leftCluster.scale.set(tScale, 0.88 * tScale, tScale);
+  // Tầng 2: Cụm tán lệch tạo nhịp tự nhiên
+  const leftCluster = new THREE.Mesh(
+    subFoliageGeo,
+    sharedMaterialLibrary.getStandard(midHue, 0.76, 0.04)
+  );
+  leftCluster.scale.set(1.05 * tScale, 0.82 * tScale, 1.05 * tScale);
   leftCluster.position.set(
-    tx - 0.24 * s * tScale,
-    trunkH + 0.45 * s * tScale,
+    tx - 0.25 * s * tScale,
+    baseY + trunkH + 0.44 * s * tScale,
     tz + 0.14 * s * tScale
   );
   leftCluster.castShadow = true;
+  leftCluster.receiveShadow = true;
   group.add(leftCluster);
 
   const rightCluster = new THREE.Mesh(
     subFoliageGeo,
-    getMat(midHue, 0.75, 0.05)
+    sharedMaterialLibrary.getStandard(midHue, 0.76, 0.04)
   );
-  rightCluster.scale.set(0.92 * tScale, 0.85 * tScale, 0.92 * tScale);
+  rightCluster.scale.set(0.95 * tScale, 0.8 * tScale, 0.95 * tScale);
   rightCluster.position.set(
     tx + 0.25 * s * tScale,
-    trunkH + 0.42 * s * tScale,
-    tz - 0.16 * s * tScale
+    baseY + trunkH + 0.42 * s * tScale,
+    tz - 0.15 * s * tScale
   );
   rightCluster.castShadow = true;
+  rightCluster.receiveShadow = true;
   group.add(rightCluster);
 
-  // Tầng 3: Chóp tán tròn trên cùng
-  const topCanopy = new THREE.Mesh(topFoliageGeo, getMat(topHue, 0.72, 0.06));
-  topCanopy.scale.set(tScale, 0.9 * tScale, tScale);
-  topCanopy.position.set(tx, trunkH + 0.72 * s * tScale, tz);
+  // Tầng 3: Chóp tán / chùm hoa Bằng Lăng tím hoặc lá non
+  const topCanopy = new THREE.Mesh(
+    topFoliageGeo,
+    sharedMaterialLibrary.getStandard(topHue, 0.72, 0.05)
+  );
+  topCanopy.scale.set(tScale, 0.85 * tScale, tScale);
+  topCanopy.position.set(tx, baseY + trunkH + 0.68 * s * tScale, tz);
   topCanopy.castShadow = true;
+  topCanopy.receiveShadow = true;
   group.add(topCanopy);
+}
+
+function addTropicalPalmTree(
+  group: THREE.Group,
+  tx: number,
+  tz: number,
+  s: number,
+  tScale: number,
+  baseY = 0
+): void {
+  const trunkH = 0.88 * s * tScale;
+  const trunk = new THREE.Mesh(
+    getCachedGeometry('palm_trunk', () =>
+      new THREE.CylinderGeometry(0.055 * s, 0.095 * s, 0.88 * s, 7)
+    ),
+    sharedMaterialLibrary.getStandard(VIETNAMESE_URBAN_PALETTE.teakWood, 0.88, 0.04)
+  );
+  trunk.scale.set(tScale, tScale, tScale);
+  trunk.position.set(tx, baseY + trunkH * 0.5, tz);
+  trunk.castShadow = true;
+  trunk.receiveShadow = true;
+  group.add(trunk);
+
+  const frondGeo = getCachedGeometry('palm_frond', () => {
+    const g = new THREE.ConeGeometry(0.16 * s, 0.64 * s, 4);
+    g.translate(0, 0.32 * s, 0);
+    g.rotateZ(Math.PI / 2.65);
+    return g;
+  });
+  const frondMatA = sharedMaterialLibrary.getStandard(
+    VIETNAMESE_URBAN_PALETTE.canopyRich,
+    0.72,
+    0.05
+  );
+  const frondMatB = sharedMaterialLibrary.getStandard(
+    VIETNAMESE_URBAN_PALETTE.canopySunlit,
+    0.72,
+    0.05
+  );
+
+  for (let i = 0; i < 6; i++) {
+    const frond = new THREE.Mesh(frondGeo, i % 2 === 0 ? frondMatA : frondMatB);
+    frond.scale.set(tScale, tScale, tScale);
+    frond.position.set(tx, baseY + trunkH * 0.96, tz);
+    frond.rotation.y = (i * Math.PI) / 3 + 0.25;
+    frond.castShadow = true;
+    frond.receiveShadow = true;
+    group.add(frond);
+  }
+}
+
+function addBalconyPlanterStrip(
+  group: THREE.Group,
+  x: number,
+  y: number,
+  z: number,
+  width: number,
+  s: number,
+  flowerHex?: number
+): void {
+  const box = new THREE.Mesh(
+    getCachedGeometry(`planter_box_${Math.round(width * 100)}`, () =>
+      new THREE.BoxGeometry(width, 0.1 * s, 0.13 * s)
+    ),
+    sharedMaterialLibrary.getStandard(VIETNAMESE_URBAN_PALETTE.terracottaPaver, 0.82, 0.04)
+  );
+  box.position.set(x, y, z);
+  group.add(box);
+
+  const foliage = new THREE.Mesh(
+    getCachedGeometry(`planter_leaf_${Math.round(width * 100)}`, () =>
+      new THREE.BoxGeometry(width * 0.92, 0.11 * s, 0.12 * s)
+    ),
+    sharedMaterialLibrary.getStandard(VIETNAMESE_URBAN_PALETTE.canopySunlit, 0.78, 0.03)
+  );
+  foliage.position.set(x, y + 0.08 * s, z);
+  group.add(foliage);
+
+  if (flowerHex) {
+    const blossom = new THREE.Mesh(
+      getCachedGeometry('planter_flower_dot', () =>
+        new THREE.BoxGeometry(0.11 * s, 0.06 * s, 0.13 * s)
+      ),
+      sharedMaterialLibrary.getStandard(flowerHex, 0.65, 0.04)
+    );
+    blossom.position.set(x, y + 0.12 * s, z);
+    group.add(blossom);
+  }
+}
+
+function addPaddleWheelAerator(
+  group: THREE.Group,
+  x: number,
+  y: number,
+  z: number,
+  s: number,
+  active: boolean
+): void {
+  const assembly = new THREE.Group();
+  assembly.position.set(x, y, z);
+
+  const floatMat = sharedMaterialLibrary.getStandard(0x0284c7, 0.45, 0.2);
+  const frameMat = sharedMaterialLibrary.getStandard(0x334155, 0.45, 0.65);
+  const paddleMat = sharedMaterialLibrary.getStandard(0xfacc15, 0.4, 0.15);
+
+  const pontoonGeo = getCachedGeometry('paddle_pontoon', () =>
+    new THREE.BoxGeometry(0.14 * s, 0.09 * s, 0.62 * s)
+  );
+  for (const px of [-0.28 * s, 0.28 * s]) {
+    const pontoon = new THREE.Mesh(pontoonGeo, floatMat);
+    pontoon.position.set(px, 0.045 * s, 0);
+    assembly.add(pontoon);
+  }
+
+  const motorBox = new THREE.Mesh(
+    getCachedGeometry('paddle_motor', () =>
+      new THREE.BoxGeometry(0.24 * s, 0.16 * s, 0.22 * s)
+    ),
+    frameMat
+  );
+  motorBox.position.set(0, 0.11 * s, -0.22 * s);
+  assembly.add(motorBox);
+
+  const rotor = new THREE.Group();
+  rotor.position.set(0, 0.14 * s, 0.08 * s);
+  const axle = new THREE.Mesh(
+    getCachedGeometry('paddle_axle', () => {
+      const g = new THREE.CylinderGeometry(0.03 * s, 0.03 * s, 0.56 * s, 8);
+      g.rotateZ(Math.PI / 2);
+      return g;
+    }),
+    frameMat
+  );
+  rotor.add(axle);
+
+  const bladeGeo = getCachedGeometry('paddle_blade', () =>
+    new THREE.BoxGeometry(0.42 * s, 0.14 * s, 0.025 * s)
+  );
+  for (let b = 0; b < 4; b++) {
+    const blade = new THREE.Mesh(bladeGeo, paddleMat);
+    blade.rotation.x = (b * Math.PI) / 4;
+    rotor.add(blade);
+  }
+
+  assembly.add(rotor);
+  group.add(assembly);
+
+  if (active) {
+    if (!group.userData.paddleWheels) {
+      group.userData.paddleWheels = [];
+    }
+    group.userData.paddleWheels.push(rotor);
+  }
+}
+
+function finalizeStructureGroupShadows(group: THREE.Group, type: TileType): void {
+  if (
+    type === 'river_water' ||
+    type === 'road_alley' ||
+    type === 'road_urban' ||
+    type === 'road_ring' ||
+    type === 'road_highway'
+  ) {
+    return;
+  }
+  group.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.isMesh && !mesh.userData?.isContactShadow) {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+    }
+  });
 }
 
 export interface BridgeNeighborContext {
@@ -1847,10 +1945,25 @@ function buildHighwayTransitionRamp(
   return true;
 }
 
+const BUILDING_BUILD_HELPERS: BuildingBuildHelpers = {
+  getCachedGeometry,
+  getContactShadowMesh,
+  getWarmNightWindowMaterial,
+  getFdiLedMaterial,
+  getRedTileRoofMat,
+  getHighriseFacadeMaterial,
+  getVietnameseFlagMaterial,
+  addRoundedCanopyTree,
+  addBalconyPlanterStrip,
+  addPaddleWheelAerator,
+};
+
+const _scratchArchChildBox = new THREE.Box3();
+
 /**
  * Item 6: Bổ sung chi tiết kiến trúc đô thị theo City Level 1 → 5 (chỉ ở chế độ Tả thực).
- * Dùng bounding box của khối công trình để gắn thiết bị trên mái mà không cần
- * biết chính xác vị trí từng khối con.
+ * Dùng bounding box của khối kiến trúc chính (bỏ qua bóng tiếp xúc và ăng-ten/chóp mái)
+ * để thiết bị trên mái bám sát trần công trình chính.
  */
 function addCityLevelArchitectureDetail(
   group: THREE.Group,
@@ -1872,7 +1985,19 @@ function addCityLevelArchitectureDetail(
   }
 
   group.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(group);
+  const box = new THREE.Box3();
+  group.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.userData?.isContactShadow || mesh.userData?.isRoofAccessory) return;
+    if (!mesh.geometry.boundingBox) {
+      mesh.geometry.computeBoundingBox();
+    }
+    if (mesh.geometry.boundingBox) {
+      _scratchArchChildBox.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+      box.union(_scratchArchChildBox);
+    }
+  });
   if (box.isEmpty()) return;
 
   const topY = box.max.y;
@@ -1892,7 +2017,7 @@ function addCityLevelArchitectureDetail(
       ),
       getMat(0xdbeafe, 0.35, 0.45)
     );
-    tank.position.set(cx + width * 0.28 - inset, topY + 0.14 * s, cz - depth * 0.22);
+    tank.position.set(cx + width * 0.28 - inset, topY + 0.13 * s, cz - depth * 0.22);
     tank.castShadow = true;
     group.add(tank);
   }
@@ -1907,7 +2032,7 @@ function addCityLevelArchitectureDetail(
       const hvac = new THREE.Mesh(hvacGeo, hvacMat);
       hvac.position.set(
         cx - width * 0.24 + i * 0.34 * s,
-        topY + 0.09 * s,
+        topY + 0.08 * s,
         cz + depth * 0.18
       );
       hvac.castShadow = true;
@@ -1923,8 +2048,9 @@ function addCityLevelArchitectureDetail(
       ),
       getMat(0x94a3b8, 0.4, 0.6)
     );
-    mast.position.set(cx - width * 0.26, topY + 0.44 * s, cz - depth * 0.26);
+    mast.position.set(cx - width * 0.26, topY + 0.425 * s, cz - depth * 0.26);
     mast.castShadow = true;
+    mast.userData.isRoofAccessory = true;
     group.add(mast);
 
     const beacon = new THREE.Mesh(
@@ -1933,7 +2059,8 @@ function addCityLevelArchitectureDetail(
       ),
       getMat(0xef4444, 0.3, 0.2, 0xef4444, 0.9)
     );
-    beacon.position.set(cx - width * 0.26, topY + 0.9 * s, cz - depth * 0.26);
+    beacon.position.set(cx - width * 0.26, topY + 0.88 * s, cz - depth * 0.26);
+    beacon.userData.isRoofAccessory = true;
     group.add(beacon);
   }
 
@@ -1945,8 +2072,9 @@ function addCityLevelArchitectureDetail(
       ),
       getMat(0xfacc15, 0.3, 0.55, 0xfacc15, 0.7)
     );
-    spire.position.set(cx + width * 0.26, topY + 0.24 * s, cz + depth * 0.24);
+    spire.position.set(cx + width * 0.26, topY + 0.21 * s, cz + depth * 0.24);
     spire.castShadow = true;
+    spire.userData.isRoofAccessory = true;
     group.add(spire);
   }
 }
@@ -1964,1919 +2092,26 @@ export function buildTileStructureGroup(
   const type = tile.type;
   const s = TILE_WORLD_SIZE / 4.0;
 
-  if (type === 'res_low') {
-    group.add(getContactShadowMesh(1.85 * s));
-    const houseColors = [0xfef08a, 0xbae6fd, 0xfed7aa, 0xe9d5ff];
-    const redRoofMat = getRedTileRoofMat(maxAnisotropy);
-    const pitchedRoofGeo = getCachedGeometry('res_low_pitched_roof', () => {
-      const g = new THREE.ConeGeometry(0.84 * s, 0.44 * s, 4);
-      g.rotateY(Math.PI / 4);
-      return g;
-    });
-
-    for (let i = 0; i < 4; i++) {
-      const hx = (-1.1 + (i % 2) * 1.45) * s;
-      const hz = (-0.85 + Math.floor(i / 2) * 1.65) * s;
-      const hHeight = (1.45 + ((tile.x + tile.z + i) % 3) * 0.45) * s;
-
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.95 * s, hHeight, 1.25 * s),
-        getMat(houseColors[i], 0.78, 0.05)
-      );
-      body.position.set(hx, hHeight / 2, hz);
-      body.castShadow = true;
-      body.receiveShadow = true;
-      group.add(body);
-
-      // Mái ngói đỏ Việt Nam vát 4 chiều cho Nhà Ống
-      const roof = new THREE.Mesh(pitchedRoofGeo, redRoofMat);
-      roof.scale.set(1, 1, 1.22);
-      roof.position.set(hx, hHeight + 0.22 * s, hz);
-      roof.castShadow = true;
-      group.add(roof);
-
-      // Ban công + lan can và mái hiên nhỏ phía trước nhà ống
-      const balcony = new THREE.Mesh(
-        getCachedGeometry('res_low_balcony', () =>
-          new THREE.BoxGeometry(0.76 * s, 0.08 * s, 0.28 * s)
-        ),
-        getMat(0xe2e8f0, 0.55, 0.25)
-      );
-      balcony.position.set(hx, hHeight * 0.58, hz + 0.72 * s);
-      group.add(balcony);
-
-      const awning = new THREE.Mesh(
-        getCachedGeometry('res_low_awning', () =>
-          new THREE.BoxGeometry(0.84 * s, 0.05 * s, 0.32 * s)
-        ),
-        getMat(i % 2 === 0 ? 0x0284c7 : 0x15803d, 0.45, 0.2)
-      );
-      awning.rotation.x = 0.22;
-      awning.position.set(hx, hHeight * 0.35, hz + 0.74 * s);
-      group.add(awning);
-
-      // Cửa sổ phát sáng vàng ấm về đêm ở cả mặt trước, mặt sau và tầng trệt
-      const warmWinMat = getWarmNightWindowMaterial();
-      const winGeo = getCachedGeometry('res_low_win', () =>
-        new THREE.BoxGeometry(0.46 * s, 0.3 * s, 0.05 * s)
-      );
-      const frontUpperWin = new THREE.Mesh(winGeo, warmWinMat);
-      frontUpperWin.position.set(hx, hHeight * 0.74, hz + 0.63 * s);
-      group.add(frontUpperWin);
-
-      const frontLowerWin = new THREE.Mesh(winGeo, warmWinMat);
-      frontLowerWin.position.set(hx, hHeight * 0.24, hz + 0.63 * s);
-      group.add(frontLowerWin);
-
-      const backUpperWin = new THREE.Mesh(winGeo, warmWinMat);
-      backUpperWin.position.set(hx, hHeight * 0.7, hz - 0.63 * s);
-      group.add(backUpperWin);
-
-      const waterTank = new THREE.Mesh(
-        getCachedGeometry('res_low_tank', () =>
-          new THREE.CylinderGeometry(0.13 * s, 0.13 * s, 0.34 * s, 10)
-        ),
-        getMat(0xe2e8f0, 0.18, 0.88)
-      );
-      waterTank.position.set(hx + 0.22 * s, hHeight + 0.28 * s, hz - 0.25 * s);
-      group.add(waterTank);
-    }
-  } else if (type === 'res_mid' || type === 'com_street') {
-    group.add(getContactShadowMesh(1.9 * s));
-    const isShop = type === 'com_street';
-    const colors = isShop
-      ? [0xfde047, 0xfda4af, 0x7dd3fc]
-      : [0xf8fafc, 0xfef3c7, 0xe0f2fe];
-    const redRoofMat = getRedTileRoofMat(maxAnisotropy);
-    const warmWinMat = getWarmNightWindowMaterial();
-    const midWinGeo = getCachedGeometry('res_mid_win', () =>
-      new THREE.BoxGeometry(0.62 * s, 0.34 * s, 0.05 * s)
-    );
-    const shopFrontGeo = getCachedGeometry('res_mid_shopfront', () =>
-      new THREE.BoxGeometry(0.74 * s, 0.48 * s, 0.05 * s)
-    );
-
-    for (let i = 0; i < 3; i++) {
-      const hx = (-1.15 + i * 1.15) * s;
-      const hHeight = (2.1 + ((i + tile.x) % 2) * 0.55) * s;
-
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.98 * s, hHeight, 1.65 * s),
-        getMat(colors[i], 0.72, 0.08)
-      );
-      body.position.set(hx, hHeight / 2, -0.2 * s);
-      body.castShadow = true;
-      body.receiveShadow = true;
-      group.add(body);
-
-      const roof = new THREE.Mesh(
-        new THREE.ConeGeometry(0.8 * s, 0.54 * s, 4),
-        redRoofMat
-      );
-      roof.rotation.y = Math.PI / 4;
-      roof.position.set(hx, hHeight + 0.26 * s, -0.2 * s);
-      roof.castShadow = true;
-      group.add(roof);
-
-      // Cửa kính tầng trệt phát sáng ấm áp về đêm
-      const shopWin = new THREE.Mesh(shopFrontGeo, warmWinMat);
-      shopWin.position.set(hx, 0.36 * s, 0.63 * s);
-      group.add(shopWin);
-
-      // Ban công + cửa sổ phát sáng các tầng
-      for (let fl = 1; fl <= 2; fl++) {
-        const bal = new THREE.Mesh(
-          getCachedGeometry('res_mid_balcony', () =>
-            new THREE.BoxGeometry(0.82 * s, 0.08 * s, 0.32 * s)
-          ),
-          getMat(0xcbd5e1, 0.5, 0.3)
-        );
-        bal.position.set(hx, fl * 0.72 * s + 0.4 * s, 0.72 * s);
-        group.add(bal);
-
-        const flWinFront = new THREE.Mesh(midWinGeo, warmWinMat);
-        flWinFront.position.set(hx, fl * 0.72 * s + 0.62 * s, 0.63 * s);
-        group.add(flWinFront);
-
-        const flWinBack = new THREE.Mesh(midWinGeo, warmWinMat);
-        flWinBack.position.set(hx, fl * 0.72 * s + 0.62 * s, -1.03 * s);
-        group.add(flWinBack);
-      }
-
-      const awning = new THREE.Mesh(
-        new THREE.BoxGeometry(0.96 * s, 0.08 * s, 0.45 * s),
-        getMat(
-          isShop ? 0xdc2626 : 0x0284c7,
-          0.4,
-          0.2,
-          isShop ? 0xf59e0b : 0x000000,
-          isShop ? 0.35 : 0
-        )
-      );
-      awning.rotation.x = 0.18;
-      awning.position.set(hx, 0.75 * s, 0.75 * s);
-      group.add(awning);
-    }
-    if (tile.sidewalkVendors) {
-      addSidewalkVendorStalls(group, s);
-    }
-  } else if (type === 'res_high') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const podium = new THREE.Mesh(
-      new THREE.BoxGeometry(3.3 * s, 0.85 * s, 3.1 * s),
-      getMat(0xcbd5e1, 0.65, 0.2)
-    );
-    podium.position.set(0, 0.425 * s, 0);
-    podium.castShadow = true;
-    podium.receiveShadow = true;
-    group.add(podium);
-
-    const warmWinMat = getWarmNightWindowMaterial();
-    const podiumGlass = new THREE.Mesh(
-      getCachedGeometry('res_high_podium_glass', () =>
-        new THREE.BoxGeometry(2.85 * s, 0.42 * s, 3.16 * s)
-      ),
-      warmWinMat
-    );
-    podiumGlass.position.set(0, 0.42 * s, 0);
-    group.add(podiumGlass);
-
-    const highriseGlassMat = getHighriseFacadeMaterial('res_high', maxAnisotropy);
-
-    for (let t = 0; t < 2; t++) {
-      const tx = (t === 0 ? -0.82 : 0.82) * s;
-      const tz = (t === 0 ? -0.35 : 0.35) * s;
-      const th = (t === 0 ? 4.4 : 3.8) * s;
-
-      const towerCore = new THREE.Mesh(
-        new THREE.BoxGeometry(1.25 * s, th, 1.45 * s),
-        getMat(0xf1f5f9, 0.6, 0.15)
-      );
-      towerCore.position.set(tx, 0.85 * s + th / 2, tz);
-      towerCore.castShadow = true;
-      towerCore.receiveShadow = true;
-      group.add(towerCore);
-
-      const curtainWall = new THREE.Mesh(
-        new THREE.BoxGeometry(1.32 * s, th - 0.22 * s, 1.52 * s),
-        highriseGlassMat
-      );
-      curtainWall.position.set(tx, 0.85 * s + th / 2, tz);
-      group.add(curtainWall);
-
-      const crown = new THREE.Mesh(
-        new THREE.BoxGeometry(1.36 * s, 0.22 * s, 1.54 * s),
-        getMat(0xf59e0b, 0.3, 0.65)
-      );
-      crown.position.set(tx, 0.85 * s + th + 0.11 * s, tz);
-      group.add(crown);
-    }
-  } else if (type === 'com_market') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const redRoofMat = getRedTileRoofMat(maxAnisotropy);
-    const warmWinMat = getWarmNightWindowMaterial();
-    const hall = new THREE.Mesh(
-      new THREE.BoxGeometry(3.1 * s, 1.35 * s, 2.7 * s),
-      getMat(0xfde68a, 0.78, 0.05)
-    );
-    hall.position.set(0, 0.675 * s, 0);
-    hall.castShadow = true;
-    hall.receiveShadow = true;
-    group.add(hall);
-
-    // Dải cửa sổ vòm & sảnh chợ phát sáng vàng ấm về đêm
-    const marketFrontBand = new THREE.Mesh(
-      getCachedGeometry('com_market_win_band', () =>
-        new THREE.BoxGeometry(2.65 * s, 0.48 * s, 2.76 * s)
-      ),
-      warmWinMat
-    );
-    marketFrontBand.position.set(0, 0.66 * s, 0);
-    group.add(marketFrontBand);
-
-    const mainRoof = new THREE.Mesh(
-      new THREE.ConeGeometry(2.38 * s, 0.88 * s, 4),
-      redRoofMat
-    );
-    mainRoof.rotation.y = Math.PI / 4;
-    mainRoof.position.set(0, 1.76 * s, 0);
-    mainRoof.castShadow = true;
-    group.add(mainRoof);
-
-    const clockTower = new THREE.Mesh(
-      new THREE.BoxGeometry(0.85 * s, 1.25 * s, 0.85 * s),
-      getMat(0xfef08a, 0.7, 0.08)
-    );
-    clockTower.position.set(0, 1.9 * s, 1.05 * s);
-    group.add(clockTower);
-
-    const clockFace = new THREE.Mesh(
-      getCachedGeometry('com_market_clock_face', () =>
-        new THREE.CylinderGeometry(0.24 * s, 0.24 * s, 0.9 * s, 12)
-      ),
-      warmWinMat
-    );
-    clockFace.rotation.x = Math.PI / 2;
-    clockFace.position.set(0, 2.08 * s, 1.05 * s);
-    group.add(clockFace);
-
-    const towerRoof = new THREE.Mesh(
-      new THREE.ConeGeometry(0.7 * s, 0.52 * s, 4),
-      redRoofMat
-    );
-    towerRoof.rotation.y = Math.PI / 4;
-    towerRoof.position.set(0, 2.76 * s, 1.05 * s);
-    group.add(towerRoof);
-
-    addSidewalkVendorStalls(group, s);
-  } else if (type === 'com_mall') {
-    group.add(getContactShadowMesh(2.05 * s));
-    const mallGlassMat = getHighriseFacadeMaterial('com_mall', maxAnisotropy);
-    const base = new THREE.Mesh(
-      new THREE.BoxGeometry(3.4 * s, 2.1 * s, 3.0 * s),
-      mallGlassMat
-    );
-    base.position.set(0, 1.05 * s, 0);
-    base.castShadow = true;
-    base.receiveShadow = true;
-    group.add(base);
-
-    const atriumDome = new THREE.Mesh(
-      new THREE.SphereGeometry(
-        1.15 * s,
-        20,
-        12,
-        0,
-        Math.PI * 2,
-        0,
-        Math.PI / 2
-      ),
-      getMat(0x38bdf8, 0.14, 0.75, 0x0ea5e9, 0.25)
-    );
-    atriumDome.position.set(0, 2.1 * s, 0);
-    group.add(atriumDome);
-
-    const neonSign = new THREE.Mesh(
-      new THREE.BoxGeometry(2.4 * s, 0.32 * s, 0.12 * s),
-      getMat(0xf43f5e, 0.2, 0.3, 0xf43f5e, 0.85)
-    );
-    neonSign.position.set(0, 1.75 * s, 1.54 * s);
-    group.add(neonSign);
-  } else if (type === 'com_office') {
-    group.add(getContactShadowMesh(2.1 * s));
-    const officeGlassMat = getHighriseFacadeMaterial('com_office', maxAnisotropy);
-    const podium = new THREE.Mesh(
-      new THREE.BoxGeometry(3.3 * s, 1.1 * s, 3.1 * s),
-      getMat(0x1e293b, 0.3, 0.65)
-    );
-    podium.position.set(0, 0.55 * s, 0);
-    podium.castShadow = true;
-    podium.receiveShadow = true;
-    group.add(podium);
-
-    const mainTower = new THREE.Mesh(
-      new THREE.BoxGeometry(1.95 * s, 5.2 * s, 1.95 * s),
-      officeGlassMat
-    );
-    mainTower.position.set(0, 1.1 * s + 2.6 * s, 0);
-    mainTower.castShadow = true;
-    mainTower.receiveShadow = true;
-    group.add(mainTower);
-
-    const goldFins = new THREE.Mesh(
-      new THREE.BoxGeometry(2.06 * s, 5.0 * s, 0.35 * s),
-      getMat(0xf59e0b, 0.25, 0.78)
-    );
-    goldFins.position.set(0, 1.1 * s + 2.5 * s, 0);
-    group.add(goldFins);
-
-    const spireBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.55 * s, 0.85 * s, 0.65 * s, 8),
-      getMat(0xf8fafc, 0.2, 0.8)
-    );
-    spireBase.position.set(0, 6.62 * s, 0);
-    group.add(spireBase);
-
-    const spire = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03 * s, 0.09 * s, 1.35 * s, 8),
-      getMat(0xfacc15, 0.15, 0.9, 0xf59e0b, 0.8)
-    );
-    spire.position.set(0, 7.55 * s, 0);
-    group.add(spire);
-  } else if (type === 'agr_farm') {
-    const capacityRatio = computeTileCapacityRatio(
+  const handledUrban = buildUrbanResComStructure(
+    group,
+    tile,
+    s,
+    maxAnisotropy,
+    BUILDING_BUILD_HELPERS
+  );
+  const handledCivicInfra =
+    !handledUrban &&
+    buildCivicInfraStructure(
+      group,
       tile,
-      visualCtx.utilityLoadPercent
+      s,
+      maxAnisotropy,
+      visualCtx,
+      BUILDING_BUILD_HELPERS
     );
-    const palette = getRicePaddySeasonPalette(visualCtx.season);
-    const isWaterFarm = tile.elevation === -1;
-    const isUpgraded = Boolean(tile.isUpgraded);
 
-    if (isWaterFarm) {
-      // IE02 Thủy sản trên mặt nước: Cầu gỗ nổi, lồng bè lưới cá, chòi canh và thuyền cá
-      const plankMat = getMat(0x92400e, 0.84, 0.05);
-      const floatMat = getMat(0x0284c7, 0.45, 0.25);
-      const netMat = getMat(0x0f766e, 0.72, 0.15);
-
-      const mainWalkway = new THREE.Mesh(
-        new THREE.BoxGeometry(3.4 * s, 0.1 * s, 0.36 * s),
-        plankMat
-      );
-      mainWalkway.position.set(0, 0.16 * s, 0);
-      mainWalkway.castShadow = true;
-      group.add(mainWalkway);
-
-      const crossWalkway = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32 * s, 0.1 * s, 2.8 * s),
-        plankMat
-      );
-      crossWalkway.position.set(-0.65 * s, 0.16 * s, 0);
-      group.add(crossWalkway);
-
-      const cageOffsets: [number, number][] = isUpgraded
-        ? [
-            [0.65, -0.82],
-            [0.65, 0.82],
-            [-0.95, 0.82],
-            [1.45, -0.82],
-            [1.45, 0.82],
-          ]
-        : [
-            [0.55, -0.78],
-            [0.55, 0.78],
-          ];
-
-      for (const [cx, cz] of cageOffsets) {
-        const frame = new THREE.Mesh(
-          new THREE.BoxGeometry(0.92 * s, 0.12 * s, 0.92 * s),
-          floatMat
-        );
-        frame.position.set(cx * s, 0.15 * s, cz * s);
-        group.add(frame);
-
-        const net = new THREE.Mesh(
-          new THREE.BoxGeometry(0.74 * s, 0.08 * s, 0.74 * s),
-          netMat
-        );
-        net.position.set(cx * s, 0.12 * s, cz * s);
-        group.add(net);
-      }
-
-      // Chòi nổi trông coi lồng bè
-      const shack = new THREE.Mesh(
-        new THREE.BoxGeometry((isUpgraded ? 1.05 : 0.82) * s, 0.68 * s, 0.86 * s),
-        getMat(isUpgraded ? 0xd97706 : 0xa16207, 0.8, 0.06)
-      );
-      shack.position.set(-1.1 * s, 0.48 * s, -0.85 * s);
-      shack.castShadow = true;
-      group.add(shack);
-
-      const shackRoof = new THREE.Mesh(
-        new THREE.BoxGeometry((isUpgraded ? 1.2 : 0.96) * s, 0.14 * s, 1.0 * s),
-        getMat(isUpgraded ? 0x0ea5e9 : 0xca8a04, 0.6, 0.2)
-      );
-      shackRoof.position.set(-1.1 * s, 0.88 * s, -0.85 * s);
-      group.add(shackRoof);
-
-      // Thuyền gỗ neo bên cầu cảng nổi
-      const boatHull = new THREE.Mesh(
-        new THREE.BoxGeometry(0.95 * s, 0.18 * s, 0.36 * s),
-        getMat(0x78350f, 0.75, 0.1)
-      );
-      boatHull.position.set(-1.35 * s, 0.12 * s, 1.15 * s);
-      boatHull.rotation.y = 0.25;
-      group.add(boatHull);
-
-      if (isUpgraded) {
-        // Bồn oxy & đèn hiệu trang trại thủy sản nâng cấp
-        const lantern = new THREE.Mesh(
-          new THREE.SphereGeometry(0.11 * s, 8, 8),
-          getMat(0xfef08a, 0.2, 0.3, 0xf59e0b, 0.9)
-        );
-        lantern.position.set(-1.1 * s, 1.15 * s, -0.85 * s);
-        group.add(lantern);
-      }
-    } else {
-      // 3 ô ruộng lúa bậc màu (chuyển sắc xanh/vàng theo mùa vụ) + bờ đất ngăn ruộng
-      const stripGeo = getCachedGeometry('agr_paddy_strip', () =>
-        new THREE.BoxGeometry(2.35 * s, 0.12 * s, 0.48 * s)
-      );
-      const bundGeo = getCachedGeometry('agr_paddy_bund', () =>
-        new THREE.BoxGeometry(2.42 * s, 0.15 * s, 0.08 * s)
-      );
-      const bundMat = getMat(palette.bundHex, 0.9, 0.04);
-
-      for (let i = 0; i < 3; i++) {
-        const stripY = (0.06 + i * 0.03) * s;
-        const stripZ = (-1.42 + i * 0.56) * s;
-        const strip = new THREE.Mesh(
-          stripGeo,
-          getMat(palette.strips[i], 0.84, 0.03)
-        );
-        strip.position.set(0.58 * s, stripY, stripZ);
-        strip.receiveShadow = true;
-        group.add(strip);
-
-        const bund = new THREE.Mesh(bundGeo, bundMat);
-        bund.position.set(0.58 * s, stripY + 0.015 * s, stripZ + 0.27 * s);
-        group.add(bund);
-      }
-
-      // Ao nuôi thủy sản kèm bờ đất, cầu gỗ và guồng quạt nước oxy
-      const pondRim = new THREE.Mesh(
-        getCachedGeometry('agr_pond_rim', () =>
-          new THREE.BoxGeometry(3.62 * s, 0.14 * s, 1.58 * s)
-        ),
-        bundMat
-      );
-      pondRim.position.set(0, 0.07 * s, 0.92 * s);
-      pondRim.receiveShadow = true;
-      group.add(pondRim);
-
-      const fishPond = new THREE.Mesh(
-        getCachedGeometry('agr_pond_water', () =>
-          new THREE.BoxGeometry(3.32 * s, 0.11 * s, 1.3 * s)
-        ),
-        getMat(palette.waterHex, 0.14, 0.68)
-      );
-      fishPond.position.set(0, 0.11 * s, 0.92 * s);
-      group.add(fishPond);
-
-      const woodenPier = new THREE.Mesh(
-        getCachedGeometry('agr_pond_pier', () =>
-          new THREE.BoxGeometry(0.32 * s, 0.08 * s, 0.72 * s)
-        ),
-        getMat(0x92400e, 0.85, 0.05)
-      );
-      woodenPier.position.set(-0.95 * s, 0.18 * s, 0.52 * s);
-      group.add(woodenPier);
-
-      const aeratorFloat = new THREE.Mesh(
-        getCachedGeometry('agr_pond_aerator', () =>
-          new THREE.CylinderGeometry(0.14 * s, 0.14 * s, 0.08 * s, 10)
-        ),
-        getMat(0xf8fafc, 0.35, 0.25)
-      );
-      aeratorFloat.position.set(0.55 * s, 0.19 * s, 0.95 * s);
-      group.add(aeratorFloat);
-
-      // Kho nông sản + mái lá truyền thống (mở rộng thành Nông trường khi nâng cấp IE02)
-      const hut = new THREE.Mesh(
-        getCachedGeometry('agr_warehouse_body', () =>
-          new THREE.BoxGeometry(1.05 * s, 0.76 * s, 1.05 * s)
-        ),
-        getMat(isUpgraded ? 0xd97706 : 0xa16207, 0.82, 0.08)
-      );
-      hut.position.set(-1.18 * s, 0.38 * s, -0.95 * s);
-      hut.castShadow = true;
-      hut.receiveShadow = true;
-      group.add(hut);
-
-      const thatchRoof = new THREE.Mesh(
-        getCachedGeometry('agr_warehouse_roof', () => {
-          const g = new THREE.ConeGeometry(0.88 * s, 0.52 * s, 4);
-          g.rotateY(Math.PI / 4);
-          return g;
-        }),
-        getMat(isUpgraded ? 0x15803d : 0xca8a04, 0.82, 0.05)
-      );
-      thatchRoof.position.set(-1.18 * s, 1.02 * s, -0.95 * s);
-      thatchRoof.castShadow = true;
-      group.add(thatchRoof);
-
-      if (isUpgraded) {
-        // Silo chứa nông sản + nhà kính hiện đại + máy kéo nông trường IE02
-        const grainSilo = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.28 * s, 0.28 * s, 1.32 * s, 12),
-          getMat(0xe2e8f0, 0.3, 0.7)
-        );
-        grainSilo.position.set(-1.58 * s, 0.66 * s, -1.52 * s);
-        grainSilo.castShadow = true;
-        group.add(grainSilo);
-
-        const greenhouse = new THREE.Mesh(
-          new THREE.BoxGeometry(1.35 * s, 0.44 * s, 0.56 * s),
-          getMat(0xbae6fd, 0.15, 0.6)
-        );
-        greenhouse.position.set(1.05 * s, 0.24 * s, -1.42 * s);
-        group.add(greenhouse);
-
-        const tractor = new THREE.Mesh(
-          new THREE.BoxGeometry(0.45 * s, 0.28 * s, 0.28 * s),
-          getMat(0xef4444, 0.45, 0.3)
-        );
-        tractor.position.set(-0.35 * s, 0.16 * s, -1.35 * s);
-        group.add(tractor);
-      }
-
-      // Các bao tải lúa / thùng hàng nông sản trước kho (ẩn/hiện tỷ lệ theo công suất hoạt động)
-      const visibleCargoCount =
-        capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 6));
-      const sackGeo = getCachedGeometry('agr_rice_sack', () =>
-        new THREE.BoxGeometry(0.26 * s, 0.18 * s, 0.32 * s)
-      );
-      const crateGeo = getCachedGeometry('agr_wood_crate', () =>
-        new THREE.BoxGeometry(0.24 * s, 0.24 * s, 0.24 * s)
-      );
-      const cargoSlots: {
-        x: number;
-        y: number;
-        z: number;
-        isCrate: boolean;
-        color: number;
-      }[] = [
-        { x: -1.46 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xe7e5e4 },
-        { x: -1.16 * s, y: 0.09 * s, z: -0.18 * s, isCrate: false, color: 0xd6d3d1 },
-        { x: -0.84 * s, y: 0.12 * s, z: -0.18 * s, isCrate: true, color: 0xd97706 },
-        { x: -1.32 * s, y: 0.26 * s, z: -0.2 * s, isCrate: false, color: 0xfef3c7 },
-        { x: -0.84 * s, y: 0.36 * s, z: -0.18 * s, isCrate: true, color: 0xb45309 },
-        { x: -1.52 * s, y: 0.12 * s, z: 0.12 * s, isCrate: true, color: 0xd97706 },
-      ];
-      for (let i = 0; i < visibleCargoCount; i++) {
-        const slot = cargoSlots[i];
-        const item = new THREE.Mesh(
-          slot.isCrate ? crateGeo : sackGeo,
-          getMat(slot.color, 0.85, 0.04)
-        );
-        item.position.set(slot.x, slot.y, slot.z);
-        item.castShadow = true;
-        group.add(item);
-      }
-    }
-  } else if (type === 'ind_factory') {
-    group.add(getContactShadowMesh(2.05 * s));
-    const factoryState = computeFactoryVisualState(
-      tile,
-      visualCtx.utilityLoadPercent
-    );
-
-    // Sân bê tông công nghiệp
-    const yardPad = new THREE.Mesh(
-      getCachedGeometry('factory_yard_pad', () =>
-        new THREE.BoxGeometry(3.75 * s, 0.08 * s, 3.75 * s)
-      ),
-      getMat(0x64748b, 0.88, 0.1)
-    );
-    yardPad.position.set(0, 0.04 * s, 0);
-    yardPad.receiveShadow = true;
-    group.add(yardPad);
-
-    // Nhà xưởng chính phía sau
-    const hall = new THREE.Mesh(
-      getCachedGeometry('factory_main_hall', () =>
-        new THREE.BoxGeometry(2.65 * s, 1.48 * s, 1.85 * s)
-      ),
-      getMat(0x94a3b8, 0.62, 0.35)
-    );
-    hall.position.set(-0.32 * s, 0.82 * s, -0.45 * s);
-    hall.castShadow = true;
-    hall.receiveShadow = true;
-    group.add(hall);
-
-    // Mái răng cưa nhà xưởng (Sawtooth roof ridges)
-    for (let r = 0; r < 3; r++) {
-      const ridge = new THREE.Mesh(
-        getCachedGeometry('factory_ridge', () =>
-          new THREE.ConeGeometry(0.5 * s, 0.4 * s, 4)
-        ),
-        getMat(0x475569, 0.48, 0.48)
-      );
-      ridge.rotation.y = Math.PI / 4;
-      ridge.scale.set(1.4, 1, 0.82);
-      ridge.position.set((-1.05 + r * 0.72) * s, 1.72 * s, -0.45 * s);
-      group.add(ridge);
-    }
-
-    // 2 Ống khói công nghiệp cao kèm vòng cảnh báo đỏ-trắng & lưu tọa độ đỉnh cho hệ thống hạt khói
-    const stackGeo = getCachedGeometry('factory_tall_stack', () =>
-      new THREE.CylinderGeometry(0.18 * s, 0.29 * s, 3.45 * s, 12)
-    );
-    const bandGeo = getCachedGeometry('factory_stack_band', () =>
-      new THREE.CylinderGeometry(0.2 * s, 0.22 * s, 0.26 * s, 12)
-    );
-    const whiteBandGeo = getCachedGeometry('factory_stack_white_band', () =>
-      new THREE.CylinderGeometry(0.22 * s, 0.24 * s, 0.22 * s, 12)
-    );
-    const smokeLocalPositions: { x: number; y: number; z: number }[] = [];
-    for (let i = 0; i < 2; i++) {
-      const sx = (-1.1 + i * 0.74) * s;
-      const sz = -1.32 * s;
-      const stack = new THREE.Mesh(stackGeo, getMat(0x475569, 0.55, 0.45));
-      stack.position.set(sx, 1.76 * s, sz);
-      stack.castShadow = true;
-      group.add(stack);
-
-      const bandRed = new THREE.Mesh(
-        bandGeo,
-        getMat(0xef4444, 0.4, 0.2, 0xef4444, 0.25)
-      );
-      bandRed.position.set(sx, 3.1 * s, sz);
-      group.add(bandRed);
-
-      const bandWhite = new THREE.Mesh(
-        whiteBandGeo,
-        getMat(0xf8fafc, 0.45, 0.15)
-      );
-      bandWhite.position.set(sx, 2.84 * s, sz);
-      group.add(bandWhite);
-
-      smokeLocalPositions.push({ x: sx, y: 3.55 * s, z: sz });
-    }
-    group.userData.smokeLocalPositions = smokeLocalPositions;
-    group.userData.smokeEnabled = factoryState.smokeEnabled;
-    group.userData.factoryBeaconStatus = factoryState.beaconStatus;
-
-    // Bồn chứa hóa chất / nhiên liệu hình trụ nằm ngang + đường ống nối
-    const tankCyl = new THREE.Mesh(
-      getCachedGeometry('factory_horiz_tank', () => {
-        const g = new THREE.CylinderGeometry(0.32 * s, 0.32 * s, 1.3 * s, 12);
-        g.rotateX(Math.PI / 2);
-        return g;
-      }),
-      getMat(0xcbd5e1, 0.28, 0.78)
-    );
-    tankCyl.position.set(1.32 * s, 0.48 * s, -0.52 * s);
-    tankCyl.castShadow = true;
-    group.add(tankCyl);
-
-    const pipe = new THREE.Mesh(
-      getCachedGeometry('factory_pipe', () =>
-        new THREE.CylinderGeometry(0.055 * s, 0.055 * s, 0.78 * s, 8)
-      ),
-      getMat(0xf59e0b, 0.35, 0.7)
-    );
-    pipe.rotation.z = Math.PI / 2;
-    pipe.position.set(0.95 * s, 0.72 * s, -0.52 * s);
-    group.add(pipe);
-
-    // Cần trục giàn ngoài sân (Outdoor Gantry Crane)
-    const craneMat = getMat(0xf59e0b, 0.38, 0.55);
-    const craneLegGeo = getCachedGeometry('factory_crane_leg', () =>
-      new THREE.BoxGeometry(0.1 * s, 1.35 * s, 0.1 * s)
-    );
-    const craneLegOffsets: [number, number][] = [
-      [-0.38, 0.78],
-      [-0.38, 1.56],
-      [1.48, 0.78],
-      [1.48, 1.56],
-    ];
-    for (const [lx, lz] of craneLegOffsets) {
-      const leg = new THREE.Mesh(craneLegGeo, craneMat);
-      leg.position.set(lx * s, 0.75 * s, lz * s);
-      leg.castShadow = true;
-      group.add(leg);
-    }
-    const craneBeam = new THREE.Mesh(
-      getCachedGeometry('factory_crane_beam', () =>
-        new THREE.BoxGeometry(2.05 * s, 0.14 * s, 0.9 * s)
-      ),
-      craneMat
-    );
-    craneBeam.position.set(0.55 * s, 1.45 * s, 1.17 * s);
-    craneBeam.castShadow = true;
-    group.add(craneBeam);
-
-    const craneTrolley = new THREE.Mesh(
-      getCachedGeometry('factory_crane_trolley', () =>
-        new THREE.BoxGeometry(0.36 * s, 0.16 * s, 0.38 * s)
-      ),
-      getMat(0x334155, 0.4, 0.6)
-    );
-    craneTrolley.position.set(0.52 * s, 1.31 * s, 1.17 * s);
-    group.add(craneTrolley);
-
-    // Bãi Container ngoài sân (ẩn/hiện tỷ lệ theo công suất hoạt động)
-    const visibleContainerCount =
-      factoryState.capacityRatio <= 0
-        ? 0
-        : Math.max(1, Math.round(factoryState.capacityRatio * 6));
-    const containerGeo = getCachedGeometry('factory_container', () =>
-      new THREE.BoxGeometry(0.76 * s, 0.34 * s, 0.34 * s)
-    );
-    const containerSlots: { x: number; y: number; z: number; color: number }[] = [
-      { x: 0.16 * s, y: 0.25 * s, z: 0.96 * s, color: 0x0284c7 },
-      { x: 1.0 * s, y: 0.25 * s, z: 0.96 * s, color: 0xdc2626 },
-      { x: 0.16 * s, y: 0.25 * s, z: 1.38 * s, color: 0x16a34a },
-      { x: 1.0 * s, y: 0.25 * s, z: 1.38 * s, color: 0xea580c },
-      { x: 0.16 * s, y: 0.6 * s, z: 0.96 * s, color: 0x2563eb },
-      { x: 1.0 * s, y: 0.6 * s, z: 1.38 * s, color: 0xf59e0b },
-    ];
-    for (let i = 0; i < visibleContainerCount; i++) {
-      const slot = containerSlots[i];
-      const box = new THREE.Mesh(containerGeo, getMat(slot.color, 0.52, 0.32));
-      box.position.set(slot.x, slot.y, slot.z);
-      box.castShadow = true;
-      group.add(box);
-    }
-
-    // Cổng xưởng & Đèn báo trạng thái hoạt động (Xanh = chạy tốt, Vàng = thiếu nhân sự / quá tải nhẹ, Đỏ = đình trệ / quá tải nặng)
-    const gatePillarGeo = getCachedGeometry('factory_gate_pillar', () =>
-      new THREE.BoxGeometry(0.14 * s, 1.05 * s, 0.14 * s)
-    );
-    const gateMat = getMat(0x334155, 0.45, 0.55);
-    const leftGatePost = new THREE.Mesh(gatePillarGeo, gateMat);
-    leftGatePost.position.set(-1.52 * s, 0.58 * s, 1.48 * s);
-    group.add(leftGatePost);
-
-    const rightGatePost = new THREE.Mesh(gatePillarGeo, gateMat);
-    rightGatePost.position.set(-0.82 * s, 0.58 * s, 1.48 * s);
-    group.add(rightGatePost);
-
-    const gateLintel = new THREE.Mesh(
-      getCachedGeometry('factory_gate_lintel', () =>
-        new THREE.BoxGeometry(0.92 * s, 0.14 * s, 0.18 * s)
-      ),
-      gateMat
-    );
-    gateLintel.position.set(-1.17 * s, 1.12 * s, 1.48 * s);
-    group.add(gateLintel);
-
-    const beaconHex =
-      factoryState.beaconStatus === 'green'
-        ? 0x22c55e
-        : factoryState.beaconStatus === 'amber'
-        ? 0xf59e0b
-        : 0xef4444;
-    const beaconLamp = new THREE.Mesh(
-      getCachedGeometry('factory_status_beacon', () =>
-        new THREE.SphereGeometry(0.19 * s, 12, 10)
-      ),
-      getMat(beaconHex, 0.15, 0.1, beaconHex, 2.6)
-    );
-    beaconLamp.position.set(-1.17 * s, 1.36 * s, 1.48 * s);
-    group.add(beaconLamp);
-  } else if (type === 'ind_food') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const capacityRatio = computeTileCapacityRatio(
-      tile,
-      visualCtx.utilityLoadPercent
-    );
-
-    // Sân bãi sạch tiêu chuẩn chế biến thực phẩm
-    const cleanApron = new THREE.Mesh(
-      getCachedGeometry('food_clean_apron', () =>
-        new THREE.BoxGeometry(3.7 * s, 0.08 * s, 3.7 * s)
-      ),
-      getMat(0xe2e8f0, 0.78, 0.08)
-    );
-    cleanApron.position.set(0, 0.04 * s, 0);
-    cleanApron.receiveShadow = true;
-    group.add(cleanApron);
-
-    // Nhà xưởng mái vòm sạch (Clean vaulted-roof processing hall)
-    const foodHall = new THREE.Mesh(
-      getCachedGeometry('food_hall_base', () =>
-        new THREE.BoxGeometry(2.38 * s, 1.15 * s, 2.08 * s)
-      ),
-      getMat(0xf8fafc, 0.38, 0.18)
-    );
-    foodHall.position.set(-0.46 * s, 0.65 * s, -0.35 * s);
-    foodHall.castShadow = true;
-    foodHall.receiveShadow = true;
-    group.add(foodHall);
-
-    // Mái vòm bán trụ sạch bóng kèm gân vòm & giếng trời xanh dịu
-    const vaultedRoof = new THREE.Mesh(
-      getCachedGeometry('food_vaulted_roof_v2', () => {
-        const g = new THREE.CylinderGeometry(
-          1.02 * s,
-          1.02 * s,
-          2.4 * s,
-          16,
-          1,
-          false,
-          0,
-          Math.PI
-        );
-        g.rotateZ(Math.PI / 2);
-        return g;
-      }),
-      getMat(0xdbeafe, 0.24, 0.45)
-    );
-    vaultedRoof.scale.set(1, 0.56, 1);
-    vaultedRoof.position.set(-0.46 * s, 1.22 * s, -0.35 * s);
-    vaultedRoof.castShadow = true;
-    group.add(vaultedRoof);
-
-    // Gân vòm xanh ngọc tạo hình khối mái vòm sắc nét từ góc nhìn Isometric
-    const archRibGeo = getCachedGeometry('food_arch_rib', () => {
-      const g = new THREE.CylinderGeometry(
-        1.06 * s,
-        1.06 * s,
-        0.1 * s,
-        16,
-        1,
-        false,
-        0,
-        Math.PI
-      );
-      g.rotateZ(Math.PI / 2);
-      return g;
-    });
-    const archRibMat = getMat(0x16a34a, 0.32, 0.35);
-    for (let r = 0; r < 3; r++) {
-      const rib = new THREE.Mesh(archRibGeo, archRibMat);
-      rib.scale.set(1, 0.57, 1);
-      rib.position.set((-1.32 + r * 0.86) * s, 1.22 * s, -0.35 * s);
-      group.add(rib);
-    }
-
-    const hygienicTrim = new THREE.Mesh(
-      getCachedGeometry('food_hygienic_trim', () =>
-        new THREE.BoxGeometry(2.44 * s, 0.14 * s, 2.14 * s)
-      ),
-      getMat(0x16a34a, 0.35, 0.25)
-    );
-    hygienicTrim.position.set(-0.46 * s, 1.2 * s, -0.35 * s);
-    group.add(hygienicTrim);
-
-    // Ống thông hơi inox trên mái nhà xưởng
-    const steamStack = new THREE.Mesh(
-      getCachedGeometry('ind_food_stack', () =>
-        new THREE.CylinderGeometry(0.12 * s, 0.16 * s, 0.95 * s, 10)
-      ),
-      getMat(0xe2e8f0, 0.18, 0.88)
-    );
-    steamStack.position.set(-1.05 * s, 2.04 * s, -0.82 * s);
-    steamStack.castShadow = true;
-    group.add(steamStack);
-
-    // 3 Bồn Silo Inox sáng bóng + cầu ống dẫn nguyên liệu trên cao
-    const siloBodyGeo = getCachedGeometry('food_silo_body', () =>
-      new THREE.CylinderGeometry(0.36 * s, 0.36 * s, 2.08 * s, 14)
-    );
-    const siloDomeGeo = getCachedGeometry('food_silo_dome', () =>
-      new THREE.SphereGeometry(
-        0.36 * s,
-        12,
-        8,
-        0,
-        Math.PI * 2,
-        0,
-        Math.PI / 2
-      )
-    );
-    for (let i = 0; i < 3; i++) {
-      const sz = (-1.12 + i * 0.8) * s;
-      const silo = new THREE.Mesh(siloBodyGeo, getMat(0xe2e8f0, 0.16, 0.9));
-      silo.position.set(1.25 * s, 1.12 * s, sz);
-      silo.castShadow = true;
-      group.add(silo);
-
-      const siloDome = new THREE.Mesh(
-        siloDomeGeo,
-        getMat(0x22c55e, 0.28, 0.55)
-      );
-      siloDome.position.set(1.25 * s, 2.16 * s, sz);
-      group.add(siloDome);
-    }
-
-    const overheadBridge = new THREE.Mesh(
-      getCachedGeometry('ind_food_bridge', () =>
-        new THREE.BoxGeometry(0.85 * s, 0.14 * s, 0.24 * s)
-      ),
-      getMat(0x94a3b8, 0.28, 0.8)
-    );
-    overheadBridge.position.set(0.75 * s, 1.72 * s, -0.35 * s);
-    group.add(overheadBridge);
-
-    // Dãy thùng carton hàng hóa xếp trên pallet ở sân bãi phía trước (ẩn/hiện tỷ lệ theo công suất)
-    const visiblePalletCount =
-      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 6));
-    const palletGeo = getCachedGeometry('food_pallet', () =>
-      new THREE.BoxGeometry(0.48 * s, 0.06 * s, 0.44 * s)
-    );
-    const cartonGeo = getCachedGeometry('food_carton_box', () =>
-      new THREE.BoxGeometry(0.4 * s, 0.3 * s, 0.36 * s)
-    );
-    const cartonTopGeo = getCachedGeometry('food_carton_top', () =>
-      new THREE.BoxGeometry(0.3 * s, 0.22 * s, 0.28 * s)
-    );
-    const palletMat = getMat(0x92400e, 0.88, 0.05);
-    const cartonColors = [0xd97706, 0xc28f57, 0xf59e0b, 0xb45309, 0xd97706, 0xc28f57];
-
-    for (let i = 0; i < visiblePalletCount; i++) {
-      const col = i % 3;
-      const row = Math.floor(i / 3);
-      const px = (-1.18 + col * 0.64) * s;
-      const pz = (0.98 + row * 0.54) * s;
-
-      const pallet = new THREE.Mesh(palletGeo, palletMat);
-      pallet.position.set(px, 0.11 * s, pz);
-      group.add(pallet);
-
-      const carton = new THREE.Mesh(
-        cartonGeo,
-        getMat(cartonColors[i % cartonColors.length], 0.82, 0.04)
-      );
-      carton.position.set(px, 0.29 * s, pz);
-      carton.castShadow = true;
-      group.add(carton);
-
-      if (i % 2 === 0) {
-        const topBox = new THREE.Mesh(
-          cartonTopGeo,
-          getMat(0xfde68a, 0.78, 0.04)
-        );
-        topBox.position.set(px, 0.55 * s, pz);
-        group.add(topBox);
-      }
-    }
-  } else if (type === 'ind_fdi') {
-    group.add(getContactShadowMesh(2.1 * s));
-    const capacityRatio = computeTileCapacityRatio(
-      tile,
-      visualCtx.utilityLoadPercent
-    );
-    const fdiLedMat = getFdiLedMaterial();
-
-    // Khuôn viên công nghệ cao lát đá tối màu
-    const campusPad = new THREE.Mesh(
-      getCachedGeometry('fdi_campus_pad', () =>
-        new THREE.BoxGeometry(3.8 * s, 0.08 * s, 3.8 * s)
-      ),
-      getMat(0x334155, 0.65, 0.25)
-    );
-    campusPad.position.set(0, 0.04 * s, 0);
-    campusPad.receiveShadow = true;
-    group.add(campusPad);
-
-    // Khối nhà chính kiến trúc kính xanh hiện đại
-    const cleanroom = new THREE.Mesh(
-      getCachedGeometry('fdi_cleanroom_body', () =>
-        new THREE.BoxGeometry(2.45 * s, 1.62 * s, 1.98 * s)
-      ),
-      getMat(0xf8fafc, 0.25, 0.45)
-    );
-    cleanroom.position.set(-0.48 * s, 0.89 * s, -0.45 * s);
-    cleanroom.castShadow = true;
-    cleanroom.receiveShadow = true;
-    group.add(cleanroom);
-
-    // Vỏ kính xanh phản quang bao quanh khối chính
-    const blueGlassWrap = new THREE.Mesh(
-      getCachedGeometry('fdi_glass_wrap', () =>
-        new THREE.BoxGeometry(2.52 * s, 0.96 * s, 2.04 * s)
-      ),
-      getMat(0x0284c7, 0.1, 0.92, 0x0369a1, 0.28)
-    );
-    blueGlassWrap.position.set(-0.48 * s, 0.96 * s, -0.45 * s);
-    group.add(blueGlassWrap);
-
-    // Dải đèn LED phát sáng ban đêm viền mái khối chính & mặt tiền
-    const ledRoofBand = new THREE.Mesh(
-      getCachedGeometry('fdi_led_roof_band', () =>
-        new THREE.BoxGeometry(2.56 * s, 0.09 * s, 2.08 * s)
-      ),
-      fdiLedMat
-    );
-    ledRoofBand.position.set(-0.48 * s, 1.66 * s, -0.45 * s);
-    group.add(ledRoofBand);
-
-    const ledVerticalGeo = getCachedGeometry('fdi_led_vertical', () =>
-      new THREE.BoxGeometry(0.07 * s, 1.48 * s, 0.06 * s)
-    );
-    for (let v = 0; v < 2; v++) {
-      const strip = new THREE.Mesh(ledVerticalGeo, fdiLedMat);
-      strip.position.set((-1.52 + v * 2.08) * s, 0.88 * s, 0.56 * s);
-      group.add(strip);
-    }
-
-    // Tháp R&D hình trụ kính hiện đại + vòng đèn LED trên đỉnh
-    const rdTower = new THREE.Mesh(
-      getCachedGeometry('fdi_rd_tower', () =>
-        new THREE.CylinderGeometry(0.62 * s, 0.72 * s, 2.95 * s, 16)
-      ),
-      getHighriseFacadeMaterial('com_office', maxAnisotropy)
-    );
-    rdTower.position.set(1.02 * s, 1.54 * s, -0.78 * s);
-    rdTower.castShadow = true;
-    group.add(rdTower);
-
-    const towerLedCrown = new THREE.Mesh(
-      getCachedGeometry('fdi_tower_led_crown', () =>
-        new THREE.CylinderGeometry(0.65 * s, 0.65 * s, 0.1 * s, 16)
-      ),
-      fdiLedMat
-    );
-    towerLedCrown.position.set(1.02 * s, 2.98 * s, -0.78 * s);
-    group.add(towerLedCrown);
-
-    // Dàn pin năng lượng mặt trời trên mái
-    const solarArray = new THREE.Mesh(
-      getCachedGeometry('fdi_solar_array', () =>
-        new THREE.BoxGeometry(1.65 * s, 0.08 * s, 1.38 * s)
-      ),
-      getMat(0x1e3a8a, 0.18, 0.84)
-    );
-    solarArray.position.set(-0.52 * s, 1.76 * s, -0.45 * s);
-    group.add(solarArray);
-
-    // Bãi đỗ ô tô kỹ sư phía trước bên trái (vạch kẻ + xe ô tô đỗ)
-    const parkingLot = new THREE.Mesh(
-      getCachedGeometry('fdi_parking_pad', () =>
-        new THREE.BoxGeometry(1.85 * s, 0.03 * s, 0.96 * s)
-      ),
-      getMat(0x1e293b, 0.82, 0.1)
-    );
-    parkingLot.position.set(-0.82 * s, 0.095 * s, 1.24 * s);
-    group.add(parkingLot);
-
-    const visibleCars =
-      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 4));
-    const carBodyGeo = getCachedGeometry('fdi_parked_car_body', () =>
-      new THREE.BoxGeometry(0.24 * s, 0.13 * s, 0.44 * s)
-    );
-    const carCabinGeo = getCachedGeometry('fdi_parked_car_cabin', () =>
-      new THREE.BoxGeometry(0.2 * s, 0.1 * s, 0.24 * s)
-    );
-    const carColors = [0xf8fafc, 0x38bdf8, 0x94a3b8, 0xef4444];
-    for (let c = 0; c < visibleCars; c++) {
-      const cx = (-1.45 + c * 0.42) * s;
-      const cz = 1.24 * s;
-      const carBody = new THREE.Mesh(
-        carBodyGeo,
-        getMat(carColors[c % carColors.length], 0.28, 0.65)
-      );
-      carBody.position.set(cx, 0.18 * s, cz);
-      carBody.castShadow = true;
-      group.add(carBody);
-
-      const carCabin = new THREE.Mesh(
-        carCabinGeo,
-        getMat(0x0f172a, 0.15, 0.85)
-      );
-      carCabin.position.set(cx, 0.28 * s, cz - 0.02 * s);
-      group.add(carCabin);
-    }
-
-    // Bãi Container xuất khẩu công nghệ cao phía trước bên phải (ẩn/hiện theo công suất)
-    const visibleExportContainers =
-      capacityRatio <= 0 ? 0 : Math.max(1, Math.round(capacityRatio * 5));
-    const exportContGeo = getCachedGeometry('fdi_export_container', () =>
-      new THREE.BoxGeometry(0.68 * s, 0.32 * s, 0.32 * s)
-    );
-    const exportSlots: { x: number; y: number; z: number; color: number }[] = [
-      { x: 0.72 * s, y: 0.24 * s, z: 0.92 * s, color: 0x0284c7 },
-      { x: 1.46 * s, y: 0.24 * s, z: 0.92 * s, color: 0xf8fafc },
-      { x: 0.72 * s, y: 0.24 * s, z: 1.36 * s, color: 0x0ea5e9 },
-      { x: 1.46 * s, y: 0.24 * s, z: 1.36 * s, color: 0x14b8a6 },
-      { x: 1.08 * s, y: 0.57 * s, z: 1.14 * s, color: 0x0369a1 },
-    ];
-    for (let i = 0; i < visibleExportContainers; i++) {
-      const slot = exportSlots[i];
-      const box = new THREE.Mesh(
-        exportContGeo,
-        getMat(slot.color, 0.32, 0.48)
-      );
-      box.position.set(slot.x, slot.y, slot.z);
-      box.castShadow = true;
-      group.add(box);
-    }
-  } else if (type === 'pub_admin') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const redRoofMat = getRedTileRoofMat(maxAnisotropy);
-    const mainBlock = new THREE.Mesh(
-      new THREE.BoxGeometry(3.2 * s, 1.6 * s, 2.0 * s),
-      getMat(0xfef08a, 0.72, 0.08)
-    );
-    mainBlock.position.set(0, 0.8 * s, -0.3 * s);
-    mainBlock.castShadow = true;
-    mainBlock.receiveShadow = true;
-    group.add(mainBlock);
-
-    const redRoof = new THREE.Mesh(
-      new THREE.ConeGeometry(2.22 * s, 0.78 * s, 4),
-      redRoofMat
-    );
-    redRoof.rotation.y = Math.PI / 4;
-    redRoof.position.set(0, 1.96 * s, -0.3 * s);
-    redRoof.castShadow = true;
-    group.add(redRoof);
-
-    const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04 * s, 0.06 * s, 2.8 * s, 8),
-      getMat(0xe2e8f0, 0.2, 0.85)
-    );
-    pole.position.set(0, 1.4 * s, 1.35 * s);
-    group.add(pole);
-
-    const flag = new THREE.Mesh(
-      new THREE.BoxGeometry(0.65 * s, 0.42 * s, 0.04 * s),
-      getMat(0xef4444, 0.4, 0.1, 0xdc2626, 0.35)
-    );
-    flag.position.set(0.32 * s, 2.55 * s, 1.35 * s);
-    group.add(flag);
-  } else if (type === 'pub_edu_med' || type === 'pub_hospital') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const wingA = new THREE.Mesh(
-      new THREE.BoxGeometry(3.1 * s, 2.2 * s, 1.3 * s),
-      getMat(0xf8fafc, 0.55, 0.15)
-    );
-    wingA.position.set(0, 1.1 * s, -0.3 * s);
-    wingA.castShadow = true;
-    group.add(wingA);
-
-    const wingB = new THREE.Mesh(
-      new THREE.BoxGeometry(1.4 * s, 2.5 * s, 2.8 * s),
-      getMat(0xe0f2fe, 0.45, 0.25)
-    );
-    wingB.position.set(0, 1.25 * s, 0);
-    wingB.castShadow = true;
-    group.add(wingB);
-
-    const crossH = new THREE.Mesh(
-      new THREE.BoxGeometry(0.75 * s, 0.24 * s, 0.2 * s),
-      getMat(0xef4444, 0.3, 0.2, 0xef4444, 0.65)
-    );
-    crossH.position.set(0, 2.75 * s, 0.8 * s);
-    group.add(crossH);
-
-    const crossV = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24 * s, 0.75 * s, 0.2 * s),
-      getMat(0xef4444, 0.3, 0.2, 0xef4444, 0.65)
-    );
-    crossV.position.set(0, 2.75 * s, 0.8 * s);
-    group.add(crossV);
-  } else if (type === 'priv_hospital') {
-    group.add(getContactShadowMesh(2.1 * s));
-    const podium = new THREE.Mesh(
-      new THREE.BoxGeometry(3.2 * s, 1.1 * s, 2.6 * s),
-      getMat(0xf1f5f9, 0.35, 0.35)
-    );
-    podium.position.set(0, 0.55 * s, 0);
-    podium.castShadow = true;
-    group.add(podium);
-
-    const glassTower = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.15 * s, 1.25 * s, 3.2 * s, 12),
-      getHighriseFacadeMaterial('com_mall', maxAnisotropy)
-    );
-    glassTower.position.set(0, 1.95 * s, -0.15 * s);
-    glassTower.castShadow = true;
-    group.add(glassTower);
-
-    const helipad = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.95 * s, 0.95 * s, 0.1 * s, 16),
-      getMat(0x10b981, 0.4, 0.3, 0x10b981, 0.45)
-    );
-    helipad.position.set(0, 3.6 * s, -0.15 * s);
-    group.add(helipad);
-
-    const crossH = new THREE.Mesh(
-      new THREE.BoxGeometry(0.75 * s, 0.22 * s, 0.2 * s),
-      getMat(0x10b981, 0.2, 0.3, 0x10b981, 0.65)
-    );
-    crossH.position.set(0, 3.95 * s, 0.65 * s);
-    group.add(crossH);
-
-    const crossV = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22 * s, 0.75 * s, 0.2 * s),
-      getMat(0x10b981, 0.2, 0.3, 0x10b981, 0.65)
-    );
-    crossV.position.set(0, 3.95 * s, 0.65 * s);
-    group.add(crossV);
-  } else if (type === 'pub_school') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const redRoofMat = getRedTileRoofMat(maxAnisotropy);
-    const mainHall = new THREE.Mesh(
-      new THREE.BoxGeometry(3.2 * s, 1.55 * s, 1.2 * s),
-      getMat(0xfde047, 0.7, 0.08)
-    );
-    mainHall.position.set(0, 0.775 * s, -0.75 * s);
-    mainHall.castShadow = true;
-    group.add(mainHall);
-
-    // Mái ngói đỏ Việt Nam vát nghiêng cho trường học công lập
-    const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(2.3 * s, 0.58 * s, 4),
-      redRoofMat
-    );
-    roof.rotation.y = Math.PI / 4;
-    roof.scale.set(1.05, 1, 0.48);
-    roof.position.set(0, 1.82 * s, -0.75 * s);
-    roof.castShadow = true;
-    group.add(roof);
-
-    for (const side of [-1, 1]) {
-      const sideWing = new THREE.Mesh(
-        new THREE.BoxGeometry(0.95 * s, 1.35 * s, 1.8 * s),
-        getMat(0xfef08a, 0.7, 0.08)
-      );
-      sideWing.position.set(side * 1.12 * s, 0.675 * s, 0.35 * s);
-      sideWing.castShadow = true;
-      group.add(sideWing);
-
-      const wingRoof = new THREE.Mesh(
-        new THREE.BoxGeometry(1.04 * s, 0.18 * s, 1.88 * s),
-        redRoofMat
-      );
-      wingRoof.position.set(side * 1.12 * s, 1.42 * s, 0.35 * s);
-      group.add(wingRoof);
-    }
-
-    const flagPole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04 * s, 0.05 * s, 2.2 * s, 8),
-      getMat(0xe2e8f0, 0.25, 0.8)
-    );
-    flagPole.position.set(0, 1.1 * s, 0.55 * s);
-    group.add(flagPole);
-  } else if (type === 'priv_school') {
-    group.add(getContactShadowMesh(2.1 * s));
-    const campusBase = new THREE.Mesh(
-      new THREE.BoxGeometry(3.3 * s, 1.3 * s, 2.5 * s),
-      getMat(0xf8fafc, 0.35, 0.35)
-    );
-    campusBase.position.set(0, 0.65 * s, -0.2 * s);
-    campusBase.castShadow = true;
-    group.add(campusBase);
-
-    const atrium = new THREE.Mesh(
-      new THREE.BoxGeometry(2.1 * s, 2.35 * s, 1.6 * s),
-      getHighriseFacadeMaterial('com_mall', maxAnisotropy)
-    );
-    atrium.position.set(-0.35 * s, 1.45 * s, -0.25 * s);
-    atrium.castShadow = true;
-    group.add(atrium);
-
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.72 * s, 14, 12),
-      getMat(0xf59e0b, 0.25, 0.65, 0xd97706, 0.35)
-    );
-    dome.position.set(0.85 * s, 1.65 * s, 0.35 * s);
-    group.add(dome);
-  } else if (type === 'pub_security') {
-    group.add(getContactShadowMesh(1.9 * s));
-    const station = new THREE.Mesh(
-      new THREE.BoxGeometry(2.8 * s, 1.4 * s, 2.2 * s),
-      getMat(0xfef3c7, 0.65, 0.15)
-    );
-    station.position.set(0, 0.7 * s, 0);
-    station.castShadow = true;
-    group.add(station);
-
-    const watchTower = new THREE.Mesh(
-      new THREE.BoxGeometry(0.85 * s, 2.8 * s, 0.85 * s),
-      getMat(0xdc2626, 0.45, 0.25)
-    );
-    watchTower.position.set(0.85 * s, 1.4 * s, -0.45 * s);
-    watchTower.castShadow = true;
-    group.add(watchTower);
-  } else if (type === 'park') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const lawn = new THREE.Mesh(
-      getCachedGeometry('park_lawn_pad', () =>
-        new THREE.BoxGeometry(3.75 * s, 0.08 * s, 3.75 * s)
-      ),
-      getMat(0x22c55e, 0.86, 0.04)
-    );
-    lawn.position.set(0, 0.04 * s, 0);
-    lawn.receiveShadow = true;
-    group.add(lawn);
-
-    const pathMat = getMat(0xd6d3d1, 0.78, 0.08);
-    const pathNS = new THREE.Mesh(
-      getCachedGeometry('park_path_ns', () =>
-        new THREE.BoxGeometry(0.62 * s, 0.095 * s, 3.68 * s)
-      ),
-      pathMat
-    );
-    pathNS.position.set(0, 0.05 * s, 0);
-    group.add(pathNS);
-
-    const pathWE = new THREE.Mesh(
-      getCachedGeometry('park_path_we', () =>
-        new THREE.BoxGeometry(3.68 * s, 0.095 * s, 0.62 * s)
-      ),
-      pathMat
-    );
-    pathWE.position.set(0, 0.05 * s, 0);
-    group.add(pathWE);
-
-    // Đài phun nước trung tâm
-    const fountainRim = new THREE.Mesh(
-      getCachedGeometry('park_fountain_rim', () =>
-        new THREE.CylinderGeometry(0.76 * s, 0.84 * s, 0.24 * s, 16)
-      ),
-      getMat(0xe2e8f0, 0.55, 0.15)
-    );
-    fountainRim.position.set(0, 0.14 * s, 0);
-    fountainRim.castShadow = true;
-    group.add(fountainRim);
-
-    const fountainWater = new THREE.Mesh(
-      getCachedGeometry('park_fountain_water', () =>
-        new THREE.CylinderGeometry(0.62 * s, 0.62 * s, 0.26 * s, 16)
-      ),
-      getMat(0x38bdf8, 0.14, 0.72)
-    );
-    fountainWater.position.set(0, 0.15 * s, 0);
-    group.add(fountainWater);
-
-    const fountainPillar = new THREE.Mesh(
-      getCachedGeometry('park_fountain_pillar', () =>
-        new THREE.CylinderGeometry(0.12 * s, 0.18 * s, 0.56 * s, 10)
-      ),
-      getMat(0xf8fafc, 0.42, 0.25)
-    );
-    fountainPillar.position.set(0, 0.42 * s, 0);
-    group.add(fountainPillar);
-
-    // Cây xanh tán tròn nhiều tầng & ghế đá công viên
-    const parkTrees: [number, number, number][] = [
-      [-1.18 * s, -1.15 * s, 1.05],
-      [1.18 * s, -1.12 * s, 0.92],
-      [-1.15 * s, 1.15 * s, 0.95],
-      [1.15 * s, 1.18 * s, 1.0],
-    ];
-    parkTrees.forEach(([tx, tz, sc], idx) => {
-      addRoundedCanopyTree(group, tx, tz, s, sc, tile.x + tile.z + idx);
-    });
-
-    const benchGeo = getCachedGeometry('park_bench', () =>
-      new THREE.BoxGeometry(0.55 * s, 0.14 * s, 0.2 * s)
-    );
-    const benchMat = getMat(0x92400e, 0.75, 0.08);
-    for (const [bx, bz] of [
-      [0.85 * s, 0.44 * s],
-      [-0.85 * s, -0.44 * s],
-    ]) {
-      const bench = new THREE.Mesh(benchGeo, benchMat);
-      bench.position.set(bx, 0.14 * s, bz);
-      group.add(bench);
-    }
-  } else if (type === 'clinic') {
-    // BLD01: Bưu Điện & Dịch Vụ Công — tường vàng kem, mái/viền đỏ đặc trưng,
-    // tháp đồng hồ mặt trước (không dùng chữ thập đỏ y tế để tránh trùng Bệnh viện).
-    group.add(getContactShadowMesh(1.95 * s));
-    const baseApron = new THREE.Mesh(
-      getCachedGeometry('clinic_apron', () =>
-        new THREE.BoxGeometry(3.5 * s, 0.08 * s, 3.5 * s)
-      ),
-      getMat(0xd6d3d1, 0.82, 0.08)
-    );
-    baseApron.position.set(0, 0.04 * s, 0);
-    baseApron.receiveShadow = true;
-    group.add(baseApron);
-
-    const mainBody = new THREE.Mesh(
-      new THREE.BoxGeometry(2.65 * s, 1.55 * s, 2.05 * s),
-      getMat(0xfef3c7, 0.62, 0.08)
-    );
-    mainBody.position.set(0, 0.85 * s, -0.25 * s);
-    mainBody.castShadow = true;
-    mainBody.receiveShadow = true;
-    group.add(mainBody);
-
-    // Mái đỏ đặc trưng của Bưu điện Việt Nam
-    const postRoof = new THREE.Mesh(
-      new THREE.BoxGeometry(2.9 * s, 0.2 * s, 2.25 * s),
-      getMat(0xb91c1c, 0.42, 0.18)
-    );
-    postRoof.position.set(0, 1.72 * s, -0.25 * s);
-    postRoof.castShadow = true;
-    group.add(postRoof);
-
-    const trimBand = new THREE.Mesh(
-      new THREE.BoxGeometry(2.72 * s, 0.18 * s, 2.12 * s),
-      getMat(0xdc2626, 0.4, 0.2)
-    );
-    trimBand.position.set(0, 1.52 * s, -0.25 * s);
-    group.add(trimBand);
-
-    // Cửa chính + dải cửa sổ phát sáng ấm
-    const winBand = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2 * s, 0.38 * s, 2.1 * s),
-      getWarmNightWindowMaterial()
-    );
-    winBand.position.set(0, 1.12 * s, -0.25 * s);
-    group.add(winBand);
-
-    // Tháp đồng hồ mặt trước
-    const clockTower = new THREE.Mesh(
-      getCachedGeometry('clinic_clock_tower', () =>
-        new THREE.BoxGeometry(0.56 * s, 1.05 * s, 0.4 * s)
-      ),
-      getMat(0xfef9c3, 0.6, 0.1)
-    );
-    clockTower.position.set(0, 2.15 * s, 0.92 * s);
-    clockTower.castShadow = true;
-    group.add(clockTower);
-
-    const clockFace = new THREE.Mesh(
-      getCachedGeometry('clinic_clock_face', () =>
-        new THREE.CircleGeometry(0.2 * s, 24)
-      ),
-      getMat(0xffffff, 0.35, 0.1, 0xfef3c7, 0.45)
-    );
-    clockFace.position.set(0, 2.24 * s, 1.13 * s);
-    group.add(clockFace);
-
-    const clockHandMat = getMat(0x1f2937, 0.5, 0.1);
-    const clockHandH = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2 * s, 0.03 * s, 0.02 * s),
-      clockHandMat
-    );
-    clockHandH.position.set(0.05 * s, 2.24 * s, 1.14 * s);
-    group.add(clockHandH);
-    const clockHandV = new THREE.Mesh(
-      new THREE.BoxGeometry(0.03 * s, 0.15 * s, 0.02 * s),
-      clockHandMat
-    );
-    clockHandV.position.set(0, 2.29 * s, 1.14 * s);
-    group.add(clockHandV);
-
-    const towerRoof = new THREE.Mesh(
-      getCachedGeometry('clinic_tower_roof', () => {
-        const g = new THREE.ConeGeometry(0.4 * s, 0.36 * s, 4);
-        g.rotateY(Math.PI / 4);
-        return g;
-      }),
-      getMat(0xb91c1c, 0.42, 0.18)
-    );
-    towerRoof.position.set(0, 2.78 * s, 0.92 * s);
-    towerRoof.castShadow = true;
-    group.add(towerRoof);
-
-    // Hòm thư bưu chính đỏ trước sân
-    const mailbox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.26 * s, 0.42 * s, 0.24 * s),
-      getMat(0xdc2626, 0.4, 0.2)
-    );
-    mailbox.position.set(-1.05 * s, 0.24 * s, 1.05 * s);
-    mailbox.castShadow = true;
-    group.add(mailbox);
-    const mailboxSlot = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18 * s, 0.05 * s, 0.03 * s),
-      getMat(0x111827, 0.6, 0.05)
-    );
-    mailboxSlot.position.set(-1.05 * s, 0.36 * s, 1.18 * s);
-    group.add(mailboxSlot);
-  } else if (type === 'community') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const redRoofMat = getRedTileRoofMat(maxAnisotropy);
-    const courtyard = new THREE.Mesh(
-      getCachedGeometry('community_courtyard', () =>
-        new THREE.BoxGeometry(3.6 * s, 0.08 * s, 3.6 * s)
-      ),
-      getMat(0xd6d3d1, 0.82, 0.08)
-    );
-    courtyard.position.set(0, 0.04 * s, 0);
-    courtyard.receiveShadow = true;
-    group.add(courtyard);
-
-    const hall = new THREE.Mesh(
-      new THREE.BoxGeometry(2.95 * s, 1.38 * s, 1.85 * s),
-      getMat(0xfef08a, 0.68, 0.08)
-    );
-    hall.position.set(0, 0.75 * s, -0.45 * s);
-    hall.castShadow = true;
-    hall.receiveShadow = true;
-    group.add(hall);
-
-    const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(2.18 * s, 0.68 * s, 4),
-      redRoofMat
-    );
-    roof.rotation.y = Math.PI / 4;
-    roof.scale.set(1.08, 1, 0.72);
-    roof.position.set(0, 1.76 * s, -0.45 * s);
-    roof.castShadow = true;
-    group.add(roof);
-
-    const hallWindows = new THREE.Mesh(
-      new THREE.BoxGeometry(2.35 * s, 0.46 * s, 1.9 * s),
-      getWarmNightWindowMaterial()
-    );
-    hallWindows.position.set(0, 0.78 * s, -0.45 * s);
-    group.add(hallWindows);
-
-    // Hàng cột hiên Nhà Văn hóa
-    const colGeo = getCachedGeometry('community_pillar', () =>
-      new THREE.CylinderGeometry(0.08 * s, 0.09 * s, 1.25 * s, 8)
-    );
-    const colMat = getMat(0xb91c1c, 0.55, 0.15);
-    for (const cx of [-1.15 * s, -0.4 * s, 0.4 * s, 1.15 * s]) {
-      const col = new THREE.Mesh(colGeo, colMat);
-      col.position.set(cx, 0.68 * s, 0.55 * s);
-      group.add(col);
-    }
-
-    // Cột cờ sân Nhà Văn hóa
-    const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.035 * s, 0.05 * s, 2.3 * s, 8),
-      getMat(0xe2e8f0, 0.22, 0.85)
-    );
-    pole.position.set(-1.25 * s, 1.15 * s, 1.28 * s);
-    group.add(pole);
-
-    const flag = new THREE.Mesh(
-      new THREE.BoxGeometry(0.55 * s, 0.36 * s, 0.04 * s),
-      getMat(0xef4444, 0.42, 0.08, 0xdc2626, 0.3)
-    );
-    flag.position.set(-0.98 * s, 2.1 * s, 1.28 * s);
-    group.add(flag);
-  } else if (type === 'infra_train_station') {
-    group.add(getContactShadowMesh(2.15 * s));
-    const platformApron = new THREE.Mesh(
-      getCachedGeometry('train_station_apron', () =>
-        new THREE.BoxGeometry(3.85 * s, 0.14 * s, 3.85 * s)
-      ),
-      getMat(0x475569, 0.8, 0.18)
-    );
-    platformApron.position.set(0, 0.07 * s, 0);
-    platformApron.receiveShadow = true;
-    group.add(platformApron);
-
-    // Hai tuyến ray thép + tà vẹt gỗ chạy dọc ke ga
-    const railMat = getMat(0xcbd5e1, 0.22, 0.9);
-    const sleeperMat = getMat(0x78350f, 0.85, 0.06);
-    for (let i = -3; i <= 3; i++) {
-      const sleeper = new THREE.Mesh(
-        getCachedGeometry('train_sleeper', () =>
-          new THREE.BoxGeometry(0.18 * s, 0.05 * s, 1.28 * s)
-        ),
-        sleeperMat
-      );
-      sleeper.position.set(i * 0.52 * s, 0.16 * s, 0.95 * s);
-      group.add(sleeper);
-    }
-    for (const rz of [0.65 * s, 1.25 * s]) {
-      const rail = new THREE.Mesh(
-        getCachedGeometry('train_rail_bar', () =>
-          new THREE.BoxGeometry(3.82 * s, 0.08 * s, 0.07 * s)
-        ),
-        railMat
-      );
-      rail.position.set(0, 0.2 * s, rz);
-      group.add(rail);
-    }
-
-    // Nhà ga bán vé chính + dải cửa sổ sáng
-    const stationHall = new THREE.Mesh(
-      new THREE.BoxGeometry(3.2 * s, 1.55 * s, 1.55 * s),
-      getMat(0xf1f5f9, 0.42, 0.25)
-    );
-    stationHall.position.set(0, 0.88 * s, -0.78 * s);
-    stationHall.castShadow = true;
-    stationHall.receiveShadow = true;
-    group.add(stationHall);
-
-    const hallGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(2.7 * s, 0.65 * s, 1.62 * s),
-      getHighriseFacadeMaterial('com_mall', maxAnisotropy)
-    );
-    hallGlass.position.set(0, 0.92 * s, -0.78 * s);
-    group.add(hallGlass);
-
-    // Mái vòm thép-kính cong phủ ke ga
-    const archRoof = new THREE.Mesh(
-      getCachedGeometry('train_arch_roof', () => {
-        const g = new THREE.CylinderGeometry(
-          1.35 * s,
-          1.35 * s,
-          3.45 * s,
-          16,
-          1,
-          false,
-          0,
-          Math.PI
-        );
-        g.rotateZ(Math.PI / 2);
-        return g;
-      }),
-      getMat(0x0284c7, 0.2, 0.62)
-    );
-    archRoof.scale.set(1, 0.55, 1.15);
-    archRoof.position.set(0, 1.68 * s, -0.1 * s);
-    archRoof.castShadow = true;
-    group.add(archRoof);
-
-    // Tháp đồng hồ & đèn tín hiệu giao thương liên vùng
-    const clockTower = new THREE.Mesh(
-      new THREE.BoxGeometry(0.62 * s, 2.85 * s, 0.62 * s),
-      getMat(0x1e293b, 0.35, 0.55)
-    );
-    clockTower.position.set(-1.38 * s, 1.5 * s, -1.18 * s);
-    clockTower.castShadow = true;
-    group.add(clockTower);
-
-    const clockSignal = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.22 * s, 0.22 * s, 0.66 * s, 12),
-      getMat(0xf59e0b, 0.2, 0.3, 0xf59e0b, 0.9)
-    );
-    clockSignal.rotation.x = Math.PI / 2;
-    clockSignal.position.set(-1.38 * s, 2.58 * s, -1.18 * s);
-    group.add(clockSignal);
-  } else if (type === 'research_institute') {
-    group.add(getContactShadowMesh(2.1 * s));
-    const researchApron = new THREE.Mesh(
-      getCachedGeometry('research_apron', () =>
-        new THREE.BoxGeometry(3.7 * s, 0.12 * s, 3.7 * s)
-      ),
-      getMat(0x334155, 0.78, 0.2)
-    );
-    researchApron.position.y = 0.06 * s;
-    researchApron.receiveShadow = true;
-    group.add(researchApron);
-
-    const researchTower = new THREE.Mesh(
-      getCachedGeometry('research_tower', () =>
-        new THREE.CylinderGeometry(0.9 * s, 1.15 * s, 2.6 * s, 12)
-      ),
-      getHighriseFacadeMaterial('com_office', maxAnisotropy)
-    );
-    researchTower.position.set(-0.55 * s, 1.42 * s, -0.35 * s);
-    researchTower.castShadow = true;
-    researchTower.receiveShadow = true;
-    group.add(researchTower);
-
-    const observatoryDome = new THREE.Mesh(
-      getCachedGeometry('research_dome', () =>
-        new THREE.SphereGeometry(0.82 * s, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2)
-      ),
-      getMat(0x4f46e5, 0.28, 0.58)
-    );
-    observatoryDome.position.set(-0.55 * s, 2.72 * s, -0.35 * s);
-    observatoryDome.castShadow = true;
-    group.add(observatoryDome);
-
-    const telescopeTube = new THREE.Mesh(
-      getCachedGeometry('research_telescope', () =>
-        new THREE.CylinderGeometry(0.12 * s, 0.16 * s, 1.1 * s, 10)
-      ),
-      getMat(0xe2e8f0, 0.35, 0.7)
-    );
-    telescopeTube.rotation.z = Math.PI / 3.2;
-    telescopeTube.position.set(-0.2 * s, 3.15 * s, -0.35 * s);
-    group.add(telescopeTube);
-
-    const labWing = new THREE.Mesh(
-      getCachedGeometry('research_lab_wing', () =>
-        new THREE.BoxGeometry(1.5 * s, 0.95 * s, 2.5 * s)
-      ),
-      getMat(0xe0e7ff, 0.42, 0.28)
-    );
-    labWing.position.set(1.02 * s, 0.54 * s, 0.15 * s);
-    labWing.castShadow = true;
-    labWing.receiveShadow = true;
-    group.add(labWing);
-
-    // Dàn pin mặt trời trên mái cánh phòng thí nghiệm
-    const solarMat = getMat(0x1d4ed8, 0.22, 0.82);
-    for (let i = 0; i < 3; i++) {
-      const panel = new THREE.Mesh(
-        getCachedGeometry('research_solar_panel', () =>
-          new THREE.BoxGeometry(0.36 * s, 0.04 * s, 1.9 * s)
-        ),
-        solarMat
-      );
-      panel.position.set((0.68 + i * 0.36) * s, 1.04 * s, 0.15 * s);
-      panel.rotation.z = 0.16;
-      group.add(panel);
-    }
-  } else if (type === 'national_university') {
-    group.add(getContactShadowMesh(2.35 * s));
-    const campusGround = new THREE.Mesh(
-      getCachedGeometry('university_campus', () =>
-        new THREE.BoxGeometry(3.95 * s, 0.1 * s, 3.95 * s)
-      ),
-      getMat(0x3f6212, 0.86, 0.04)
-    );
-    campusGround.position.y = 0.05 * s;
-    campusGround.receiveShadow = true;
-    group.add(campusGround);
-
-    const mainHall = new THREE.Mesh(
-      getCachedGeometry('university_main_hall', () =>
-        new THREE.BoxGeometry(2.35 * s, 1.35 * s, 1.55 * s)
-      ),
-      getMat(0xf8fafc, 0.48, 0.2)
-    );
-    mainHall.position.set(0, 0.75 * s, -1.0 * s);
-    mainHall.castShadow = true;
-    mainHall.receiveShadow = true;
-    group.add(mainHall);
-
-    const portico = new THREE.Mesh(
-      getCachedGeometry('university_portico', () =>
-        new THREE.BoxGeometry(1.35 * s, 0.9 * s, 0.42 * s)
-      ),
-      getMat(0xe2e8f0, 0.5, 0.18)
-    );
-    portico.position.set(0, 0.5 * s, -0.14 * s);
-    group.add(portico);
-
-    for (const sx of [-1, 1]) {
-      const columnRow = new THREE.Mesh(
-        getCachedGeometry('university_columns', () =>
-          new THREE.BoxGeometry(0.16 * s, 1.25 * s, 0.16 * s)
-        ),
-        getMat(0xf1f5f9, 0.55, 0.1)
-      );
-      columnRow.position.set(sx * 0.5 * s, 0.68 * s, -0.02 * s);
-      group.add(columnRow);
-
-      const wing = new THREE.Mesh(
-        getCachedGeometry('university_wing', () =>
-          new THREE.BoxGeometry(1.0 * s, 1.05 * s, 2.35 * s)
-        ),
-        getMat(0x93c5fd, 0.32, 0.45)
-      );
-      wing.position.set(sx * 1.65 * s, 0.58 * s, 0.35 * s);
-      wing.castShadow = true;
-      wing.receiveShadow = true;
-      group.add(wing);
-    }
-
-    const uniTower = new THREE.Mesh(
-      getCachedGeometry('university_tower', () =>
-        new THREE.BoxGeometry(0.7 * s, 3.1 * s, 0.7 * s)
-      ),
-      getMat(0x7c3aed, 0.35, 0.35)
-    );
-    uniTower.position.set(0, 1.6 * s, -1.0 * s);
-    uniTower.castShadow = true;
-    group.add(uniTower);
-
-    const uniDome = new THREE.Mesh(
-      getCachedGeometry('university_dome', () =>
-        new THREE.SphereGeometry(0.46 * s, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2)
-      ),
-      getMat(0xfbbf24, 0.3, 0.6)
-    );
-    uniDome.position.set(0, 3.15 * s, -1.0 * s);
-    group.add(uniDome);
-
-    // Hai thảm cỏ & cây cảnh trước sân trường
-    for (const sx of [-1, 1]) {
-      const lawn = new THREE.Mesh(
-        getCachedGeometry('university_lawn', () =>
-          new THREE.BoxGeometry(1.3 * s, 0.06 * s, 1.1 * s)
-        ),
-        getMat(0x4ade80, 0.9, 0.02)
-      );
-      lawn.position.set(sx * 1.15 * s, 0.12 * s, 1.35 * s);
-      group.add(lawn);
-    }
-    addRoundedCanopyTree(group, -1.45 * s, 1.5 * s, s, 0.85, 7);
-    addRoundedCanopyTree(group, 1.45 * s, 1.5 * s, s, 0.85, 11);
-  } else if (type === 'util_power_water') {
-    group.add(getContactShadowMesh(2.0 * s));
-    const isUpgraded = Boolean(tile.isUpgraded);
-    const waterBasin = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.05 * s, 1.05 * s, 0.55 * s, 16),
-      getMat(0x0ea5e9, 0.2, 0.65)
-    );
-    waterBasin.position.set(-0.7 * s, 0.275 * s, -0.5 * s);
-    group.add(waterBasin);
-
-    for (let p = 0; p < 2; p++) {
-      const panel = new THREE.Mesh(
-        new THREE.BoxGeometry(1.45 * s, 0.08 * s, 1.1 * s),
-        getMat(0x1d4ed8, 0.18, 0.85)
-      );
-      panel.rotation.x = 0.35;
-      panel.position.set(0.85 * s, 0.65 * s, (-0.6 + p * 1.35) * s);
-      panel.castShadow = true;
-      group.add(panel);
-    }
-
-    if (isUpgraded) {
-      // IE01 Nhà máy Điện Nước (1.000 hộ): Bồn nước trụ lớn + Trạm biến áp + Tháp điện cao thế
-      const tankPedestal = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.42 * s, 0.52 * s, 0.9 * s, 12),
-        getMat(0x64748b, 0.7, 0.25)
-      );
-      tankPedestal.position.set(-0.7 * s, 0.85 * s, -0.5 * s);
-      group.add(tankPedestal);
-
-      const waterTowerTank = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.82 * s, 0.82 * s, 0.85 * s, 16),
-        getMat(0xe2e8f0, 0.32, 0.45)
-      );
-      waterTowerTank.position.set(-0.7 * s, 1.65 * s, -0.5 * s);
-      waterTowerTank.castShadow = true;
-      group.add(waterTowerTank);
-
-      const towerStripe = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.84 * s, 0.84 * s, 0.18 * s, 16),
-        getMat(0x0284c7, 0.3, 0.4)
-      );
-      towerStripe.position.set(-0.7 * s, 1.65 * s, -0.5 * s);
-      group.add(towerStripe);
-
-      // Tháp cột điện cao thế khung thép
-      const pylonMat = getMat(0x94a3b8, 0.35, 0.78);
-      const legOffsets: [number, number][] = [
-        [-0.25, -0.25],
-        [0.25, -0.25],
-        [-0.25, 0.25],
-        [0.25, 0.25],
-      ];
-      for (const [lx, lz] of legOffsets) {
-        const leg = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.04 * s, 0.08 * s, 3.1 * s, 6),
-          pylonMat
-        );
-        leg.position.set((0.85 + lx * 0.65) * s, 1.55 * s, (0.75 + lz * 0.65) * s);
-        leg.castShadow = true;
-        group.add(leg);
-      }
-
-      const armLower = new THREE.Mesh(
-        new THREE.BoxGeometry(1.15 * s, 0.07 * s, 0.14 * s),
-        pylonMat
-      );
-      armLower.position.set(0.85 * s, 2.35 * s, 0.75 * s);
-      group.add(armLower);
-
-      const armUpper = new THREE.Mesh(
-        new THREE.BoxGeometry(0.85 * s, 0.07 * s, 0.12 * s),
-        pylonMat
-      );
-      armUpper.position.set(0.85 * s, 2.85 * s, 0.75 * s);
-      group.add(armUpper);
-
-      const topBeacon = new THREE.Mesh(
-        new THREE.SphereGeometry(0.11 * s, 8, 8),
-        getMat(0xef4444, 0.2, 0.3, 0xef4444, 1.2)
-      );
-      topBeacon.position.set(0.85 * s, 3.18 * s, 0.75 * s);
-      group.add(topBeacon);
-
-      const transformer = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88 * s, 0.7 * s, 0.75 * s),
-        getMat(0x334155, 0.5, 0.6)
-      );
-      transformer.position.set(-0.85 * s, 0.35 * s, 0.95 * s);
-      transformer.castShadow = true;
-      group.add(transformer);
-    }
-  } else if (type === 'showbiz_stadium') {
-    group.add(getContactShadowMesh(2.15 * s));
-    const stadiumBowl = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.75 * s, 1.45 * s, 1.25 * s, 20, 1, true),
-      getMat(0xe2e8f0, 0.45, 0.35)
-    );
-    stadiumBowl.position.set(0, 0.625 * s, 0);
-    stadiumBowl.castShadow = true;
-    group.add(stadiumBowl);
-
-    const pitch = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.38 * s, 1.38 * s, 0.12 * s, 20),
-      getMat(0x22c55e, 0.75, 0.05)
-    );
-    pitch.position.set(0, 0.06 * s, 0);
-    group.add(pitch);
-
-    const archRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1.65 * s, 0.12 * s, 8, 24),
-      getMat(0xf59e0b, 0.25, 0.75, 0xf59e0b, 0.75)
-    );
-    archRing.rotation.x = Math.PI / 2;
-    archRing.position.set(0, 1.32 * s, 0);
-    group.add(archRing);
+  if (handledUrban || handledCivicInfra) {
+    // Khối công trình đã được dựng bằng hệ thống procedural trong models3dUrban / models3dCivicInfra.
   } else if (
     type === 'road_alley' ||
     type === 'road_urban' ||
@@ -4289,6 +2524,9 @@ export function buildTileStructureGroup(
     addCityLevelArchitectureDetail(group, s, cityLevel, type);
   }
 
+  // Đồng bộ bật castShadow & receiveShadow cho toàn bộ mesh công trình (bỏ qua contact shadow, đường & lòng sông)
+  finalizeStructureGroupShadows(group, type);
+
   return group;
 }
 
@@ -4350,31 +2588,6 @@ export function updateRoadSnapPreviewGroup(
     );
     arm.position.set(1.2 * s, 0.16, 0);
     previewGroup.add(arm);
-  }
-}
-
-function addSidewalkVendorStalls(group: THREE.Group, s: number): void {
-  const umbrellaColors = [0xef4444, 0x3b82f6, 0xeab308];
-  const stoolColors = [0xef4444, 0x2563eb];
-  for (let i = 0; i < 3; i++) {
-    const vx = (-1.2 + i * 1.2) * s;
-    const vz = 1.42 * s;
-
-    const parasol = new THREE.Mesh(
-      new THREE.ConeGeometry(0.38 * s, 0.24 * s, 8),
-      getMat(umbrellaColors[i], 0.65, 0.05)
-    );
-    parasol.position.set(vx, 0.62 * s, vz);
-    group.add(parasol);
-
-    for (let st = 0; st < 2; st++) {
-      const stool = new THREE.Mesh(
-        new THREE.BoxGeometry(0.16 * s, 0.18 * s, 0.16 * s),
-        getMat(stoolColors[st % 2], 0.5, 0.1)
-      );
-      stool.position.set(vx + (-0.15 + st * 0.3) * s, 0.09 * s, vz + 0.15 * s);
-      group.add(stool);
-    }
   }
 }
 

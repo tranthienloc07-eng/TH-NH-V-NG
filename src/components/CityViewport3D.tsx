@@ -2050,6 +2050,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     }));
     let particleHead = 0;
     let factorySmokeAnchors: FactorySmokeAnchor[] = [];
+    let activePaddleWheels: THREE.Object3D[] = [];
     let smokeSpawnAccumulator = 0;
     let smokeAnchorCursor = 0;
 
@@ -2770,9 +2771,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         boardGroup.updateMatrixWorld(true);
         structuresGroup.updateMatrixWorld(true);
 
-        // Thu thập tọa độ thế giới của toàn bộ cột đèn đường và ống khói Nhà Máy SX đang vận hành
+        // Thu thập tọa độ thế giới của toàn bộ cột đèn đường, ống khói Nhà Máy SX và guồng quạt nước thủy sản đang vận hành
         const nextStreetlights: StreetlightWorldAnchor[] = [];
         const nextSmokeAnchors: FactorySmokeAnchor[] = [];
+        const nextPaddleWheels: THREE.Object3D[] = [];
         for (const group of tileStructGroupMap.values()) {
           const localLights = group.userData?.streetlightLocalPositions as
             | { x: number; y: number; z: number }[]
@@ -2801,11 +2803,24 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
               });
             }
           }
+
+          const paddleWheels = group.userData?.paddleWheels as
+            | THREE.Object3D[]
+            | undefined;
+          if (paddleWheels && paddleWheels.length > 0) {
+            for (const wheel of paddleWheels) {
+              nextPaddleWheels.push(wheel);
+            }
+          }
         }
         streetlightAnchors = nextStreetlights;
         factorySmokeAnchors = nextSmokeAnchors;
+        activePaddleWheels = nextPaddleWheels;
         container.dataset.activeSmokeEmitterCount = String(
           factorySmokeAnchors.length
+        );
+        container.dataset.activePaddleWheelCount = String(
+          activePaddleWheels.length
         );
 
         const nextActiveBeacons: ActiveFloodBeacon[] = [];
@@ -3867,6 +3882,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
               (smokeAnchorCursor + 1) % factorySmokeAnchors.length;
             spawnFactorySmokeParticle(anchor.x, anchor.y, anchor.z);
           }
+        }
+      }
+
+      // Quay động các guồng quạt nước trên ao nuôi / bè cá trang trại thủy sản `agr_farm`
+      if (currentState.mode === 'playing' && activePaddleWheels.length > 0) {
+        for (let i = 0; i < activePaddleWheels.length; i++) {
+          activePaddleWheels[i].rotation.x += dt * 3.8;
         }
       }
 
