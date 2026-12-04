@@ -21,6 +21,9 @@ import { TopHudBar } from './components/TopHudBar';
 import { soundEngine } from './game/audio';
 import {
   addInterRegionTradeRoute,
+  applyDevAddTreasury,
+  applyDevFullBoost,
+  applyDevSetCityLevel,
   applyToolToTile,
   auctionReservedLand,
   calculateLandClearanceCost,
@@ -32,11 +35,13 @@ import {
   continueEndlessAfterVictory,
   createBankDeposit,
   createInitialGameState,
+  dismissResearchShortageAlert,
   DRAINAGE_BUILD_COST,
   EMERGENCY_DRAINAGE_OVERDRAFT,
-  evaluateImmediateCrisisClear,
+  evaluateCityCrisisStatus,
   evaluateOnboardingProgress,
   evaluatePlacementRisk,
+  executeResearchStudentExchange,
   formatVnd,
   generateCityAdvisorBriefing,
   getBuildingFinancialPreview,
@@ -50,6 +55,8 @@ import {
   markSettlementReportRead,
   mortgageReservedLand,
   ONBOARDING_QUESTS,
+  reconcileCityCrisisState,
+  reconcileDevModeState,
   refreshStateWithTradeMetrics,
   removeInterRegionTradeRoute,
   renameBuildingAt,
@@ -59,15 +66,20 @@ import {
   selectOrUnlockRegion,
   setAutoRoadConnectEnabled,
   setDayTickInterval,
+  setUniversityTuitionMultiplier,
   settleAndCloseDeposit,
   startPublicLandAuction,
   stepSimulationDay,
   stepSimulationMonth,
+  switchUniversityOwnership,
   takeBankLoan,
   toggleInterRegionTradeRoute,
+  toggleResearchInstituteAutoRenew,
+  toggleResearchInstituteTargetUniversity,
   TOOLS,
   triggerShowbizConcert,
   unreservePublicLand,
+  updateDevModeConfig,
   upgradeConnectedRoadsToFlagBoulevard,
   upgradeDrainageAtTile,
   upgradeRoadToFlagBoulevard,
@@ -80,6 +92,8 @@ import {
   AdvisorRecommendation,
   BuildingFinancialPreview,
   CityGameState,
+  CityLevel,
+  DevModeConfig,
   DifficultyLevel,
   LaborTierCounts,
   MacroPolicies,
@@ -721,9 +735,16 @@ export default function App() {
     }
     const saved = loadGameStateFromLocalStorage();
     if (saved && hasPlayerActuallyPlayed(saved)) {
-      setGameState({ ...saved, mode: 'playing', snapshot: null });
+      const reconciled = reconcileCityCrisisState({
+        ...saved,
+        mode: 'playing',
+        snapshot: null,
+      });
+      setGameState(reconciled);
     } else {
-      setGameState((prev) => ({ ...prev, mode: 'playing', snapshot: null }));
+      setGameState((prev) =>
+        reconcileCityCrisisState({ ...prev, mode: 'playing', snapshot: null })
+      );
     }
   }, []);
 
@@ -818,6 +839,21 @@ export default function App() {
     []
   );
 
+  const applyPlayerCrisisCheck = useCallback(
+    (prevState: CityGameState, candidateState: CityGameState): CityGameState => {
+      const withDev = reconcileDevModeState(candidateState);
+      const crisisStatus = evaluateCityCrisisStatus(withDev);
+      const nextState = crisisStatus.shouldClearCrisis
+        ? reconcileCityCrisisState(withDev)
+        : withDev;
+      if (prevState.isCrisis && !nextState.isCrisis) {
+        soundEngine.playLevelUp();
+      }
+      return nextState;
+    },
+    []
+  );
+
   const executeToolOnTile = useCallback(
     (x: number, z: number, customTool?: ToolId) => {
       setContextMenu(null);
@@ -866,13 +902,12 @@ export default function App() {
           } else {
             soundEngine.playClick();
           }
-          if (prev.isCrisis && !res.nextState.isCrisis) {
-            soundEngine.playLevelUp();
-          }
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
           if (savedAt) {
-            return { ...res.nextState, lastSavedAt: savedAt };
+            return { ...resolved, lastSavedAt: savedAt };
           }
+          return resolved;
         } else {
           soundEngine.playError();
           if (
@@ -887,7 +922,12 @@ export default function App() {
         return res.nextState;
       });
     },
-    [triggerBudgetInsufficientFeedback, showEventBanner, clearBuildingFocus]
+    [
+      applyPlayerCrisisCheck,
+      triggerBudgetInsufficientFeedback,
+      showEventBanner,
+      clearBuildingFocus,
+    ]
   );
 
   const handleTileClick = useCallback(
@@ -1015,10 +1055,9 @@ export default function App() {
           soundEngine.playBuild();
           setPulseEventCount((c) => c + 1);
           clearBuildingFocus();
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt
-            ? { ...res.nextState, lastSavedAt: savedAt }
-            : res.nextState;
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         if (res.message.includes('Ngân sách') || prev.treasury < 0) {
@@ -1029,7 +1068,12 @@ export default function App() {
         return res.nextState;
       });
     },
-    [showEventBanner, triggerBudgetInsufficientFeedback, clearBuildingFocus]
+    [
+      applyPlayerCrisisCheck,
+      showEventBanner,
+      triggerBudgetInsufficientFeedback,
+      clearBuildingFocus,
+    ]
   );
 
   const handleUpgradeFlagBoulevard = useCallback(
@@ -1040,10 +1084,9 @@ export default function App() {
         if (res.success) {
           soundEngine.playBuild();
           setPulseEventCount((c) => c + 1);
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt
-            ? { ...res.nextState, lastSavedAt: savedAt }
-            : res.nextState;
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         if (res.message.includes('Ngân sách') || prev.treasury < 0) {
@@ -1054,7 +1097,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [showEventBanner, triggerBudgetInsufficientFeedback]
+    [applyPlayerCrisisCheck, showEventBanner, triggerBudgetInsufficientFeedback]
   );
 
   const handleUpgradeConnectedFlagBoulevard = useCallback(
@@ -1065,10 +1108,9 @@ export default function App() {
         if (res.success) {
           soundEngine.playBuild();
           setPulseEventCount((c) => c + 1);
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt
-            ? { ...res.nextState, lastSavedAt: savedAt }
-            : res.nextState;
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         if (res.message.includes('Ngân sách') || prev.treasury < 0) {
@@ -1079,7 +1121,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [showEventBanner, triggerBudgetInsufficientFeedback]
+    [applyPlayerCrisisCheck, showEventBanner, triggerBudgetInsufficientFeedback]
   );
 
   const handleUpgradeDrainage = useCallback(
@@ -1088,14 +1130,10 @@ export default function App() {
         const res = upgradeDrainageAtTile(prev, x, z);
         if (res.success) {
           soundEngine.playDrainage();
-          if (prev.isCrisis && !res.nextState.isCrisis) {
-            soundEngine.playLevelUp();
-          }
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
           setPulseEventCount((c) => c + 1);
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt
-            ? { ...res.nextState, lastSavedAt: savedAt }
-            : res.nextState;
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         if (res.message.includes('Ngân sách') || res.message.includes('thấu chi')) {
@@ -1106,7 +1144,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [showEventBanner, triggerBudgetInsufficientFeedback]
+    [applyPlayerCrisisCheck, showEventBanner, triggerBudgetInsufficientFeedback]
   );
 
   const handleStartPublicLandAuction = useCallback(
@@ -1116,10 +1154,9 @@ export default function App() {
         if (res.success) {
           soundEngine.playClick();
           setPulseEventCount((c) => c + 1);
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt
-            ? { ...res.nextState, lastSavedAt: savedAt }
-            : res.nextState;
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         if (res.message) {
@@ -1128,7 +1165,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [showEventBanner]
+    [applyPlayerCrisisCheck, showEventBanner]
   );
 
   const handleAuctionReservedLand = useCallback(
@@ -1138,14 +1175,10 @@ export default function App() {
         const res = auctionReservedLand(prev, x, z);
         if (res.success) {
           soundEngine.playCashRegister();
-          if (prev.isCrisis && !res.nextState.isCrisis) {
-            soundEngine.playLevelUp();
-          }
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
           setPulseEventCount((c) => c + 1);
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt
-            ? { ...res.nextState, lastSavedAt: savedAt }
-            : res.nextState;
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         if (res.message) {
@@ -1154,7 +1187,7 @@ export default function App() {
         return res.nextState;
       });
     },
-    [showEventBanner]
+    [applyPlayerCrisisCheck, showEventBanner]
   );
 
   const handleQuickSelectDrainage = useCallback(() => {
@@ -1221,14 +1254,10 @@ export default function App() {
           },
           prev.tradeRoutes ?? []
         );
-        const crisisRes = evaluateImmediateCrisisClear(refreshed);
-        if (prev.isCrisis && !crisisRes.nextState.isCrisis) {
-          soundEngine.playLevelUp();
-        }
-        return crisisRes.nextState;
+        return applyPlayerCrisisCheck(prev, refreshed);
       });
     },
-    []
+    [applyPlayerCrisisCheck]
   );
 
   const handleExecuteAdvisorAction = useCallback(
@@ -1268,10 +1297,15 @@ export default function App() {
         rec.policyValue !== undefined
       ) {
         handleUpdatePolicy(rec.policyKey, rec.policyValue as never);
-        setGameState((prev) => ({
-          ...prev,
-          lastEventBanner: `Trợ Lý Cố Vấn: Đã áp dụng quyết định "${rec.actionLabel}".`,
-        }));
+        setGameState((prev) => {
+          const bannerCleared = prev.lastEventBanner?.includes('GIẢI TRỪ KHỦNG HOẢNG');
+          return bannerCleared
+            ? prev
+            : {
+                ...prev,
+                lastEventBanner: `Trợ Lý Cố Vấn: Đã áp dụng quyết định "${rec.actionLabel}".`,
+              };
+        });
       } else if (rec.actionType === 'open_drawer' && rec.drawerTab) {
         setActivePolicyDrawer(rec.drawerTab);
       }
@@ -1294,6 +1328,146 @@ export default function App() {
     },
     []
   );
+
+  const handleSwitchUniversityOwnership = useCallback(
+    (x: number, z: number) => {
+      setGameState((prev) => {
+        const res = switchUniversityOwnership(prev, x, z);
+        if (res.success) {
+          soundEngine.playUpgrade();
+          setPulseEventCount((c) => c + 1);
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const bannerMsg =
+            prev.isCrisis && !resolved.isCrisis
+              ? resolved.lastEventBanner
+              : res.message;
+          if (bannerMsg) showEventBanner(bannerMsg);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+        }
+        soundEngine.playError();
+        if (res.message) showEventBanner(res.message);
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck, showEventBanner]
+  );
+
+  const handleSetUniversityTuition = useCallback(
+    (x: number, z: number, multiplier: number) => {
+      soundEngine.playClick();
+      setGameState((prev) => {
+        const res = setUniversityTuitionMultiplier(prev, x, z, multiplier);
+        const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
+
+  const handleToggleResearchTarget = useCallback(
+    (riX: number, riZ: number, uniX: number, uniZ: number) => {
+      soundEngine.playClick();
+      setGameState((prev) => {
+        const res = toggleResearchInstituteTargetUniversity(
+          prev,
+          riX,
+          riZ,
+          uniX,
+          uniZ
+        );
+        if (res.success) {
+          soundEngine.playUpgrade();
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          if (res.message) showEventBanner(res.message);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+        }
+        soundEngine.playError();
+        if (res.message) showEventBanner(res.message);
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck, showEventBanner]
+  );
+
+  const handleToggleResearchAutoRenew = useCallback(
+    (riX: number, riZ: number) => {
+      soundEngine.playClick();
+      setGameState((prev) => {
+        const nextState = toggleResearchInstituteAutoRenew(prev, riX, riZ);
+        const resolved = applyPlayerCrisisCheck(prev, nextState);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
+
+  const handleExecuteResearchExchange = useCallback(
+    (riX: number, riZ: number, studentCount: number) => {
+      setGameState((prev) => {
+        const res = executeResearchStudentExchange(
+          prev,
+          riX,
+          riZ,
+          studentCount
+        );
+        if (res.success) {
+          soundEngine.playUpgrade();
+          setPulseEventCount((c) => c + 1);
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const bannerMsg =
+            prev.isCrisis && !resolved.isCrisis
+              ? resolved.lastEventBanner
+              : res.message;
+          if (bannerMsg) showEventBanner(bannerMsg);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+        }
+        soundEngine.playError();
+        if (res.message) showEventBanner(res.message);
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck, showEventBanner]
+  );
+
+  const handleDismissResearchShortageAlert = useCallback((alertId: string) => {
+    soundEngine.playClick();
+    setGameState((prev) => {
+      const nextState = dismissResearchShortageAlert(prev, alertId);
+      const savedAt = saveGameStateToLocalStorage(nextState);
+      return savedAt ? { ...nextState, lastSavedAt: savedAt } : nextState;
+    });
+  }, []);
+
+  const handleLocateTileCoords = useCallback(
+    (coords: { x: number; z: number }) => {
+      soundEngine.playClick();
+      setFocusedBuildingId(null);
+      setFocusedTileCoords({ x: coords.x, z: coords.z });
+      setContextMenu({ x: coords.x, z: coords.z, clientX: window.innerWidth / 2, clientY: window.innerHeight / 2 });
+      setGameState((prev) => ({
+        ...prev,
+        selectedTile: { x: coords.x, z: coords.z },
+      }));
+    },
+    []
+  );
+
+  const handleLocateResearchAlert = useCallback((x: number, z: number) => {
+    soundEngine.playClick();
+    setFocusedBuildingId(null);
+    setFocusedTileCoords({ x, z });
+    setContextMenu({ x, z, clientX: window.innerWidth / 2, clientY: window.innerHeight / 2 });
+    setGameState((prev) => ({
+      ...prev,
+      selectedTile: { x, z },
+      lastEventBanner: `📍 Đã định vị Viện Nghiên Cứu (${x + 1},${z + 1}) để xử lý thiếu sinh viên trao đổi.`,
+    }));
+  }, []);
 
   const handleBatchFixAdvisorCategory = useCallback(
     (category: AdvisorProblemCategory, toolId: ToolId) => {
@@ -1331,12 +1505,13 @@ export default function App() {
       if (res.success) {
         soundEngine.playConcert();
         setPulseEventCount((c) => c + 1);
+        return applyPlayerCrisisCheck(prev, res.nextState);
       } else {
         soundEngine.playError();
       }
       return res.nextState;
     });
-  }, []);
+  }, [applyPlayerCrisisCheck]);
 
   const handleAdvanceDayManual = useCallback(() => {
     soundEngine.playClick();
@@ -1348,47 +1523,51 @@ export default function App() {
     setGameState((prev) => stepSimulationMonth(prev));
   }, []);
 
-  const handleSwitchSeason = useCallback((season: SeasonType) => {
-    soundEngine.playClick();
-    setGameState((prev) => {
-      const nextGrid = prev.grid.map((row) =>
-        row.map((cell) => ({
-          ...cell,
-          occupantsByTier: { ...cell.occupantsByTier },
-          requiredWorkers: { ...cell.requiredWorkers },
-          assignedWorkers: { ...cell.assignedWorkers },
-        }))
-      );
-      const nextMetrics = calculateMacroEconomy(
-        nextGrid,
-        prev.policies,
-        season,
-        prev.activeConcertMonths,
-        prev.treasury,
-        prev.crisisMonthsElapsed,
-        prev.difficulty,
-        undefined,
-        prev.month,
-        prev.year,
-        prev.cityLevel ?? 1
-      );
-      return refreshStateWithTradeMetrics(
-        {
-          ...prev,
+  const handleSwitchSeason = useCallback(
+    (season: SeasonType) => {
+      soundEngine.playClick();
+      setGameState((prev) => {
+        const nextGrid = prev.grid.map((row) =>
+          row.map((cell) => ({
+            ...cell,
+            occupantsByTier: { ...cell.occupantsByTier },
+            requiredWorkers: { ...cell.requiredWorkers },
+            assignedWorkers: { ...cell.assignedWorkers },
+          }))
+        );
+        const nextMetrics = calculateMacroEconomy(
+          nextGrid,
+          prev.policies,
           season,
-          grid: nextGrid,
-          metrics: nextMetrics,
-          lastEventBanner:
-            season === 'high_tide'
-              ? `Đang mô phỏng Đỉnh Triều Cường: ${nextMetrics.floodedTileCount} phân khu ngập nước!`
-              : season === 'monsoon'
-              ? `Đang mô phỏng Mùa Mưa Bão: Kiểm tra hệ thống ống thoát nước ngầm.`
-              : 'Thời tiết chuyển sang Mùa Khô nắng ráo.',
-        },
-        prev.tradeRoutes ?? []
-      );
-    });
-  }, []);
+          prev.activeConcertMonths,
+          prev.treasury,
+          prev.crisisMonthsElapsed,
+          prev.difficulty,
+          undefined,
+          prev.month,
+          prev.year,
+          prev.cityLevel ?? 1
+        );
+        const updated = refreshStateWithTradeMetrics(
+          {
+            ...prev,
+            season,
+            grid: nextGrid,
+            metrics: nextMetrics,
+            lastEventBanner:
+              season === 'high_tide'
+                ? `Đang mô phỏng Đỉnh Triều Cường: ${nextMetrics.floodedTileCount} phân khu ngập nước!`
+                : season === 'monsoon'
+                ? `Đang mô phỏng Mùa Mưa Bão: Kiểm tra hệ thống ống thoát nước ngầm.`
+                : 'Thời tiết chuyển sang Mùa Khô nắng ráo.',
+          },
+          prev.tradeRoutes ?? []
+        );
+        return applyPlayerCrisisCheck(prev, updated);
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
   const handleSelectRegion = useCallback(
     (rx: number, rz: number, biome?: RegionBiome) => {
@@ -1404,11 +1583,12 @@ export default function App() {
         soundEngine.playBuild();
         setRegionMapOpen(false);
         clearBuildingFocus();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+        const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
       });
     },
-    [clearBuildingFocus]
+    [applyPlayerCrisisCheck, clearBuildingFocus]
   );
 
   const handleAddTradeRoute = useCallback(
@@ -1431,30 +1611,39 @@ export default function App() {
           return res.nextState;
         }
         soundEngine.playBuild();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+        const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
       });
     },
-    []
+    [applyPlayerCrisisCheck]
   );
 
-  const handleToggleTradeRoute = useCallback((routeId: string) => {
-    soundEngine.playClick();
-    setGameState((prev) => {
-      const next = toggleInterRegionTradeRoute(prev, routeId);
-      const savedAt = saveGameStateToLocalStorage(next);
-      return savedAt ? { ...next, lastSavedAt: savedAt } : next;
-    });
-  }, []);
+  const handleToggleTradeRoute = useCallback(
+    (routeId: string) => {
+      soundEngine.playClick();
+      setGameState((prev) => {
+        const next = toggleInterRegionTradeRoute(prev, routeId);
+        const resolved = applyPlayerCrisisCheck(prev, next);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
-  const handleRemoveTradeRoute = useCallback((routeId: string) => {
-    soundEngine.playClick();
-    setGameState((prev) => {
-      const next = removeInterRegionTradeRoute(prev, routeId);
-      const savedAt = saveGameStateToLocalStorage(next);
-      return savedAt ? { ...next, lastSavedAt: savedAt } : next;
-    });
-  }, []);
+  const handleRemoveTradeRoute = useCallback(
+    (routeId: string) => {
+      soundEngine.playClick();
+      setGameState((prev) => {
+        const next = removeInterRegionTradeRoute(prev, routeId);
+        const resolved = applyPlayerCrisisCheck(prev, next);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
   const handleTakeLoan = useCallback(
     (principal: number, termMonths: 6 | 12) => {
@@ -1462,41 +1651,47 @@ export default function App() {
         const res = takeBankLoan(prev, principal, termMonths);
         if (res.success) {
           soundEngine.playCashRegister();
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         return res.nextState;
       });
     },
-    []
+    [applyPlayerCrisisCheck]
   );
 
-  const handleRepayLoanEarly = useCallback((loanId: string) => {
-    setGameState((prev) => {
-      const res = repayBankLoanEarly(prev, loanId);
-      if (res.success) {
-        soundEngine.playCashRegister();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
-      }
-      soundEngine.playError();
-      return res.nextState;
-    });
-  }, []);
+  const handleRepayLoanEarly = useCallback(
+    (loanId: string) => {
+      setGameState((prev) => {
+        const res = repayBankLoanEarly(prev, loanId);
+        if (res.success) {
+          soundEngine.playCashRegister();
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+        }
+        soundEngine.playError();
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
   const handleRestructureAllLoans = useCallback(() => {
     setGameState((prev) => {
       const res = restructureAllLoans(prev);
       if (res.success) {
         soundEngine.playCashRegister();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+        const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
       }
       soundEngine.playError();
       return res.nextState;
     });
-  }, []);
+  }, [applyPlayerCrisisCheck]);
 
   const handleCreateDeposit = useCallback(
     (principal: number, termMonths: 6 | 12) => {
@@ -1504,83 +1699,151 @@ export default function App() {
         const res = createBankDeposit(prev, principal, termMonths);
         if (res.success) {
           soundEngine.playCashRegister();
-          const savedAt = saveGameStateToLocalStorage(res.nextState);
-          return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
         soundEngine.playError();
         return res.nextState;
       });
     },
-    []
+    [applyPlayerCrisisCheck]
   );
 
-  const handleWithdrawDepositEarly = useCallback((depositId: string) => {
-    setGameState((prev) => {
-      const res = withdrawDepositEarly(prev, depositId);
-      if (res.success) {
-        soundEngine.playCashRegister();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
-      }
-      soundEngine.playError();
-      return res.nextState;
-    });
-  }, []);
+  const handleWithdrawDepositEarly = useCallback(
+    (depositId: string) => {
+      setGameState((prev) => {
+        const res = withdrawDepositEarly(prev, depositId);
+        if (res.success) {
+          soundEngine.playCashRegister();
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+        }
+        soundEngine.playError();
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
-  const handleSettleAndCloseDeposit = useCallback((depositId: string) => {
-    setGameState((prev) => {
-      const res = settleAndCloseDeposit(prev, depositId);
-      if (res.success) {
-        soundEngine.playCashRegister();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
-      }
-      soundEngine.playError();
-      return res.nextState;
-    });
-  }, []);
+  const handleSettleAndCloseDeposit = useCallback(
+    (depositId: string) => {
+      setGameState((prev) => {
+        const res = settleAndCloseDeposit(prev, depositId);
+        if (res.success) {
+          soundEngine.playCashRegister();
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+        }
+        soundEngine.playError();
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
   const handleClaimDisasterReliefGrant = useCallback(() => {
     setGameState((prev) => {
       const res = claimDisasterReliefGrant(prev);
       if (res.success) {
         soundEngine.playCashRegister();
-        if (prev.isCrisis && !res.nextState.isCrisis) {
-          soundEngine.playLevelUp();
+        const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      }
+      soundEngine.playError();
+      return res.nextState;
+    });
+  }, [applyPlayerCrisisCheck]);
+
+  const handleUnreservePublicLand = useCallback(
+    (x: number, z: number) => {
+      setGameState((prev) => {
+        const res = unreservePublicLand(prev, x, z);
+        if (res.success) {
+          soundEngine.playLandStamp();
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
-      }
-      soundEngine.playError();
-      return res.nextState;
-    });
-  }, []);
+        soundEngine.playError();
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
-  const handleUnreservePublicLand = useCallback((x: number, z: number) => {
-    setGameState((prev) => {
-      const res = unreservePublicLand(prev, x, z);
-      if (res.success) {
-        soundEngine.playLandStamp();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
-      }
-      soundEngine.playError();
-      return res.nextState;
-    });
-  }, []);
+  const handleMortgageReservedLand = useCallback(
+    (x: number, z: number) => {
+      setGameState((prev) => {
+        const res = mortgageReservedLand(prev, x, z);
+        if (res.success) {
+          soundEngine.playCashRegister();
+          const resolved = applyPlayerCrisisCheck(prev, res.nextState);
+          const savedAt = saveGameStateToLocalStorage(resolved);
+          return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+        }
+        soundEngine.playError();
+        return res.nextState;
+      });
+    },
+    [applyPlayerCrisisCheck]
+  );
 
-  const handleMortgageReservedLand = useCallback((x: number, z: number) => {
+  const handleDevUpdateConfig = useCallback(
+    (patch: Partial<DevModeConfig>) => {
+      soundEngine.playClick();
+      setGameState((prev) => {
+        const updated = updateDevModeConfig(prev, patch);
+        const resolved = applyPlayerCrisisCheck(prev, updated);
+        showEventBanner(resolved.lastEventBanner);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      });
+    },
+    [applyPlayerCrisisCheck, showEventBanner]
+  );
+
+  const handleDevAddTreasury = useCallback(
+    (amountBillion = 5000) => {
+      soundEngine.playCashRegister();
+      setGameState((prev) => {
+        const updated = applyDevAddTreasury(prev, amountBillion);
+        const resolved = applyPlayerCrisisCheck(prev, updated);
+        showEventBanner(resolved.lastEventBanner);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      });
+    },
+    [applyPlayerCrisisCheck, showEventBanner]
+  );
+
+  const handleDevSetCityLevel = useCallback(
+    (targetLevel: CityLevel) => {
+      soundEngine.playLevelUp();
+      setGameState((prev) => {
+        const updated = applyDevSetCityLevel(prev, targetLevel);
+        const resolved = applyPlayerCrisisCheck(prev, updated);
+        showEventBanner(resolved.lastEventBanner);
+        const savedAt = saveGameStateToLocalStorage(resolved);
+        return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
+      });
+    },
+    [applyPlayerCrisisCheck, showEventBanner]
+  );
+
+  const handleDevFullBoost = useCallback(() => {
+    soundEngine.playLevelUp();
     setGameState((prev) => {
-      const res = mortgageReservedLand(prev, x, z);
-      if (res.success) {
-        soundEngine.playCashRegister();
-        const savedAt = saveGameStateToLocalStorage(res.nextState);
-        return savedAt ? { ...res.nextState, lastSavedAt: savedAt } : res.nextState;
-      }
-      soundEngine.playError();
-      return res.nextState;
+      const updated = applyDevFullBoost(prev);
+      const resolved = applyPlayerCrisisCheck(prev, updated);
+      showEventBanner(resolved.lastEventBanner);
+      const savedAt = saveGameStateToLocalStorage(resolved);
+      return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
     });
-  }, []);
+  }, [applyPlayerCrisisCheck, showEventBanner]);
 
   // Chặn lan truyền sự kiện chuột trên thanh HUD để không bị truyền ngược xuống lớp Three.js canvas phía sau
   const stopHudPropagation = useCallback((e: React.SyntheticEvent) => {
@@ -1741,6 +2004,12 @@ export default function App() {
           onMortgageReservedLand={handleMortgageReservedLand}
           onStartLandAuction={handleStartPublicLandAuction}
           onAuctionReservedLand={handleAuctionReservedLand}
+          onSwitchUniversityOwnership={handleSwitchUniversityOwnership}
+          onSetUniversityTuition={handleSetUniversityTuition}
+          onToggleResearchTarget={handleToggleResearchTarget}
+          onToggleResearchAutoRenew={handleToggleResearchAutoRenew}
+          onExecuteResearchExchange={handleExecuteResearchExchange}
+          onLocateTileCoords={handleLocateTileCoords}
           onReleaseToPan={handleReleaseToolToFreePan}
           onClose={() => setContextMenu(null)}
         />
@@ -2098,6 +2367,46 @@ export default function App() {
                 <div />
               )}
 
+              {/* Cảnh báo thiếu sinh viên trao đổi Viện Nghiên cứu (Ngày 25 / Auto-Renew Ngày 30) */}
+              {!activePolicyDrawer &&
+                (gameState.researchShortageAlerts?.length ?? 0) > 0 && (
+                  <div
+                    data-testid="ri-shortage-alert-stack"
+                    onMouseMove={stopHudPropagation}
+                    onMouseOver={stopHudPropagation}
+                    onClick={stopHudPropagation}
+                    className="pointer-events-auto flex flex-col gap-1.5 max-w-sm ml-auto mr-1"
+                  >
+                    {gameState.researchShortageAlerts!.slice(0, 3).map((alert) => (
+                      <div
+                        key={alert.id}
+                        data-testid={`ri-shortage-alert-${alert.id}`}
+                        className="rounded-xl border border-amber-400/80 bg-[#1e1507]/95 px-3 py-2 text-[11px] text-amber-100 shadow-2xl flex items-start justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleLocateResearchAlert(alert.riX, alert.riZ)}
+                          className="text-left leading-snug hover:text-amber-300 cursor-pointer flex-1"
+                        >
+                          <span className="font-extrabold text-amber-300">
+                            ⚠️ Cảnh báo Viện NC:
+                          </span>{' '}
+                          {alert.message}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Đóng cảnh báo Viện Nghiên cứu"
+                          data-testid={`ri-shortage-dismiss-${alert.id}`}
+                          onClick={() => handleDismissResearchShortageAlert(alert.id)}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer shrink-0"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
               {/* Bảng Trợ Lý Cố Vấn Kinh Tế tích hợp trực tiếp trên HUD (EA02: Điều hướng 3D & Chẩn đoán tại chỗ) */}
               {advisorHudOpen && !activePolicyDrawer && (
                 <CityAdvisorPanel
@@ -2213,11 +2522,16 @@ export default function App() {
         onClose={() => setBankModalOpen(false)}
       />
 
-      {/* How to Play & Auto-Save Settings Modal */}
+      {/* How to Play & Auto-Save Settings Modal (+ Hidden Dev Mode) */}
       <HowToPlayModal
         open={howToPlayOpen}
+        gameState={gameState}
         lastSavedAt={gameState.lastSavedAt}
         onClearAutoSave={handleClearAutoSave}
+        onDevUpdateConfig={handleDevUpdateConfig}
+        onDevAddTreasury={handleDevAddTreasury}
+        onDevSetCityLevel={handleDevSetCityLevel}
+        onDevFullBoost={handleDevFullBoost}
         onClose={() => setHowToPlayOpen(false)}
       />
 

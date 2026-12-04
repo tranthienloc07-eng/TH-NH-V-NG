@@ -1,6 +1,7 @@
 import React from 'react';
 import { soundEngine } from '../game/audio';
 import {
+  evaluateCityCrisisStatus,
   formatVnd,
   getPolicyUnlockRequirementLabel,
   MAX_REGIONS,
@@ -174,8 +175,11 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
     ? 'text-rose-400'
     : 'text-emerald-300';
 
+  const liveCrisisEval = evaluateCityCrisisStatus(gameState);
+  const isCrisisActive = gameState.isCrisis && liveCrisisEval.inCrisis;
+
   const warnings: string[] = [];
-  if (gameState.isCrisis) {
+  if (isCrisisActive) {
     warnings.push(`Khủng hoảng (${gameState.crisisTimer}T)`);
   }
   if (metrics.socialStability < 35) {
@@ -191,7 +195,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
     warnings.push(`Điện/Nước ${Math.round(utilityLoad)}%`);
   }
   const isSevereWarning =
-    gameState.isCrisis ||
+    isCrisisActive ||
     metrics.socialStability < 25 ||
     metrics.happiness < 25 ||
     utilityLoad > 120;
@@ -420,7 +424,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
             <span
               data-testid="hud-happiness-stability"
               className={`hero-numeral text-xs leading-tight font-extrabold whitespace-nowrap ${
-                gameState.isCrisis ||
+                isCrisisActive ||
                 metrics.happiness < 35 ||
                 metrics.socialStability < 25
                   ? 'text-rose-400'
@@ -507,7 +511,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                 </div>
               </div>
 
-              {gameState.isCrisis && (
+              {isCrisisActive && (
                 <div
                   data-testid="hud-crisis-status"
                   className="mt-1.5 rounded-md border border-rose-400 bg-rose-500/25 px-2 py-1 text-rose-100"

@@ -37,15 +37,20 @@ import {
   TRADE_RESOURCE_LABELS,
 } from './constants';
 import {
+  allocateUniversityStudents,
+  applyDevModeToMetrics,
   calculateMacroEconomy,
   calculateRegionalTradeSummary,
+  computeCityCrisisEvaluation,
   evaluateConcertEligibility,
   evaluateImmediateCrisisClear,
   evaluatePublicInfraAndAdminStatus,
+  findLinkedUniversitiesForInstitute,
   getRegionLaborBalance,
   getTileDetailedReport,
   GlobalLedger,
   runEndOfMonthSettlement,
+  runJobPathfindingSystem,
 } from './economy';
 import {
   auctionReservedLand,
@@ -58,9 +63,11 @@ import {
   AdvisorRecommendation,
   BankDeposit,
   BankLoan,
+  CityCrisisEvaluation,
   CityGameState,
   CityLevel,
   CrisisType,
+  DevModeConfig,
   DifficultyLevel,
   GameStateMode,
   ImmigrationTierValveDetail,
@@ -71,6 +78,7 @@ import {
   MonthlyCitEntry,
   RegionBiome,
   RegionState,
+  ResearchShortageAlert,
   RunSnapshot,
   SeasonType,
   TieredImmigrationValves,
@@ -99,6 +107,79 @@ export function getRegionTradeGridMap(
   }
   result[activeKey] = state.grid;
   return result;
+}
+
+export function evaluateCityCrisisStatus(
+  state: CityGameState
+): CityCrisisEvaluation {
+  return computeCityCrisisEvaluation(state);
+}
+
+export function reconcileCityCrisisState(state: CityGameState): CityGameState {
+  if (!state.isCrisis) return state;
+  const evalRes = evaluateCityCrisisStatus(state);
+  if (!evalRes.shouldClearCrisis) {
+    return state;
+  }
+
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextRegionGrids = {
+    ...(state.regionGrids ?? {}),
+    [regKey]: state.grid,
+  };
+
+  const rawCleanMetrics = calculateMacroEconomy(
+    state.grid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    0,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
+  );
+
+  const cleanMetrics = aggregateUnlockedRegionsMetrics(
+    nextRegionGrids,
+    state.unlockedRegions ?? [regKey],
+    regKey,
+    rawCleanMetrics,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    0,
+    state.difficulty,
+    state.tradeRoutes ?? [],
+    state.regions,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
+  );
+
+  const clearedState: CityGameState = {
+    ...state,
+    isCrisis: false,
+    crisisType: undefined,
+    crisisTimer: 0,
+    crisisMonthsElapsed: 0,
+    consecutiveNegativeBudgetMonths: state.treasury < 0 ? 1 : 0,
+    metrics: cleanMetrics,
+    lastEventBanner:
+      '✨ ĐÃ GIẢI TRỪ KHỦNG HOẢNG TỨC THÌ: Gỡ bỏ ngay án phạt PCI & Di cư, đô thị ổn định trở lại!',
+  };
+  clearedState.alerts = computeRegionAlerts(clearedState);
+  clearedState.advisors = generateCityAdvisorBriefing(clearedState);
+  clearedState.regions = {
+    ...(state.regions ?? {}),
+    [regKey]: buildRegionStateFromCityState(clearedState, regKey),
+  };
+  return clearedState;
 }
 
 export function computeRegionAlerts(
@@ -176,6 +257,7 @@ export function buildRegionStateFromCityState(
     floodPaidThisMonth: state.floodPaidThisMonth ?? 0,
     advisors: state.advisors ?? null,
     alerts: state.alerts ?? computeRegionAlerts(state),
+    researchShortageAlerts: [...(state.researchShortageAlerts ?? [])],
   };
 }
 
@@ -254,7 +336,8 @@ export function aggregateUnlockedRegionsMetrics(
   regionsMap?: Record<string, RegionState>,
   currentMonth?: number,
   currentYear?: number,
-  activeCityLevel: CityLevel = 1
+  activeCityLevel: CityLevel = 1,
+  devMode?: DevModeConfig
 ): MacroMetrics {
   const tradeSummary =
     unlockedRegions.length > 1 && tradeRoutes && tradeRoutes.length > 0
@@ -286,9 +369,10 @@ export function aggregateUnlockedRegionsMetrics(
           activeTradeBonus,
           currentMonth,
           currentYear,
-          activeCityLevel
+          activeCityLevel,
+          devMode
         )
-      : activeMetrics;
+      : applyDevModeToMetrics(activeMetrics, devMode);
 
   const totals = computeGlobalVictoryTotals(
     regionGrids,
@@ -313,7 +397,7 @@ export function aggregateUnlockedRegionsMetrics(
     (isolatedActiveMetrics.monthlyExpense + importFee).toFixed(2)
   );
 
-  return {
+  return applyDevModeToMetrics({
     ...isolatedActiveMetrics,
     monthlyRevenue: adjustedRevenue,
     monthlyExpense: adjustedExpense,
@@ -328,7 +412,7 @@ export function aggregateUnlockedRegionsMetrics(
     tradeSupplyChainBonus: activeTradeBonus?.supplyChainBonus ?? 0,
     tradeExportRevenue: exportRev,
     tradeImportFee: importFee,
-  };
+  }, devMode);
 }
 
 /**
@@ -438,7 +522,12 @@ export function triggerShowbizConcert(state: CityGameState): {
     3,
     nextTreasury,
     state.crisisMonthsElapsed,
-    state.difficulty
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
   );
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     nextRegionGrids,
@@ -451,19 +540,27 @@ export function triggerShowbizConcert(state: CityGameState): {
     nextTreasury,
     state.crisisMonthsElapsed,
     state.difficulty,
-    state.tradeRoutes ?? []
+    state.tradeRoutes ?? [],
+    state.regions,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
+  const nextConcertState = reconcileCityCrisisState({
+    ...state,
+    activeConcertMonths: 3,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    grid: nextGrid,
+    regionGrids: nextRegionGrids,
+    metrics: nextMetrics,
+    lastEventBanner: `ĐẠI NHẠC HỘI SHOWBIZ QUỐC TẾ: Thu +${formatVnd(revenueAdded, true)} thuế sự kiện từ ${check.readyStadiumCount} Tổ hợp Showbiz (kéo dài 3 tháng)!`,
+  });
+
   return {
-    nextState: {
-      ...state,
-      activeConcertMonths: 3,
-      treasury: nextTreasury,
-      grid: nextGrid,
-      regionGrids: nextRegionGrids,
-      metrics: nextMetrics,
-      lastEventBanner: `ĐẠI NHẠC HỘI SHOWBIZ QUỐC TẾ: Thu +${formatVnd(revenueAdded, true)} thuế sự kiện từ ${check.readyStadiumCount} Tổ hợp Showbiz (kéo dài 3 tháng)!`,
-    },
+    nextState: nextConcertState,
     success: true,
     revenueAdded,
   };
@@ -1011,92 +1108,14 @@ export function runImmigrationSystemStep(
 }
 
 /**
- * FIX-06.4 (Report 05): Viện Nghiên Cứu (3 người/ngày) & Đại Học Quốc Gia (5 người/ngày)
- * nâng cấp trình độ cư dân nhàn rỗi (Phổ thông -> Trung cấp -> Bằng cấp) mà không tăng tổng dân số.
+ * NU01 & RI01: Đã hủy bỏ hoàn toàn cơ chế tự động nâng bậc cư dân cũ trong nhà ở.
+ * Giữ nguyên tỷ lệ cơ cấu cư dân và không vượt trần sức chứa nhà ở.
  */
 export function runTrainingUpskillingDay(
-  grid: TileData[][],
-  policies: MacroPolicies
+  _grid: TileData[][],
+  _policies: MacroPolicies
 ): number {
-  let dailyBudget = 0;
-  for (let z = 0; z < grid.length; z++) {
-    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
-      const t = grid[z][x];
-      if (
-        (t.type !== 'research_institute' && t.type !== 'national_university') ||
-        t.constructionRemainingDays > 0 ||
-        t.isFlooded
-      ) {
-        continue;
-      }
-      const effReq = getEffectiveRequiredWorkers(t.requiredWorkers);
-      const reqTotal = effReq.unskilled + effReq.skilled + effReq.educated;
-      const assTotal =
-        Math.min(effReq.unskilled, t.assignedWorkers.unskilled) +
-        Math.min(effReq.skilled, t.assignedWorkers.skilled) +
-        Math.min(effReq.educated, t.assignedWorkers.educated);
-      if (reqTotal > 0 && assTotal / reqTotal >= 0.3) {
-        dailyBudget += t.type === 'national_university' ? 5 : 3;
-      }
-    }
-  }
-  if (dailyBudget <= 0) return 0;
-
-  const balance = getRegionLaborBalance(grid, policies);
-  let availIdleU = balance.surplus.unskilled;
-  let availIdleS = balance.surplus.skilled;
-  if (availIdleU <= 0 && availIdleS <= 0) return 0;
-
-  let totalUpgraded = 0;
-  let remBudget = dailyBudget;
-
-  // Bước 1: Ưu tiên nâng Trung cấp nhàn rỗi -> Bằng cấp khi thành phố đang thiếu Bằng cấp
-  const needEduFirst = balance.deficit.educated > 0;
-  const upgradePass = (fromTier: 'unskilled' | 'skilled', toTier: 'skilled' | 'educated', maxAllow: number): number => {
-    if (maxAllow <= 0 || remBudget <= 0) return 0;
-    let upgraded = 0;
-    let limit = Math.min(maxAllow, remBudget);
-    for (let z = 0; z < grid.length && limit > 0; z++) {
-      for (let x = 0; x < (grid[z]?.length ?? 0) && limit > 0; x++) {
-        const tile = grid[z][x];
-        if (!isResidentialTile(tile.type) || tile.constructionRemainingDays > 0) continue;
-        if (fromTier === 'unskilled' && tile.type === 'res_high') continue;
-        const canMove = Math.min(limit, tile.occupantsByTier[fromTier]);
-        if (canMove > 0) {
-          tile.occupantsByTier[fromTier] -= canMove;
-          tile.occupantsByTier[toTier] += canMove;
-          upgraded += canMove;
-          limit -= canMove;
-          remBudget -= canMove;
-        }
-      }
-    }
-    return upgraded;
-  };
-
-  if (needEduFirst) {
-    const movedS = upgradePass('skilled', 'educated', availIdleS);
-    availIdleS -= movedS;
-    totalUpgraded += movedS;
-    const movedU = upgradePass('unskilled', 'skilled', availIdleU);
-    availIdleU -= movedU;
-    totalUpgraded += movedU;
-  } else {
-    const halfBudget = Math.max(1, Math.ceil(remBudget / 2));
-    const movedU = upgradePass('unskilled', 'skilled', Math.min(availIdleU, halfBudget));
-    availIdleU -= movedU;
-    totalUpgraded += movedU;
-    const movedS = upgradePass('skilled', 'educated', availIdleS);
-    availIdleS -= movedS;
-    totalUpgraded += movedS;
-    if (remBudget > 0 && availIdleU > 0) {
-      const movedU2 = upgradePass('unskilled', 'skilled', availIdleU);
-      availIdleU -= movedU2;
-      totalUpgraded += movedU2;
-    }
-  }
-
-  return totalUpgraded;
+  return 0;
 }
 
 /**
@@ -1913,6 +1932,7 @@ export function selectOrUnlockRegion(
       nextInstanceSeq: 1,
       lastDisasterGrantYear: null,
       floodPaidThisMonth: 0,
+      researchShortageAlerts: [],
       selectedTile: null,
       metrics: nextMetrics,
       lastEventBanner: victorySnap
@@ -1957,7 +1977,8 @@ export function selectOrUnlockRegion(
     undefined,
     state.month,
     state.year,
-    targetCityLevel
+    targetCityLevel,
+    state.devMode
   );
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     syncedRegionGrids,
@@ -1974,7 +1995,8 @@ export function selectOrUnlockRegion(
     syncedRegions,
     state.month,
     state.year,
-    targetCityLevel
+    targetCityLevel,
+    state.devMode
   );
 
   const switchedState: CityGameState = {
@@ -2010,6 +2032,7 @@ export function selectOrUnlockRegion(
     nextInstanceSeq: targetSaved?.nextInstanceSeq ?? 1,
     lastDisasterGrantYear: targetSaved?.lastDisasterGrantYear ?? null,
     floodPaidThisMonth: targetSaved?.floodPaidThisMonth ?? 0,
+    researchShortageAlerts: [...(targetSaved?.researchShortageAlerts ?? [])],
     selectedTile: null,
     metrics: nextMetrics,
     lastEventBanner: `Đã chuyển sang điều hành vùng: ${getRegionName(rx, rz, targetBiome)} (${REGION_BIOME_SPECS[targetBiome].shortBadge}).`,
@@ -2044,7 +2067,8 @@ export function refreshStateWithTradeMetrics(
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     syncedRegionGrids,
@@ -2061,7 +2085,8 @@ export function refreshStateWithTradeMetrics(
     state.regions,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
   const nextState: CityGameState = {
     ...state,
@@ -2075,7 +2100,7 @@ export function refreshStateWithTradeMetrics(
     ...(state.regions ?? {}),
     [regKey]: buildRegionStateFromCityState(nextState, regKey),
   };
-  return nextState;
+  return reconcileCityCrisisState(nextState);
 }
 
 export function addInterRegionTradeRoute(
@@ -2181,6 +2206,584 @@ export function stepPublicLandAndAuctionsDay(grid: TileData[][]): {
   return { readyAuctionCoords };
 }
 
+function cloneGridForNuRi(grid: TileData[][]): TileData[][] {
+  return grid.map((row) =>
+    row.map((cell) => ({
+      ...cell,
+      occupantsByTier: { ...cell.occupantsByTier },
+      requiredWorkers: { ...cell.requiredWorkers },
+      assignedWorkers: { ...cell.assignedWorkers },
+      citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+      universityEnrolledStudents: cell.universityEnrolledStudents
+        ? { ...cell.universityEnrolledStudents }
+        : undefined,
+      riSelectedSubsidyCoords: cell.riSelectedSubsidyCoords
+        ? cell.riSelectedSubsidyCoords.map((c) => ({ ...c }))
+        : undefined,
+      riShortageAlerts: cell.riShortageAlerts
+        ? [...cell.riShortageAlerts]
+        : undefined,
+    }))
+  );
+}
+
+function syncNuRiGridMutation(
+  state: CityGameState,
+  nextGrid: TileData[][],
+  banner?: string
+): CityGameState {
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
+  const rawMetrics = calculateMacroEconomy(
+    nextGrid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
+  );
+  const nextMetrics = aggregateUnlockedRegionsMetrics(
+    nextRegionGrids,
+    state.unlockedRegions,
+    regKey,
+    rawMetrics,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    state.tradeRoutes ?? [],
+    state.regions,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
+  );
+
+  const nextState: CityGameState = {
+    ...state,
+    grid: nextGrid,
+    regionGrids: nextRegionGrids,
+    metrics: nextMetrics,
+    lastEventBanner: banner ?? state.lastEventBanner,
+  };
+  nextState.alerts = computeRegionAlerts(nextState);
+  nextState.advisors = generateCityAdvisorBriefing(nextState);
+  nextState.regions = {
+    ...(state.regions ?? {}),
+    [regKey]: buildRegionStateFromCityState(nextState, regKey),
+  };
+  return reconcileCityCrisisState(nextState);
+}
+
+/**
+ * RI01: Ngày 25 hàng tháng kiểm tra cảnh báo thiếu sinh viên cho Auto-Renew.
+ */
+export function checkResearchInstituteDay25Shortages(
+  grid: TileData[][],
+  pci: number,
+  month: number,
+  year: number
+): ResearchShortageAlert[] {
+  const alerts: ResearchShortageAlert[] = [];
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const ri = grid[z][x];
+      if (
+        !ri ||
+        ri.type !== 'research_institute' ||
+        ri.constructionRemainingDays > 0 ||
+        ri.isFlooded
+      ) {
+        continue;
+      }
+      if (ri.riAutoRenew === false) continue;
+
+      const linked = findLinkedUniversitiesForInstitute(grid, ri.x, ri.z, pci);
+      if (linked.length === 0) continue;
+
+      const unsubPublic = linked.filter(
+        (u) => u.ownershipMode === 'public' && !u.isSubsidized
+      );
+      if (unsubPublic.length === 0) continue;
+
+      const selectedSet = new Set(
+        (ri.riSelectedSubsidyCoords ?? []).map((c) => `${c.x},${c.z}`)
+      );
+      const selectedUnsubCount = unsubPublic.filter((u) =>
+        selectedSet.has(`${u.x},${u.z}`)
+      ).length;
+      const neededSlots =
+        selectedUnsubCount > 0 ? selectedUnsubCount : unsubPublic.length;
+      const neededStudents = neededSlots * 200;
+
+      const totalLinkedStudents = Math.min(
+        3000,
+        linked.reduce((sum, u) => sum + u.enrolledStudents, 0)
+      );
+      const alreadySent = ri.riExchangeSentCountThisCycle ?? 0;
+      const availableStudents = Math.max(0, totalLinkedStudents - alreadySent);
+
+      if (availableStudents < neededStudents) {
+        const riName =
+          ri.displayName ||
+          ri.customName ||
+          `Viện Nghiên Cứu (${ri.x + 1},${ri.z + 1})`;
+        const message = `${riName}: Thiếu sinh viên trao đổi cho Auto-Renew (${availableStudents}/${neededStudents} SV · cần 200 SV/trường công lập).`;
+        ri.riShortageAlerts = [...(ri.riShortageAlerts ?? []), message].slice(-5);
+        alerts.push({
+          id: `ri-shortage-d25-${ri.x}-${ri.z}-${year}-${month}`,
+          riX: ri.x,
+          riZ: ri.z,
+          riName,
+          message,
+          month,
+          year,
+        });
+      }
+    }
+  }
+  return alerts;
+}
+
+/**
+ * RI01: Ngày 30 trước khi quyết toán cuối tháng, tự động gia hạn trợ giá 100% Upkeep + R&D
+ * cho các Viện Nghiên cứu bật Auto-Renew (200 SV/trường công lập).
+ */
+export function runResearchInstituteAutoRenewPass(
+  grid: TileData[][],
+  pci: number,
+  settledMonth: number,
+  settledYear: number
+): ResearchShortageAlert[] {
+  const shortageAlerts: ResearchShortageAlert[] = [];
+
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const ri = grid[z][x];
+      if (
+        !ri ||
+        ri.type !== 'research_institute' ||
+        ri.constructionRemainingDays > 0 ||
+        ri.isFlooded
+      ) {
+        continue;
+      }
+      if (ri.riAutoRenew === false) continue;
+
+      const linked = findLinkedUniversitiesForInstitute(grid, ri.x, ri.z, pci);
+      if (linked.length === 0) continue;
+
+      const totalLinkedStudents = Math.min(
+        3000,
+        linked.reduce((sum, u) => sum + u.enrolledStudents, 0)
+      );
+      let alreadySent = ri.riExchangeSentCountThisCycle ?? 0;
+      let availableStudents = Math.max(0, totalLinkedStudents - alreadySent);
+      const riName =
+        ri.displayName ||
+        ri.customName ||
+        `Viện Nghiên Cứu (${ri.x + 1},${ri.z + 1})`;
+
+      const unsubPublic = linked.filter(
+        (u) =>
+          u.ownershipMode === 'public' &&
+          !grid[u.z]?.[u.x]?.universitySubsidizedByResearch
+      );
+
+      if (unsubPublic.length > 0) {
+        const selectedSet = new Set(
+          (ri.riSelectedSubsidyCoords ?? []).map((c) => `${c.x},${c.z}`)
+        );
+        const prioritized = [...unsubPublic].sort((a, b) => {
+          const aSel = selectedSet.has(`${a.x},${a.z}`) ? 1 : 0;
+          const bSel = selectedSet.has(`${b.x},${b.z}`) ? 1 : 0;
+          if (aSel !== bSel) return bSel - aSel;
+          return b.upkeep - a.upkeep;
+        });
+
+        const slots = Math.floor(availableStudents / 200);
+        const toSubsidize = prioritized.slice(0, slots);
+        for (const u of toSubsidize) {
+          const targetTile = grid[u.z]?.[u.x];
+          if (!targetTile) continue;
+          targetTile.universitySubsidizedByResearch = true;
+          targetTile.universitySubsidizedInstituteName = riName;
+          targetTile.subsidyNote = `Auto-Renew ${riName}: Tài trợ 100% Upkeep`;
+        }
+
+        if (toSubsidize.length > 0) {
+          const consumed = toSubsidize.length * 200;
+          alreadySent += consumed;
+          availableStudents = Math.max(0, availableStudents - consumed);
+          ri.riExchangeSentCountThisCycle = alreadySent;
+          ri.riTechTransferActive = true;
+        }
+
+        const selectedUnsubCount = unsubPublic.filter((u) =>
+          selectedSet.has(`${u.x},${u.z}`)
+        ).length;
+        const desiredSlots =
+          selectedUnsubCount > 0 ? selectedUnsubCount : unsubPublic.length;
+        if (toSubsidize.length < desiredSlots) {
+          const message = `${riName}: Không đủ sinh viên Auto-Renew cuối tháng (chỉ tài trợ ${toSubsidize.length}/${desiredSlots} ĐHQG công lập).`;
+          ri.riShortageAlerts = [...(ri.riShortageAlerts ?? []), message].slice(-5);
+          shortageAlerts.push({
+            id: `ri-shortage-d30-${ri.x}-${ri.z}-${settledYear}-${settledMonth}`,
+            riX: ri.x,
+            riZ: ri.z,
+            riName,
+            message,
+            month: settledMonth,
+            year: settledYear,
+          });
+        }
+      } else if (!ri.riTechTransferActive && availableStudents >= 200) {
+        ri.riExchangeSentCountThisCycle = alreadySent + 200;
+        ri.riTechTransferActive = true;
+      }
+    }
+  }
+
+  return shortageAlerts;
+}
+
+/**
+ * NU01: Chuyển đổi Đại học Quốc gia từ Công lập -> Tư nhân (chỉ 1 lần duy nhất, khóa vĩnh viễn).
+ */
+export function switchUniversityOwnership(
+  state: CityGameState,
+  x: number,
+  z: number
+): { nextState: CityGameState; success: boolean; message?: string } {
+  const existing = state.grid[z]?.[x];
+  if (!existing || existing.type !== 'national_university') {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Ô đất không phải Đại học Quốc gia.',
+    };
+  }
+  if (
+    existing.universityOwnershipLocked ||
+    existing.universityOwnershipMode === 'private'
+  ) {
+    return {
+      nextState: state,
+      success: false,
+      message:
+        'Đại học đã khóa vĩnh viễn ở chế độ Tư nhân, không thể chuyển ngược lại Công lập!',
+    };
+  }
+
+  const nextGrid = cloneGridForNuRi(state.grid);
+  const tile = nextGrid[z][x];
+  tile.universityOwnershipMode = 'private';
+  tile.universityOwnershipLocked = true;
+  tile.universityTuitionMultiplier = 2.5;
+  tile.universitySubsidizedByResearch = false;
+  tile.universitySubsidizedInstituteName = undefined;
+  tile.subsidyNote = undefined;
+
+  const uniName =
+    tile.displayName || tile.customName || `ĐHQG (${x + 1},${z + 1})`;
+  const nextState = syncNuRiGridMutation(
+    state,
+    nextGrid,
+    `🎓 ${uniName}: Đã chuyển đổi vĩnh viễn sang chế độ Tư nhân (Học phí 2.5x · 0 Upkeep · Tối đa 350 SV).`
+  );
+  return {
+    nextState,
+    success: true,
+    message: nextState.lastEventBanner,
+  };
+}
+
+/**
+ * NU01: Điều chỉnh hệ số học phí độc lập cho từng ĐHQG Công lập (0.5x - 2.0x).
+ */
+export function setUniversityTuitionMultiplier(
+  state: CityGameState,
+  x: number,
+  z: number,
+  multiplier: number
+): { nextState: CityGameState; success: boolean; message?: string } {
+  const existing = state.grid[z]?.[x];
+  if (!existing || existing.type !== 'national_university') {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Ô đất không phải Đại học Quốc gia.',
+    };
+  }
+  if (
+    existing.universityOwnershipMode === 'private' ||
+    existing.universityOwnershipLocked
+  ) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Trường Tư nhân cố định học phí 2.5x, không thể điều chỉnh!',
+    };
+  }
+
+  const clamped = Math.round(Math.max(0.5, Math.min(2.0, multiplier)) * 100) / 100;
+  const nextGrid = cloneGridForNuRi(state.grid);
+  nextGrid[z][x].universityTuitionMultiplier = clamped;
+
+  const nextState = syncNuRiGridMutation(state, nextGrid);
+  return {
+    nextState,
+    success: true,
+  };
+}
+
+/**
+ * RI01: Chọn/bỏ chọn ĐHQG Công lập ưu tiên nhận trợ giá 100% Upkeep từ Viện Nghiên cứu.
+ */
+export function toggleResearchInstituteTargetUniversity(
+  state: CityGameState,
+  riX: number,
+  riZ: number,
+  uniX: number,
+  uniZ: number
+): { nextState: CityGameState; success: boolean; message?: string } {
+  const ri = state.grid[riZ]?.[riX];
+  const uni = state.grid[uniZ]?.[uniX];
+  if (!ri || ri.type !== 'research_institute') {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Ô nguồn không phải Viện Nghiên cứu.',
+    };
+  }
+  if (!uni || uni.type !== 'national_university') {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Công trình mục tiêu không phải Đại học Quốc gia.',
+    };
+  }
+
+  const linked = findLinkedUniversitiesForInstitute(
+    state.grid,
+    riX,
+    riZ,
+    state.metrics?.pci ?? 70
+  );
+  const isLinked = linked.some((u) => u.x === uniX && u.z === uniZ);
+  if (!isLinked) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Đại học này không nằm trong danh sách liên kết bán kính 4 ô!',
+    };
+  }
+  if (uni.universityOwnershipMode === 'private') {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Trường Tư nhân đã 0 Upkeep, chỉ chọn trường Công lập để trợ giá!',
+    };
+  }
+
+  const nextGrid = cloneGridForNuRi(state.grid);
+  const targetRi = nextGrid[riZ][riX];
+  const current = targetRi.riSelectedSubsidyCoords ?? [];
+  const existsIdx = current.findIndex((c) => c.x === uniX && c.z === uniZ);
+  if (existsIdx >= 0) {
+    targetRi.riSelectedSubsidyCoords = current.filter((_, i) => i !== existsIdx);
+  } else {
+    targetRi.riSelectedSubsidyCoords = [...current, { x: uniX, z: uniZ }].slice(
+      0,
+      3
+    );
+  }
+
+  const nextState = syncNuRiGridMutation(state, nextGrid);
+  return {
+    nextState,
+    success: true,
+    message:
+      existsIdx >= 0
+        ? 'Đã bỏ ưu tiên trợ giá ĐHQG này.'
+        : 'Đã đặt ưu tiên trợ giá 100% Upkeep cho ĐHQG này.',
+  };
+}
+
+/**
+ * RI01: Bật/Tắt chế độ Auto-Renew trợ giá cuối tháng cho Viện Nghiên cứu.
+ */
+export function toggleResearchInstituteAutoRenew(
+  state: CityGameState,
+  riX: number,
+  riZ: number
+): CityGameState {
+  const existing = state.grid[riZ]?.[riX];
+  if (!existing || existing.type !== 'research_institute') return state;
+
+  const nextGrid = cloneGridForNuRi(state.grid);
+  const currentlyOn = existing.riAutoRenew !== false;
+  nextGrid[riZ][riX].riAutoRenew = !currentlyOn;
+  return syncNuRiGridMutation(
+    state,
+    nextGrid,
+    !currentlyOn
+      ? 'Đã BẬT Auto-Renew trợ giá ĐHQG & R&D cuối tháng.'
+      : 'Đã TẮT Auto-Renew trợ giá cuối tháng.'
+  );
+}
+
+/**
+ * RI01: Thực hiện trao đổi sinh viên (bội số 200 SV):
+ * - Mỗi 200 SV tài trợ 100% Upkeep tháng này cho 1 ĐHQG Công lập (ưu tiên trường đã chọn hoặc Upkeep cao nhất).
+ * - Kích hoạt Chuyển giao Công nghệ R&D (+8% CIT cho ind_factory & ind_fdi, không cộng dồn).
+ */
+export function executeResearchStudentExchange(
+  state: CityGameState,
+  riX: number,
+  riZ: number,
+  studentCount: number
+): { nextState: CityGameState; success: boolean; message?: string } {
+  const existing = state.grid[riZ]?.[riX];
+  if (!existing || existing.type !== 'research_institute') {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Công trình không phải Viện Nghiên cứu.',
+    };
+  }
+  if (existing.constructionRemainingDays > 0 || existing.isFlooded) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Viện Nghiên cứu đang thi công hoặc bị ngập, chưa thể trao đổi sinh viên!',
+    };
+  }
+  if (studentCount < 200) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Cần tối thiểu 200 sinh viên cho mỗi đợt trao đổi!',
+    };
+  }
+
+  const nextGrid = cloneGridForNuRi(state.grid);
+  allocateUniversityStudents(nextGrid, state.policies);
+
+  const pci = state.metrics?.pci ?? 70;
+  const linked = findLinkedUniversitiesForInstitute(nextGrid, riX, riZ, pci);
+  if (linked.length === 0) {
+    return {
+      nextState: state,
+      success: false,
+      message: 'Chưa có Đại học Quốc gia hoàn thiện nào trong bán kính 4 ô!',
+    };
+  }
+
+  const ri = nextGrid[riZ][riX];
+  const totalLinkedStudents = Math.min(
+    3000,
+    linked.reduce((sum, u) => sum + u.enrolledStudents, 0)
+  );
+  const alreadySent = ri.riExchangeSentCountThisCycle ?? 0;
+  const availableStudents = Math.max(0, totalLinkedStudents - alreadySent);
+  const requestedBatch = Math.floor(studentCount / 200) * 200;
+
+  if (availableStudents < requestedBatch) {
+    return {
+      nextState: state,
+      success: false,
+      message: `Không đủ sinh viên khả dụng (${availableStudents}/${requestedBatch} SV)!`,
+    };
+  }
+
+  const slots = Math.floor(requestedBatch / 200);
+  const riName =
+    ri.displayName || ri.customName || `Viện Nghiên Cứu (${riX + 1},${riZ + 1})`;
+  const selectedSet = new Set(
+    (ri.riSelectedSubsidyCoords ?? []).map((c) => `${c.x},${c.z}`)
+  );
+
+  const unsubPublic = linked
+    .filter(
+      (u) =>
+        u.ownershipMode === 'public' &&
+        !nextGrid[u.z]?.[u.x]?.universitySubsidizedByResearch
+    )
+    .sort((a, b) => {
+      const aSel = selectedSet.has(`${a.x},${a.z}`) ? 1 : 0;
+      const bSel = selectedSet.has(`${b.x},${b.z}`) ? 1 : 0;
+      if (aSel !== bSel) return bSel - aSel;
+      return b.upkeep - a.upkeep;
+    });
+
+  const subsidizedNames: string[] = [];
+  for (const target of unsubPublic.slice(0, slots)) {
+    const t = nextGrid[target.z]?.[target.x];
+    if (!t) continue;
+    t.universitySubsidizedByResearch = true;
+    t.universitySubsidizedInstituteName = riName;
+    t.subsidyNote = `Được ${riName} tài trợ 100% Upkeep tháng này`;
+    subsidizedNames.push(target.name);
+  }
+
+  ri.riExchangeSentCountThisCycle = alreadySent + requestedBatch;
+  ri.riTechTransferActive = true;
+
+  const remainingAlerts = (state.researchShortageAlerts ?? []).filter(
+    (a) => !(a.riX === riX && a.riZ === riZ)
+  );
+
+  const banner =
+    subsidizedNames.length > 0
+      ? `🔬 ${riName}: Đã trao đổi ${requestedBatch} SV -> Tài trợ 100% Upkeep cho ${subsidizedNames.join(', ')} & Kích hoạt R&D (+8% CIT CN/FDI)!`
+      : `🔬 ${riName}: Đã trao đổi ${requestedBatch} SV & Kích hoạt Chuyển giao Công nghệ R&D (+8% CIT CN/FDI)!`;
+
+  const synced = syncNuRiGridMutation(
+    {
+      ...state,
+      researchShortageAlerts: remainingAlerts,
+    },
+    nextGrid,
+    banner
+  );
+  return {
+    nextState: synced,
+    success: true,
+    message: banner,
+  };
+}
+
+/**
+ * RI01: Xóa bỏ một cảnh báo thiếu sinh viên khỏi danh sách thông báo.
+ */
+export function dismissResearchShortageAlert(
+  state: CityGameState,
+  alertId: string
+): CityGameState {
+  const nextAlerts = (state.researchShortageAlerts ?? []).filter(
+    (a) => a.id !== alertId
+  );
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextState: CityGameState = {
+    ...state,
+    researchShortageAlerts: nextAlerts,
+  };
+  nextState.regions = {
+    ...(state.regions ?? {}),
+    [regKey]: buildRegionStateFromCityState(nextState, regKey),
+  };
+  return nextState;
+}
+
 export function stepSimulationDay(state: CityGameState): CityGameState {
   if (state.mode !== 'playing') return state;
 
@@ -2191,6 +2794,15 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
       requiredWorkers: { ...cell.requiredWorkers },
       assignedWorkers: { ...cell.assignedWorkers },
       citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+      universityEnrolledStudents: cell.universityEnrolledStudents
+        ? { ...cell.universityEnrolledStudents }
+        : undefined,
+      riSelectedSubsidyCoords: cell.riSelectedSubsidyCoords
+        ? cell.riSelectedSubsidyCoords.map((c) => ({ ...c }))
+        : undefined,
+      riShortageAlerts: cell.riShortageAlerts
+        ? [...cell.riShortageAlerts]
+        : undefined,
     }))
   );
 
@@ -2239,7 +2851,8 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   // MDP-01: Rải đều chi phí khắc phục ngập úng theo từng ngày (dailyFlood = monthlyFlood / 30)
@@ -2267,7 +2880,8 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     state.regions,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const prevLevel = state.cityLevel ?? 1;
@@ -2280,11 +2894,15 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
   nextMetrics.tieredImmigrationValves = tieredValves;
   nextMetrics.immigrationReductionPercent = immigrationValve.reductionPercent;
   nextMetrics.immigrationValveReason = immigrationValve.reason;
-  const nextCityLevel = computeCityLevel(
+  const naturalNextLevel = computeCityLevel(
     nextMetrics.population,
     nextTreasuryAfterDailyFlood,
     prevLevel
   );
+  const nextCityLevel =
+    state.devMode?.enabled && state.devMode.pinnedCityLevel
+      ? state.devMode.pinnedCityLevel
+      : naturalNextLevel;
   const obEval = evaluateOnboardingProgress(
     nextGrid,
     nextMetrics.population,
@@ -2310,6 +2928,29 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     const nextSeasonText =
       state.month === 5 ? 'Mùa Mưa Bão (T6)' : 'Đỉnh Triều Cường (T10)';
     banner = `⚠️ CẢNH BÁO SỚM 10 NGÀY: Sắp bước vào ${nextSeasonText}! Còn ${nextMetrics.unprotectedUrbanTileCount} ô đô thị chưa có cống bảo vệ — hãy Xây Cống Ngay [V].`;
+  }
+
+  // RI01: Kiểm tra ngày 25 hàng tháng -> cảnh báo thiếu sinh viên để Auto-Renew nếu không đủ
+  let nextResearchShortageAlerts = [...(state.researchShortageAlerts ?? [])];
+  if (nextDay === 25) {
+    const day25Alerts = checkResearchInstituteDay25Shortages(
+      nextGrid,
+      nextMetrics.pci,
+      state.month,
+      state.year
+    );
+    if (day25Alerts.length > 0) {
+      const existingIds = new Set(nextResearchShortageAlerts.map((a) => a.id));
+      for (const a of day25Alerts) {
+        if (!existingIds.has(a.id)) {
+          nextResearchShortageAlerts.push(a);
+          existingIds.add(a.id);
+        }
+      }
+      if (banner === state.lastEventBanner) {
+        banner = `⚠️ ${day25Alerts[0].message}`;
+      }
+    }
   }
 
   const totals = computeGlobalVictoryTotals(
@@ -2367,6 +3008,7 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     onboardingStep: obEval.onboardingStep,
     onboardingCompleted: obEval.onboardingCompleted,
     completedQuests: obEval.completedQuests,
+    researchShortageAlerts: nextResearchShortageAlerts,
     lastEventBanner: victorySnap ? victorySnap.reason : banner,
   };
 
@@ -2378,9 +3020,14 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
     }
   }
 
-  // CrU01: Giải trừ khủng hoảng tức thì ngay trong nhịp ngày nếu đạt điều kiện
-  const crisisRes = evaluateImmediateCrisisClear(nextState);
-  nextState = crisisRes.nextState;
+  // CrU01: Kiểm tra evaluateCityCrisisStatus(state) & giải trừ khủng hoảng tức thì ngay trong nhịp ngày nếu đạt điều kiện
+  const crisisEval = evaluateCityCrisisStatus(nextState);
+  if (crisisEval.shouldClearCrisis) {
+    nextState = reconcileCityCrisisState(nextState);
+  } else {
+    const crisisRes = evaluateImmediateCrisisClear(nextState);
+    nextState = crisisRes.nextState;
+  }
   nextState.alerts = computeRegionAlerts(nextState);
   nextState.advisors = generateCityAdvisorBriefing(nextState);
   nextState.regions = {
@@ -2423,6 +3070,15 @@ export function stepSimulationMonth(
         requiredWorkers: { ...cell.requiredWorkers },
         assignedWorkers: { ...cell.assignedWorkers },
         citHistory: cell.citHistory ? [...cell.citHistory] : undefined,
+        universityEnrolledStudents: cell.universityEnrolledStudents
+          ? { ...cell.universityEnrolledStudents }
+          : undefined,
+        riSelectedSubsidyCoords: cell.riSelectedSubsidyCoords
+          ? cell.riSelectedSubsidyCoords.map((c) => ({ ...c }))
+          : undefined,
+        riShortageAlerts: cell.riShortageAlerts
+          ? [...cell.riShortageAlerts]
+          : undefined,
       };
       if (updated.constructionRemainingDays > 0) {
         updated.constructionRemainingDays = 0;
@@ -2482,6 +3138,16 @@ export function stepSimulationMonth(
     }
   }
 
+  // RI01: Cập nhật tuyển sinh ĐH và chạy Auto-Renew trước khi chốt sổ cuối tháng
+  runJobPathfindingSystem(nextGrid, state.policies);
+  allocateUniversityStudents(nextGrid, state.policies);
+  const autoRenewShortageAlerts = runResearchInstituteAutoRenewPass(
+    nextGrid,
+    state.metrics?.pci ?? 70,
+    settledMonth,
+    settledYear
+  );
+
   const tempRegionGrids = { ...workingBaseState.regionGrids, [regKey]: nextGrid };
 
   const rawPreMetrics = calculateMacroEconomy(
@@ -2495,7 +3161,8 @@ export function stepSimulationMonth(
     undefined,
     nextMonth,
     nextYear,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
   const preMetrics = aggregateUnlockedRegionsMetrics(
     tempRegionGrids,
@@ -2512,7 +3179,8 @@ export function stepSimulationMonth(
     state.regions,
     nextMonth,
     nextYear,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const fdiBonus =
@@ -2692,7 +3360,11 @@ export function stepSimulationMonth(
 
   // --- CHU KỲ KIỂM TRA CUỐI THÁNG (END OF MONTH CHECK — NGÀY 30) ---
   if (state.isCrisis) {
+    const floodStillBlocking =
+      state.crisisType === 'flood' &&
+      (preMetrics.floodedTileCount > 0 || preMetrics.drainageCoverage < 80);
     const recovered =
+      !floodStillBlocking &&
       preMetrics.happiness > 40 &&
       preMetrics.socialStability >= 20 &&
       nextConsecutiveNegBudget < 2;
@@ -2740,6 +3412,21 @@ export function stepSimulationMonth(
     }
   }
 
+  // RI01: Sau khi chốt sổ tháng cũ xong, đặt lại trạng thái tài trợ & R&D cho chu kỳ tháng mới (chỉ có hiệu lực 1 tháng)
+  for (let z = 0; z < nextGrid.length; z++) {
+    for (let x = 0; x < (nextGrid[z]?.length ?? 0); x++) {
+      const t = nextGrid[z][x];
+      if (t.type === 'national_university') {
+        t.universitySubsidizedByResearch = false;
+        t.universitySubsidizedInstituteName = undefined;
+        t.subsidyNote = undefined;
+      } else if (t.type === 'research_institute') {
+        t.riTechTransferActive = false;
+        t.riExchangeSentCountThisCycle = 0;
+      }
+    }
+  }
+
   const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
   const prevLevel = state.cityLevel ?? 1;
   const rawNextMetrics = calculateMacroEconomy(
@@ -2753,7 +3440,8 @@ export function stepSimulationMonth(
     undefined,
     nextMonth,
     nextYear,
-    prevLevel
+    prevLevel,
+    state.devMode
   );
   const nextMetrics = aggregateUnlockedRegionsMetrics(
     nextRegionGrids,
@@ -2770,7 +3458,8 @@ export function stepSimulationMonth(
     state.regions,
     nextMonth,
     nextYear,
-    prevLevel
+    prevLevel,
+    state.devMode
   );
   nextMetrics.monthlyBankNet = roundedBankNet;
   const monthTieredValves = evaluateTieredImmigrationValves({
@@ -2787,11 +3476,15 @@ export function stepSimulationMonth(
   nextMetrics.immigrationReductionPercent = monthValveSummary.reductionPercent;
   nextMetrics.immigrationValveReason = monthValveSummary.reason;
 
-  const nextCityLevel = computeCityLevel(
+  const naturalMonthCityLevel = computeCityLevel(
     nextMetrics.population,
     nextTreasury,
     prevLevel
   );
+  const nextCityLevel =
+    state.devMode?.enabled && state.devMode.pinnedCityLevel
+      ? state.devMode.pinnedCityLevel
+      : naturalMonthCityLevel;
   const obEval = evaluateOnboardingProgress(
     nextGrid,
     nextMetrics.population,
@@ -2936,6 +3629,17 @@ export function stepSimulationMonth(
     completedQuests: obEval.completedQuests,
     loans: nextLoans,
     deposits: nextDeposits,
+    researchShortageAlerts: (() => {
+      const merged = [...(state.researchShortageAlerts ?? [])];
+      const existingIds = new Set(merged.map((a) => a.id));
+      for (const a of autoRenewShortageAlerts) {
+        if (!existingIds.has(a.id)) {
+          merged.push(a);
+          existingIds.add(a.id);
+        }
+      }
+      return merged;
+    })(),
   };
 
   if (bankEventNotes.length > 0 && !nextIsCrisis) {
@@ -3886,3 +4590,350 @@ export function generateCityAdvisorBriefing(
     recommendations: gatedRecommendations,
   };
 }
+
+// ============================================================================
+// DEV MODE: CÔNG CỤ TÙY CHỈNH PHÁT TRIỂN (TRUY CẬP ẨN TRONG HƯỚNG DẪN CHƠI)
+// ============================================================================
+
+export function reconcileDevModeState(state: CityGameState): CityGameState {
+  if (!state.devMode?.enabled) return state;
+
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextCityLevel =
+    state.devMode.pinnedCityLevel ?? state.cityLevel ?? 1;
+  const nextMetrics = applyDevModeToMetrics(state.metrics, state.devMode);
+  const interRegionTradeUnlocked =
+    Boolean(state.interRegionTradeUnlocked) ||
+    nextCityLevel >= INTER_REGION_TRADE_REQUIRED_LEVEL ||
+    state.unlockedRegions.length > 1;
+
+  let nextState: CityGameState = {
+    ...state,
+    cityLevel: nextCityLevel,
+    interRegionTradeUnlocked,
+    metrics: nextMetrics,
+  };
+
+  if (evaluateCityCrisisStatus(nextState).shouldClearCrisis) {
+    nextState = reconcileCityCrisisState(nextState);
+  }
+  nextState.alerts = computeRegionAlerts(nextState);
+  nextState.advisors = generateCityAdvisorBriefing(nextState);
+  nextState.regions = {
+    ...(nextState.regions ?? {}),
+    [regKey]: buildRegionStateFromCityState(nextState, regKey),
+  };
+  return nextState;
+}
+
+function recomputeStateWithDevMode(
+  state: CityGameState,
+  banner?: string
+): CityGameState {
+  const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
+  const nextRegionGrids = {
+    ...(state.regionGrids ?? {}),
+    [regKey]: state.grid,
+  };
+  const rawMetrics = calculateMacroEconomy(
+    state.grid,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    undefined,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
+  );
+  const nextMetrics = aggregateUnlockedRegionsMetrics(
+    nextRegionGrids,
+    state.unlockedRegions ?? [regKey],
+    regKey,
+    rawMetrics,
+    state.policies,
+    state.season,
+    state.activeConcertMonths,
+    state.treasury,
+    state.crisisMonthsElapsed,
+    state.difficulty,
+    state.tradeRoutes ?? [],
+    state.regions,
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
+  );
+
+  const obEval = evaluateOnboardingProgress(
+    state.grid,
+    nextMetrics.population,
+    state.cityLevel ?? 1,
+    state.completedQuests ?? []
+  );
+
+  const nextState: CityGameState = {
+    ...state,
+    bestPci: Math.max(state.bestPci, nextMetrics.pci),
+    regionGrids: nextRegionGrids,
+    metrics: nextMetrics,
+    onboardingStep: obEval.onboardingStep,
+    onboardingCompleted: obEval.onboardingCompleted,
+    completedQuests: obEval.completedQuests,
+    lastEventBanner: banner ?? state.lastEventBanner,
+  };
+  return reconcileDevModeState(nextState);
+}
+
+export function updateDevModeConfig(
+  state: CityGameState,
+  patch: Partial<DevModeConfig>
+): CityGameState {
+  const prevDev: DevModeConfig = state.devMode ?? {
+    enabled: false,
+    forceFullWelfare: false,
+    forceFullUtilities: false,
+    pinnedCityLevel: null,
+  };
+  const nextDev: DevModeConfig = {
+    ...prevDev,
+    ...patch,
+    enabled: patch.enabled ?? true,
+  };
+
+  if (!nextDev.enabled) {
+    const disabledState: CityGameState = {
+      ...state,
+      devMode: {
+        ...nextDev,
+        enabled: false,
+        forceFullWelfare: false,
+        forceFullUtilities: false,
+        pinnedCityLevel: null,
+      },
+      lastEventBanner: '🛠️ Đã tắt Dev Mode — chỉ số trở lại tính toán mô phỏng chuẩn.',
+    };
+    const regKey = `${disabledState.activeRegion.rx},${disabledState.activeRegion.rz}`;
+    const nextRegionGrids = {
+      ...(disabledState.regionGrids ?? {}),
+      [regKey]: disabledState.grid,
+    };
+    const rawMetrics = calculateMacroEconomy(
+      disabledState.grid,
+      disabledState.policies,
+      disabledState.season,
+      disabledState.activeConcertMonths,
+      disabledState.treasury,
+      disabledState.crisisMonthsElapsed,
+      disabledState.difficulty,
+      undefined,
+      disabledState.month,
+      disabledState.year,
+      disabledState.cityLevel ?? 1,
+      disabledState.devMode
+    );
+    const cleanMetrics = aggregateUnlockedRegionsMetrics(
+      nextRegionGrids,
+      disabledState.unlockedRegions ?? [regKey],
+      regKey,
+      rawMetrics,
+      disabledState.policies,
+      disabledState.season,
+      disabledState.activeConcertMonths,
+      disabledState.treasury,
+      disabledState.crisisMonthsElapsed,
+      disabledState.difficulty,
+      disabledState.tradeRoutes ?? [],
+      disabledState.regions,
+      disabledState.month,
+      disabledState.year,
+      disabledState.cityLevel ?? 1,
+      disabledState.devMode
+    );
+    const finalState: CityGameState = {
+      ...disabledState,
+      regionGrids: nextRegionGrids,
+      metrics: cleanMetrics,
+    };
+    finalState.alerts = computeRegionAlerts(finalState);
+    finalState.advisors = generateCityAdvisorBriefing(finalState);
+    finalState.regions = {
+      ...(finalState.regions ?? {}),
+      [regKey]: buildRegionStateFromCityState(finalState, regKey),
+    };
+    return finalState;
+  }
+
+  const activeLabels: string[] = [];
+  if (nextDev.forceFullWelfare) activeLabels.push('100% An sinh');
+  if (nextDev.forceFullUtilities) activeLabels.push('100% Điện/Nước');
+  const banner =
+    activeLabels.length > 0
+      ? `🛠️ Dev Mode: Đã kích hoạt ${activeLabels.join(' & ')}!`
+      : '🛠️ Dev Mode đã sẵn sàng.';
+
+  return recomputeStateWithDevMode(
+    {
+      ...state,
+      devMode: nextDev,
+    },
+    banner
+  );
+}
+
+export function applyDevAddTreasury(
+  state: CityGameState,
+  amountBillion = 5000
+): CityGameState {
+  const delta = Number(amountBillion);
+  if (!Number.isFinite(delta) || delta === 0) return state;
+
+  const nextTreasury = Number((state.treasury + delta).toFixed(4));
+  const prevDev: DevModeConfig = state.devMode ?? {
+    enabled: true,
+    forceFullWelfare: false,
+    forceFullUtilities: false,
+    pinnedCityLevel: null,
+  };
+  const nextDev: DevModeConfig = {
+    ...prevDev,
+    enabled: true,
+  };
+
+  const entry: LedgerEntry = {
+    id: `DEV-CASH-Y${state.year}-M${state.month}-D${state.day}-${Date.now().toString(36).slice(-4)}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: `🛠️ Dev Mode: Bơm ngân sách ${delta >= 0 ? '+' : ''}${formatVnd(delta, true)}`,
+    totalRevenue: delta > 0 ? delta : 0,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: 0,
+    buildingMaintenanceCost: 0,
+    infraMaintenanceCost: 0,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: 0,
+    monthlyBankNet: 0,
+    netIncome: delta,
+    treasuryAfter: nextTreasury,
+    roadAndDrainageTileCount: 0,
+    activeEntityCount: 0,
+    entityBreakdown: [],
+  };
+  GlobalLedger.push(entry);
+
+  return recomputeStateWithDevMode(
+    {
+      ...state,
+      devMode: nextDev,
+      treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
+      globalLedger: [...state.globalLedger, entry],
+    },
+    `🛠️ Dev Mode: Đã cộng ${delta >= 0 ? '+' : ''}${formatVnd(delta, true)} vào ngân sách (Tổng: ${formatVnd(nextTreasury, true)}).`
+  );
+}
+
+export function applyDevSetCityLevel(
+  state: CityGameState,
+  targetLevel: CityLevel
+): CityGameState {
+  const clampedLevel = Math.max(1, Math.min(5, Math.round(targetLevel))) as CityLevel;
+  const naturalLevel = computeCityLevel(
+    state.metrics.population,
+    state.treasury,
+    1
+  );
+  const prevDev: DevModeConfig = state.devMode ?? {
+    enabled: true,
+    forceFullWelfare: false,
+    forceFullUtilities: false,
+    pinnedCityLevel: null,
+  };
+  const nextDev: DevModeConfig = {
+    ...prevDev,
+    enabled: true,
+    pinnedCityLevel: clampedLevel < naturalLevel ? clampedLevel : null,
+  };
+  const spec = CITY_LEVEL_SPECS[clampedLevel];
+  const interRegionTradeUnlocked =
+    Boolean(state.interRegionTradeUnlocked) ||
+    clampedLevel >= INTER_REGION_TRADE_REQUIRED_LEVEL ||
+    state.unlockedRegions.length > 1;
+
+  return recomputeStateWithDevMode(
+    {
+      ...state,
+      devMode: nextDev,
+      cityLevel: clampedLevel,
+      interRegionTradeUnlocked,
+    },
+    `🛠️ Dev Mode: Đã chuyển Đô Thị sang Level ${clampedLevel} (${spec.title})!`
+  );
+}
+
+export function applyDevFullBoost(state: CityGameState): CityGameState {
+  const nextTreasury = Number((state.treasury + 5000).toFixed(4));
+  const prevDev: DevModeConfig = state.devMode ?? {
+    enabled: true,
+    forceFullWelfare: true,
+    forceFullUtilities: true,
+    pinnedCityLevel: null,
+  };
+  const nextDev: DevModeConfig = {
+    ...prevDev,
+    enabled: true,
+    forceFullWelfare: true,
+    forceFullUtilities: true,
+    pinnedCityLevel: null,
+  };
+
+  const entry: LedgerEntry = {
+    id: `DEV-BOOST-Y${state.year}-M${state.month}-D${state.day}-${Date.now().toString(36).slice(-4)}`,
+    day: state.day,
+    month: state.month,
+    year: state.year,
+    season: state.season,
+    entryType: 'daily_build',
+    summary: '🛠️ Dev Mode Full Boost: Level 5 · +5.000 Tỷ · 100% An sinh & Điện/Nước',
+    totalRevenue: 5000,
+    totalTaxCIT: 0,
+    totalTaxPIT: 0,
+    totalMaintenanceCost: 0,
+    buildingMaintenanceCost: 0,
+    infraMaintenanceCost: 0,
+    welfareAndFloodCost: 0,
+    fdiBonus: 0,
+    monthlyPropertyTax: 0,
+    monthlyLandUseRevenue: 0,
+    monthlyBankNet: 0,
+    netIncome: 5000,
+    treasuryAfter: nextTreasury,
+    roadAndDrainageTileCount: 0,
+    activeEntityCount: 0,
+    entityBreakdown: [],
+  };
+  GlobalLedger.push(entry);
+
+  return recomputeStateWithDevMode(
+    {
+      ...state,
+      devMode: nextDev,
+      cityLevel: 5,
+      interRegionTradeUnlocked: true,
+      treasury: nextTreasury,
+      sharedTreasury: nextTreasury,
+      globalLedger: [...state.globalLedger, entry],
+    },
+    '🛠️ Dev Mode Full Boost: Đã nâng City Level 5, +5.000 Tỷ VNĐ, ghim 100% An sinh & 100% Điện/Nước!'
+  );
+}
+

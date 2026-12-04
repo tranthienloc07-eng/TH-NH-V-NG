@@ -280,3 +280,61 @@ export function findSupplyChainLinks(
   links.sort((a, b) => a.manhattanDistance - b.manhattanDistance);
   return links.slice(0, maxLinks);
 }
+
+export interface ResearchUniversityLink {
+  fromX: number;
+  fromZ: number;
+  toX: number;
+  toZ: number;
+  isSubsidized: boolean;
+  colorHex: number;
+  label: string;
+}
+
+/**
+ * RI01: Tìm các liên kết giữa Viện Nghiên Cứu và tối đa 3 trường Đại học trong bán kính 4 ô
+ * để vẽ đường cong liên kết 3D màu xanh lá (0x22c55e).
+ */
+export function findResearchUniversityLinks(
+  grid: TileData[][]
+): ResearchUniversityLink[] {
+  const links: ResearchUniversityLink[] = [];
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const ri = grid[z][x];
+      if (
+        !ri ||
+        ri.type !== 'research_institute' ||
+        ri.constructionRemainingDays > 0 ||
+        ri.isFlooded
+      ) {
+        continue;
+      }
+      for (let tz = Math.max(0, z - 4); tz <= Math.min(grid.length - 1, z + 4); tz++) {
+        for (let tx = Math.max(0, x - 4); tx <= Math.min((grid[tz]?.length ?? 0) - 1, x + 4); tx++) {
+          const uni = grid[tz][tx];
+          if (
+            uni &&
+            uni.type === 'national_university' &&
+            uni.constructionRemainingDays === 0 &&
+            !uni.isFlooded
+          ) {
+            const isSubsidized = Boolean(uni.universitySubsidizedByResearch);
+            links.push({
+              fromX: x,
+              fromZ: z,
+              toX: tx,
+              toZ: tz,
+              isSubsidized,
+              colorHex: 0x22c55e,
+              label: isSubsidized ? 'Tài trợ 100% Upkeep' : 'Liên kết Đào tạo R&D',
+            });
+            if (links.length >= 24) break;
+          }
+        }
+      }
+    }
+  }
+  return links;
+}
+

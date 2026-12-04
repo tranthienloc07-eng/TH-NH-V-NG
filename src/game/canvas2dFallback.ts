@@ -722,17 +722,24 @@ export function mountIsometricCanvasFallback({
           const isRoad = isRoadTile(tile.type);
           let groundBase =
             isBuiltStructure(tile.type) && !isRoad ? '#335c45' : style.base;
+          const devWelfare = Boolean(
+            state.devMode?.enabled && state.devMode.forceFullWelfare
+          );
+          const devUtilities = Boolean(
+            state.devMode?.enabled && state.devMode.forceFullUtilities
+          );
           if (tile.type !== 'river_water' && tile.elevation !== -1 && activeHeatmap !== 'none') {
             if (activeHeatmap === 'land_value') {
               groundBase = evaluateTileLandValueStatus(tile).colorCss;
             } else if (activeHeatmap === 'welfare') {
-              groundBase = evaluateTileWelfareScore(state.grid, x, z).colorCss;
+              groundBase = evaluateTileWelfareScore(state.grid, x, z, devWelfare).colorCss;
             } else if (activeHeatmap === 'utilities') {
               groundBase = evaluateTileUtilitiesStatus(
                 state.grid,
                 x,
                 z,
-                state.metrics.utilityLoadPercent ?? 0
+                state.metrics.utilityLoadPercent ?? 0,
+                devUtilities
               ).colorCss;
             } else if (activeHeatmap === 'drainage') {
               groundBase = evaluateTileDrainageStatus(tile).colorCss;

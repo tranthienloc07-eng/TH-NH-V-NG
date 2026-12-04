@@ -261,6 +261,20 @@ export interface TileData {
   localSupplyIndex?: number;         // Chỉ số chuỗi cung ứng cục bộ bán kính 5 ô (0 - 100%, không cộng dồn khi đặt cạnh nhau)
   roadOrientation?: RoadOrientation;
   roadConnectionsMask?: RoadConnectionsMask;
+
+  // --- NU01: Hệ Thống Đại Học Quốc Gia & RI01: Viện Nghiên Cứu Công Lập ---
+  universityOwnershipMode?: 'public' | 'private';
+  universityOwnershipLocked?: boolean;
+  universityTuitionMultiplier?: number;
+  universityEnrolledStudents?: LaborTierCounts;
+  universitySubsidizedByResearch?: boolean;
+  universitySubsidizedInstituteName?: string;
+  riSelectedSubsidyCoords?: { x: number; z: number }[];
+  riAutoRenew?: boolean;
+  riTechTransferActive?: boolean;
+  riExchangeSentCountThisCycle?: number;
+  riShortageAlerts?: string[];
+  subsidyNote?: string;
 }
 
 export interface TileDetailedReport {
@@ -315,6 +329,19 @@ export interface TileDetailedReport {
   publicServiceSummaryLabel?: string;     // Nhãn công suất phục vụ chính (ví dụ: "Phục vụ: X/Y công trình · Tải Z%" hoặc "Hiệu lực thu thuế: 100% (Chống thất thoát)")
   publicServiceDetailLabel?: string;      // Mô tả hiệu ứng công ích của công trình công
   localSupplyIndex?: number;              // Chỉ số cung ứng cục bộ bán kính 5 ô (0 - 100%)
+  universityOwnershipMode?: 'public' | 'private';
+  universityOwnershipLocked?: boolean;
+  universityTuitionMultiplier?: number;
+  universityEnrolledStudents?: LaborTierCounts;
+  universitySubsidizedByResearch?: boolean;
+  universitySubsidizedInstituteName?: string;
+  riSelectedSubsidyCoords?: { x: number; z: number }[];
+  riAutoRenew?: boolean;
+  riTechTransferActive?: boolean;
+  riExchangeSentCountThisCycle?: number;
+  riShortageAlerts?: string[];
+  totalLinkedStudents?: number;
+  linkedUniversitiesCount?: number;
 }
 
 export interface MacroPolicies {
@@ -450,6 +477,33 @@ export interface TieredImmigrationValves {
 }
 
 export type CrisisType = 'welfare' | 'budget' | 'flood' | 'composite';
+
+export interface CityCrisisEvaluation {
+  inCrisis: boolean;
+  hasActiveCrisisCondition: boolean;
+  shouldClearCrisis: boolean;
+  crisisType: CrisisType | undefined;
+  checks: {
+    budgetBreached: boolean;
+    welfareBreached: boolean;
+    happinessBreached: boolean;
+    utilityOverloaded: boolean;
+    utilitySevereBreached: boolean;
+    floodBreached: boolean;
+    operationalShortage: boolean;
+    operationalSevereBreached: boolean;
+    emptyCityDrainageGuard: boolean;
+  };
+  recoveryChecks: {
+    isWelfareHappyReady: boolean;
+    isCashflowReady: boolean;
+    isFloodCleared: boolean;
+    isUtilitySafe: boolean;
+    isOperationalSafe: boolean;
+  };
+  blockingReasons: string[];
+  activeBreaches: string[];
+}
 
 export type PlacementStatusLevel = 'optimal' | 'warning' | 'blocked';
 
@@ -603,6 +657,17 @@ export interface RegionState {
   floodPaidThisMonth?: number;
   advisors?: AdvisorBriefing | null;
   alerts?: string[];
+  researchShortageAlerts?: ResearchShortageAlert[];
+}
+
+export interface ResearchShortageAlert {
+  id: string;
+  riX: number;
+  riZ: number;
+  riName: string;
+  message: string;
+  month: number;
+  year: number;
 }
 
 export interface GlobalCityState {
@@ -633,6 +698,13 @@ export interface OnboardingQuestSpec {
   mechanicExplanation: string;
   targetCount: number;
   recommendedTool?: ToolId;
+}
+
+export interface DevModeConfig {
+  enabled: boolean;
+  forceFullWelfare: boolean;
+  forceFullUtilities: boolean;
+  pinnedCityLevel?: CityLevel | null;
 }
 
 export interface CityGameState {
@@ -691,7 +763,9 @@ export interface CityGameState {
   floodPaidThisMonth?: number;              // MDP-01: Tổng chi phí ngập úng đã trừ rải đều trong tháng hiện tại
   advisors?: AdvisorBriefing | null;        // Cố vấn độc lập của vùng hiện tại
   alerts?: string[];                        // Danh sách cảnh báo độc lập của vùng hiện tại
+  researchShortageAlerts?: ResearchShortageAlert[]; // RI01: Cảnh báo thiếu sinh viên trao đổi ngày 25/30
   lastSavedAt?: string | null;              // Thời điểm Auto-Save gần nhất
+  devMode?: DevModeConfig;                  // Dev Mode (ẩn trong Hướng dẫn chơi)
 }
 
 export type AmbienceZoneType =

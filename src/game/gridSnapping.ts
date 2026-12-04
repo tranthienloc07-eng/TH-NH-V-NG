@@ -577,7 +577,7 @@ export function validateBuildPrerequisites(
     targetType === 'ind_fdi' ||
     targetType === 'showbiz_stadium';
 
-  if (requiresPowerWater) {
+  if (requiresPowerWater && !(state.devMode?.enabled && state.devMode.forceFullUtilities)) {
     let hasPowerWater = false;
     for (let rz = 0; rz < grid.length; rz++) {
       for (let rx = 0; rx < grid[rz].length; rx++) {
@@ -620,7 +620,8 @@ export function checkPublicLandInfraPrerequisites(
   grid: TileData[][],
   x: number,
   z: number,
-  utilityLoadPercent = 0
+  utilityLoadPercent = 0,
+  forceFullUtilities = false
 ): {
   allowed: boolean;
   reason?: string;
@@ -638,7 +639,8 @@ export function checkPublicLandInfraPrerequisites(
     grid,
     x,
     z,
-    utilityLoadPercent
+    utilityLoadPercent,
+    forceFullUtilities
   );
   const hasPower = utilityStatus.hasPower;
   const hasWater = utilityStatus.hasWater;
@@ -807,7 +809,8 @@ export function canPlaceToolAtTile(
       state.grid,
       x,
       z,
-      state.metrics.utilityLoadPercent ?? 0
+      state.metrics.utilityLoadPercent ?? 0,
+      Boolean(state.devMode?.enabled && state.devMode.forceFullUtilities)
     );
     if (!infraCheck.allowed) {
       return {
@@ -1232,6 +1235,20 @@ function initializeTileWithSpec(
   ) {
     tile.hasDrainage = true;
   }
+  if (targetType === 'national_university') {
+    tile.universityOwnershipMode = 'public';
+    tile.universityOwnershipLocked = false;
+    tile.universityTuitionMultiplier = 1.0;
+    tile.universityEnrolledStudents = { unskilled: 0, skilled: 0, educated: 0 };
+    tile.universitySubsidizedByResearch = false;
+  }
+  if (targetType === 'research_institute') {
+    tile.riAutoRenew = true;
+    tile.riSelectedSubsidyCoords = [];
+    tile.riTechTransferActive = false;
+    tile.riExchangeSentCountThisCycle = 0;
+    tile.riShortageAlerts = [];
+  }
 }
 
 export function applyToolToTile(
@@ -1354,7 +1371,8 @@ export function applyToolToTile(
       undefined,
       state.month,
       state.year,
-      state.cityLevel ?? 1
+      state.cityLevel ?? 1,
+      state.devMode
     );
     const nextCityLevel = computeCityLevel(
       nextMetrics.population,
@@ -1497,7 +1515,8 @@ export function applyToolToTile(
       undefined,
       state.month,
       state.year,
-      state.cityLevel ?? 1
+      state.cityLevel ?? 1,
+      state.devMode
     );
 
     const reserveLedgerEntry: LedgerEntry = {
@@ -1644,7 +1663,8 @@ export function applyToolToTile(
       undefined,
       state.month,
       state.year,
-      state.cityLevel ?? 1
+      state.cityLevel ?? 1,
+      state.devMode
     );
 
     const protestNote = clearance.isWildLandClearance
@@ -1918,7 +1938,8 @@ export function applyToolToTile(
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
   if (landUseRevenue > 0) {
     nextMetrics.monthlyLandUseRevenue = Number(
@@ -2111,7 +2132,8 @@ export function unreservePublicLand(
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const ledgerEntry: LedgerEntry = {
@@ -2143,17 +2165,20 @@ export function unreservePublicLand(
   GlobalLedger.length = 0;
   GlobalLedger.push(...nextGlobalLedger);
 
+  const unreservedState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    grid: nextGrid,
+    regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `Đã nhả Quỹ Đất Công ô (${x + 1}, ${z + 1}) — ${penaltyNote}: +${formatVnd(refundAmount, true)} vào Ngân sách.`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(unreservedState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      sharedTreasury: nextTreasury,
-      grid: nextGrid,
-      regionGrids: { ...state.regionGrids, [regKey]: nextGrid },
-      metrics: nextMetrics,
-      globalLedger: nextGlobalLedger,
-      lastEventBanner: `Đã nhả Quỹ Đất Công ô (${x + 1}, ${z + 1}) — ${penaltyNote}: +${formatVnd(refundAmount, true)} vào Ngân sách.`,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: `Nhả đất thành công (+${formatVnd(refundAmount, true)})`,
     costDelta: refundAmount,
@@ -2245,7 +2270,8 @@ export function mortgageReservedLand(
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const ledgerEntry: LedgerEntry = {
@@ -2277,16 +2303,19 @@ export function mortgageReservedLand(
   GlobalLedger.length = 0;
   GlobalLedger.push(...nextGlobalLedger);
 
+  const mortgagedState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    loans: nextLoans,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `Đã cầm cố Quỹ Đất Công (${x + 1}, ${z + 1}): giải ngân +${formatVnd(principal, true)} (lãi suất ưu đãi 0,6%/tháng, kỳ hạn 6 tháng).`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(mortgagedState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      sharedTreasury: nextTreasury,
-      loans: nextLoans,
-      metrics: nextMetrics,
-      globalLedger: nextGlobalLedger,
-      lastEventBanner: `Đã cầm cố Quỹ Đất Công (${x + 1}, ${z + 1}): giải ngân +${formatVnd(principal, true)} (lãi suất ưu đãi 0,6%/tháng, kỳ hạn 6 tháng).`,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: `Giải ngân vay thế chấp +${formatVnd(principal, true)}`,
     costDelta: principal,
@@ -2490,7 +2519,11 @@ export function upgradeTileInPlace(
     nextTreasury,
     state.crisisMonthsElapsed,
     state.difficulty,
-    tradeSummary?.perRegionBonuses[regKey]
+    tradeSummary?.perRegionBonuses[regKey],
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const ledgerEntry: LedgerEntry = {
@@ -2522,18 +2555,22 @@ export function upgradeTileInPlace(
   GlobalLedger.length = 0;
   GlobalLedger.push(...nextGlobalLedger);
 
+  const upgradedState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    bestPci: Math.max(state.bestPci, nextMetrics.pci),
+    selectedTile: { x, z },
+    grid: nextGrid,
+    regionGrids: nextRegionGrids,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `Đã nâng cấp thành công ${tile.displayName ?? tile.customName} tại (${x + 1}, ${z + 1}) (-${formatVnd(info.costBillion, true)}) · ${info.effectSummary}.`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(upgradedState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      bestPci: Math.max(state.bestPci, nextMetrics.pci),
-      selectedTile: { x, z },
-      grid: nextGrid,
-      regionGrids: nextRegionGrids,
-      metrics: nextMetrics,
-      globalLedger: nextGlobalLedger,
-      lastEventBanner: `Đã nâng cấp thành công ${tile.displayName ?? tile.customName} tại (${x + 1}, ${z + 1}) (-${formatVnd(info.costBillion, true)}) · ${info.effectSummary}.`,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: `Đã nâng cấp ${info.upgradedTitle}`,
     costDelta: -info.costBillion,
@@ -2661,7 +2698,11 @@ function applyFlagBoulevardToCoords(
     nextTreasury,
     state.crisisMonthsElapsed,
     state.difficulty,
-    tradeSummary?.perRegionBonuses[regKey]
+    tradeSummary?.perRegionBonuses[regKey],
+    state.month,
+    state.year,
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const ledgerEntry: LedgerEntry = {
@@ -2698,18 +2739,22 @@ function applyFlagBoulevardToCoords(
       ? `Hoàn thiện Đường Cờ Tổ Quốc tại (${focusX + 1}, ${focusZ + 1}) (-${formatVnd(totalCost, true)}) · +0.5 Hạnh phúc.`
       : `Hoàn thiện ${coords.length} đoạn Đường Cờ Tổ Quốc (-${formatVnd(totalCost, true)}) · +${Math.min(10, Number((coords.length * 0.5).toFixed(1)))} Hạnh phúc.`;
 
+  const flagState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    bestPci: Math.max(state.bestPci, nextMetrics.pci),
+    selectedTile: { x: focusX, z: focusZ },
+    grid: nextGrid,
+    regionGrids: nextRegionGrids,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: msg,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(flagState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      bestPci: Math.max(state.bestPci, nextMetrics.pci),
-      selectedTile: { x: focusX, z: focusZ },
-      grid: nextGrid,
-      regionGrids: nextRegionGrids,
-      metrics: nextMetrics,
-      globalLedger: nextGlobalLedger,
-      lastEventBanner: msg,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: msg,
     costDelta: -totalCost,
@@ -2981,7 +3026,8 @@ export function upgradeDrainageAtTile(
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const ledgerEntry: LedgerEntry = {
@@ -3173,7 +3219,8 @@ export function auctionReservedLand(
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   const ledgerEntry: LedgerEntry = {

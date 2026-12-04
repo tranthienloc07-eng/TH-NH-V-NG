@@ -11,6 +11,7 @@ import {
   evaluatePublicLandUnreserveRefund,
   EXPANSION_POP_TARGET,
   EXPANSION_TREASURY_TARGET,
+  findLinkedUniversitiesForInstitute,
   FLAG_BOULEVARD_UPGRADE_COST_BILLION,
   formatEmptyLandHoverSummary,
   formatVnd,
@@ -241,6 +242,12 @@ interface BuildingContextMenuProps {
   onStartLandAuction?: (x: number, z: number) => void;
   onAuctionReservedLand?: (x: number, z: number) => void;
   onRenameBuilding?: (x: number, z: number, newName: string) => void;
+  onSwitchUniversityOwnership?: (x: number, z: number) => void;
+  onSetUniversityTuition?: (x: number, z: number, multiplier: number) => void;
+  onToggleResearchTarget?: (riX: number, riZ: number, uniX: number, uniZ: number) => void;
+  onToggleResearchAutoRenew?: (riX: number, riZ: number) => void;
+  onExecuteResearchExchange?: (riX: number, riZ: number, studentCount: number) => void;
+  onLocateTileCoords?: (coords: { x: number; z: number }) => void;
   onReleaseToPan?: () => void;
   onClose: () => void;
 }
@@ -259,11 +266,18 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   onStartLandAuction,
   onAuctionReservedLand,
   onRenameBuilding,
+  onSwitchUniversityOwnership,
+  onSetUniversityTuition,
+  onToggleResearchTarget,
+  onToggleResearchAutoRenew,
+  onExecuteResearchExchange,
+  onLocateTileCoords,
   onReleaseToPan,
   onClose,
 }) => {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
+  const [confirmPrivateSwitch, setConfirmPrivateSwitch] = useState(false);
   const isCancellingRef = useRef(false);
 
   const selectedTile = contextMenu
@@ -278,6 +292,7 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   useEffect(() => {
     isCancellingRef.current = false;
     setEditingName(false);
+    setConfirmPrivateSwitch(false);
     setNameDraft(selectedTileDisplayName);
   }, [
     contextMenu?.x,
@@ -331,6 +346,31 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
   const auctionTotal = tile.auctionTotalDays || PUBLIC_LAND_AUCTION_DURATION_DAYS;
   const auctionActive = Boolean(tile.isReservedPublicLand) && auctionRemaining > 0;
   const spontaneousSurchargeTax = report.spontaneousSurchargeTax ?? 0;
+  const linkedUniversities =
+    tile.type === 'research_institute'
+      ? findLinkedUniversitiesForInstitute(
+          gameState.grid,
+          tile.x,
+          tile.z,
+          gameState.metrics.pci
+        )
+      : [];
+  const totalLinkedStudents = Math.min(
+    3000,
+    linkedUniversities.reduce((sum, u) => sum + u.enrolledStudents, 0)
+  );
+  const availableExchangeStudents = Math.max(
+    0,
+    totalLinkedStudents - (tile.riExchangeSentCountThisCycle ?? 0)
+  );
+  const uniEnrolled = tile.universityEnrolledStudents ?? {
+    unskilled: 0,
+    skilled: 0,
+    educated: 0,
+  };
+  const uniTotalStudents =
+    uniEnrolled.unskilled + uniEnrolled.skilled + uniEnrolled.educated;
+  const uniMaxStudents = tile.universityOwnershipMode === 'private' ? 350 : 1000;
   const connectedFlagCandidates =
     tile.type === 'road_urban' && !report.isUnderConstruction
       ? getConnectedRoadUrbanFlagUpgradeCandidates(
@@ -694,6 +734,31 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                 ⚠️ {report.missingWorkersWarning}
               </div>
             )}
+
+            {tile.type === 'national_university' && !report.isUnderConstruction && (
+              <div
+                data-testid="nu-student-enrollment-box"
+                className="rounded bg-[#0d1824] px-2 py-1.5 border border-emerald-500/40 space-y-1 text-[10px]"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-300">
+                    Sinh viên theo học:
+                  </span>
+                  <span className="font-mono font-extrabold text-emerald-200">
+                    {uniTotalStudents} / {uniMaxStudents} SV
+                  </span>
+                </div>
+                <div className="text-[9px] text-slate-300 font-mono">
+                  PT: {uniEnrolled.unskilled} · TC: {uniEnrolled.skilled} · BC:{' '}
+                  {uniEnrolled.educated}
+                </div>
+                {tile.universitySubsidizedByResearch && (
+                  <div className="text-[9px] font-bold text-cyan-300">
+                    ✓ Đang được {tile.universitySubsidizedInstituteName ?? 'Viện NC'} tài trợ 100% Upkeep
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="rounded bg-[#0d1824] px-2 py-1.5 text-[10px] text-slate-300 border border-slate-800 flex flex-wrap items-center justify-between gap-1.5">
@@ -940,6 +1005,187 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                   {isPrivateEduMed && (
                     <div className="text-[9px] text-emerald-300">
                       Chính sách ưu đãi XHH: Áp 50% thuế Thương mại, trần tối đa 10% (không bị áp 30%).
+                    </div>
+                  )}
+                </div>
+              ) : tile.type === 'national_university' ? (
+                <div
+                  data-testid="nu-controls-panel"
+                  className="rounded bg-[#0d1824] px-2 py-1.5 border border-sky-500/40 space-y-1.5 text-[10px]"
+                >
+                  {tile.universityOwnershipMode !== 'private' ? (
+                    <>
+                      <div className="space-y-0.5">
+                        <label className="flex justify-between text-amber-200 font-semibold">
+                          <span>Học phí ĐHQG (0.5x – 2.0x)</span>
+                          <span className="font-mono text-emerald-300">
+                            {(tile.universityTuitionMultiplier ?? 1.0).toFixed(1)}x
+                          </span>
+                        </label>
+                        <input
+                          data-testid="nu-tuition-slider"
+                          type="range"
+                          min={0.5}
+                          max={2.0}
+                          step={0.1}
+                          value={tile.universityTuitionMultiplier ?? 1.0}
+                          onChange={(e) =>
+                            onSetUniversityTuition?.(
+                              tile.x,
+                              tile.z,
+                              Number(e.target.value)
+                            )
+                          }
+                          className="w-full h-1.5 accent-emerald-400 cursor-pointer"
+                        />
+                      </div>
+
+                      {!tile.universityOwnershipLocked && onSwitchUniversityOwnership && (
+                        confirmPrivateSwitch ? (
+                          <div className="rounded bg-amber-950/70 border border-amber-400/70 p-1.5 space-y-1">
+                            <div className="text-[9px] text-amber-200 font-bold leading-tight">
+                              ⚠️ Chuyển sang Tư nhân sẽ KHÓA VĨNH VIỄN (0 Upkeep, học phí 2.5x, tối đa 350 SV, mất +8 An sinh &amp; +0.2% PCI)!
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                data-testid="nu-confirm-private-btn"
+                                onClick={() => {
+                                  onSwitchUniversityOwnership(tile.x, tile.z);
+                                  setConfirmPrivateSwitch(false);
+                                }}
+                                className="flex-1 py-1 px-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-[9px] cursor-pointer"
+                              >
+                                Xác nhận Tư nhân
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmPrivateSwitch(false)}
+                                className="py-1 px-2 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold text-[9px] cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="nu-switch-private-btn"
+                            onClick={() => setConfirmPrivateSwitch(true)}
+                            className="w-full py-1 px-2 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-200 font-bold text-[10px] cursor-pointer"
+                          >
+                            Chuyển đổi Công lập → Tư nhân (1 lần)
+                          </button>
+                        )
+                      )}
+                    </>
+                  ) : (
+                    <div className="text-[10px] text-emerald-300 font-bold space-y-0.5">
+                      <div>🔒 Chế độ Tư nhân (Đã khóa vĩnh viễn)</div>
+                      <div className="text-[9px] text-slate-300 font-normal">
+                        Học phí cố định 2.5x · Upkeep 0 VNĐ · Tối đa 350 SV (PT + TC).
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : tile.type === 'research_institute' ? (
+                <div
+                  data-testid="ri-controls-panel"
+                  className="rounded bg-[#0d1824] px-2 py-1.5 border border-emerald-500/40 space-y-1.5 text-[10px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-emerald-300">
+                      Liên kết ĐH ({linkedUniversities.length}/3 · bán kính 4 ô)
+                    </span>
+                    <span className="font-mono font-bold text-cyan-300">
+                      Khả dụng: {availableExchangeStudents} SV
+                    </span>
+                  </div>
+
+                  {linkedUniversities.length === 0 ? (
+                    <div className="text-[9px] text-amber-300">
+                      Chưa có Đại học Quốc gia hoàn thiện trong bán kính 4 ô.
+                    </div>
+                  ) : (
+                    <div className="space-y-1 max-h-20 overflow-y-auto custom-scrollbar pr-0.5">
+                      {linkedUniversities.map((u) => {
+                        const selected = (tile.riSelectedSubsidyCoords ?? []).some(
+                          (c) => c.x === u.x && c.z === u.z
+                        );
+                        return (
+                          <div
+                            key={`${u.x}-${u.z}`}
+                            className="flex items-center justify-between gap-1 rounded bg-slate-900/90 px-1.5 py-0.5 border border-slate-800 text-[9px]"
+                          >
+                            <span className="truncate text-slate-200">
+                              {u.name} ({u.ownershipMode === 'public' ? 'Công' : 'Tư'} · {u.enrolledStudents} SV)
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {u.ownershipMode === 'public' && (
+                                <button
+                                  type="button"
+                                  data-testid={`ri-target-${u.x}-${u.z}`}
+                                  onClick={() =>
+                                    onToggleResearchTarget?.(tile.x, tile.z, u.x, u.z)
+                                  }
+                                  className={`px-1 py-0.5 rounded font-bold cursor-pointer ${
+                                    u.isSubsidized
+                                      ? 'bg-emerald-500/25 text-emerald-300'
+                                      : selected
+                                      ? 'bg-cyan-500 text-slate-950'
+                                      : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                                  }`}
+                                >
+                                  {u.isSubsidized ? 'Đã tài trợ' : selected ? 'Ưu tiên ✓' : 'Chọn'}
+                                </button>
+                              )}
+                              {onLocateTileCoords && (
+                                <button
+                                  type="button"
+                                  title="Định vị trường này"
+                                  onClick={() => onLocateTileCoords({ x: u.x, z: u.z })}
+                                  className="px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 cursor-pointer"
+                                >
+                                  📍
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      data-testid="ri-autorenew-btn"
+                      onClick={() => onToggleResearchAutoRenew?.(tile.x, tile.z)}
+                      className={`px-2 py-1 rounded font-bold text-[9px] cursor-pointer border ${
+                        tile.riAutoRenew !== false
+                          ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                          : 'bg-slate-800 border-slate-600 text-slate-400'
+                      }`}
+                    >
+                      Auto-Renew: {tile.riAutoRenew !== false ? 'BẬT' : 'TẮT'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="ri-exchange-btn"
+                      disabled={availableExchangeStudents < 200 || report.isUnderConstruction}
+                      onClick={() => onExecuteResearchExchange?.(tile.x, tile.z, 200)}
+                      className={`flex-1 py-1 px-2 rounded font-extrabold text-[9px] ${
+                        availableExchangeStudents < 200 || report.isUnderConstruction
+                          ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                          : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer shadow'
+                      }`}
+                    >
+                      Trao đổi 200 SV (Trợ giá + R&amp;D +8% CIT)
+                    </button>
+                  </div>
+                  {tile.riTechTransferActive && (
+                    <div className="text-[9px] font-bold text-emerald-300">
+                      ✓ Đang kích hoạt Chuyển giao Công nghệ R&amp;D (+8% CIT CN &amp; FDI)
                     </div>
                   )}
                 </div>

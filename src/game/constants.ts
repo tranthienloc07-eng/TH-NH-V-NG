@@ -510,17 +510,17 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     baseGrossOutputBillion: 2.5,
     maintenanceBillion: 0.35,
   },
-  // FIX-06.4 - Viện Nghiên Cứu: 90 Bằng cấp · 60 Trung cấp · 0 Phổ thông (150 nhân sự)
+  // RI01 - Viện Nghiên Cứu Công Lập: 150 Bằng cấp · 30 Trung cấp · 0 Phổ thông (180 nhân sự)
   research_institute: {
     costBillion: 30,
     constructionDays: 5,
     maxCapacity: 0,
     minimumWealthLevel: 'high',
-    requiredWorkers: { unskilled: 0, skilled: 60, educated: 90 },
+    requiredWorkers: { unskilled: 0, skilled: 30, educated: 150 },
     baseGrossOutputBillion: 0,
     maintenanceBillion: 0.55,
   },
-  // FIX-06.4 - Đại học Quốc Gia: 150 Bằng cấp · 70 Trung cấp · 0 Phổ thông (220 nhân sự)
+  // NU01 - Đại học Quốc Gia: 150 Bằng cấp · 70 Trung cấp · 0 Phổ thông (220 nhân sự, base upkeep 4.5 Tỷ)
   national_university: {
     costBillion: 42,
     constructionDays: 5,
@@ -528,7 +528,7 @@ export const BUILDING_SPECS: Record<TileType, BuildingSpecification> = {
     minimumWealthLevel: 'high',
     requiredWorkers: { unskilled: 0, skilled: 70, educated: 150 },
     baseGrossOutputBillion: 0,
-    maintenanceBillion: 0.7,
+    maintenanceBillion: 4.5,
   },
   gateway_port: {
     costBillion: 0,
@@ -915,16 +915,16 @@ export const TOOLS: ToolMetadata[] = [
   },
   {
     id: 'research_institute',
-    name: 'Viện Nghiên Cứu (30 Tỷ · 90 Bằng Cấp · 60 Trung Cấp · 5 Ngày)',
+    name: 'Viện Nghiên Cứu Công Lập (30 Tỷ · 150 Bằng Cấp · 30 Trung Cấp · 5 Ngày)',
     shortName: 'Viện Nghiên Cứu',
     category: 'infra',
     cost: BUILDING_SPECS.research_institute.costBillion,
     constructionDays: BUILDING_SPECS.research_institute.constructionDays,
     keyHint: '',
-    roleClue: 'Tab [F3] · 150 nhân sự (90 Bằng cấp · 60 Trung cấp) · +8% CIT CN/FDI · Nâng bậc nhân lực',
+    roleClue: 'Tab [F3] · 180 nhân sự (150 Bằng cấp · 30 Trung cấp) · Trao đổi SV & Trợ giá ĐHQG · +8% CIT R&D',
     prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 4',
     description:
-      'Viện Nghiên Cứu cần 150 nhân sự (90 Bằng cấp, 60 Trung cấp, 0 Phổ thông). Giúp nâng bậc 3 lao động nhàn rỗi/ngày và tăng +8% sản lượng/CIT cho Công nghiệp & FDI (tối đa +24%).',
+      'Viện Nghiên Cứu Công Lập liên kết tối đa 3 trường Đại Học trong bán kính 4 ô. Gửi tối thiểu 200 SV/lượt để tài trợ 100% Upkeep cho trường và kích hoạt +8% sản lượng/CIT R&D.',
   },
   {
     id: 'national_university',
@@ -934,10 +934,10 @@ export const TOOLS: ToolMetadata[] = [
     cost: BUILDING_SPECS.national_university.costBillion,
     constructionDays: BUILDING_SPECS.national_university.constructionDays,
     keyHint: '',
-    roleClue: 'Tab [F3] · 220 nhân sự (150 Bằng cấp · 70 Trung cấp) · +8% CIT CN/FDI · Nâng bậc nhân lực',
+    roleClue: 'Tab [F3] · Công lập/Tư nhân · Tuyển 1.000 SV (Công) hoặc 350 SV (Tư) · Sinh thuế CIT từ học phí',
     prerequisiteLabel: 'Yêu cầu sát Đường Nhựa/Vành Đai/Cao Tốc · Level 5',
     description:
-      'Đại học Quốc Gia cần 220 nhân sự (150 Bằng cấp, 70 Trung cấp, 0 Phổ thông). Giúp nâng bậc 5 lao động nhàn rỗi/ngày, phủ sóng An Sinh giáo dục và tăng +8% sản lượng/CIT cho Công nghiệp & FDI (tối đa +24%).',
+      'Đại Học Quốc Gia đào tạo nguồn nhân lực chất lượng cao. Chế độ Công lập tuyển tối đa 1.000 SV (+8 An Sinh, +0.2% PCI, Upkeep tính theo giá đất), có thể chuyển đổi 1 chiều sang Tư nhân tuyển 350 SV (0 Upkeep, thuế cao).',
   },
   {
     id: 'sub_drainage',

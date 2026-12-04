@@ -175,7 +175,8 @@ export function getWelfareHeatmapColorHex(
 export function evaluateTileWelfareScore(
   grid: TileData[][],
   x: number,
-  z: number
+  z: number,
+  forceFullWelfare = false
 ): {
   score: number;
   colorHex: number;
@@ -191,9 +192,18 @@ export function evaluateTileWelfareScore(
       isSeverePolluted: false,
     };
   }
+  if (forceFullWelfare) {
+    return {
+      score: 20,
+      colorHex: 0x0d9488,
+      colorCss: '#0D9488',
+      isSeverePolluted: false,
+    };
+  }
 
   let score = 0;
   let hasHospitalOrSchool = false;
+  let hasPublicUniversity = false;
   let hasCommunity = false;
   let hasClinic = false;
   let hasPark = false;
@@ -221,10 +231,13 @@ export function evaluateTileWelfareScore(
         other.type === 'pub_school' ||
         other.type === 'priv_school' ||
         other.type === 'pub_edu_med' ||
-        other.type === 'research_institute' ||
-        other.type === 'national_university'
+        other.type === 'research_institute'
       ) {
         if (d <= 5) hasHospitalOrSchool = true;
+      } else if (other.type === 'national_university') {
+        if (other.universityOwnershipMode !== 'private' && !other.isFlooded && d <= 5) {
+          hasPublicUniversity = true;
+        }
       } else if (other.type === 'community') {
         if (d <= 4) hasCommunity = true;
       } else if (other.type === 'clinic') {
@@ -243,6 +256,7 @@ export function evaluateTileWelfareScore(
   }
 
   if (hasHospitalOrSchool) score += 12;
+  if (hasPublicUniversity) score += 8;
   if (hasCommunity) score += 10;
   if (hasClinic) score += 6;
   if (hasPark) score += 4;
@@ -286,7 +300,8 @@ export function evaluateTileUtilitiesStatus(
   grid: TileData[][],
   x: number,
   z: number,
-  utilityLoadPercent = 0
+  utilityLoadPercent = 0,
+  forceFullUtilities = false
 ): {
   hasPower: boolean;
   hasWater: boolean;
@@ -300,6 +315,14 @@ export function evaluateTileUtilitiesStatus(
       hasWater: true,
       colorHex: 0x0369a1,
       colorCss: '#0369a1',
+    };
+  }
+  if (forceFullUtilities) {
+    return {
+      hasPower: true,
+      hasWater: true,
+      colorHex: 0x22c55e,
+      colorCss: '#22C55E',
     };
   }
 

@@ -53,6 +53,7 @@ import {
 import { soundEngine } from '../game/audio';
 import {
   computeTileCapacityRatio,
+  findResearchUniversityLinks,
   findSupplyChainLinks,
   isProductionStructureType,
   SUPPLY_CHAIN_RADIUS,
@@ -1501,6 +1502,67 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           speed: 0.42 + (i % 3) * 0.06,
         });
       }
+
+      // RI01: Vẽ đường cong liên kết ĐHQG - Viện Nghiên Cứu (Màu xanh lá 0x22c55e)
+      if (selectedTile) {
+        const sel = grid[selectedTile.z]?.[selectedTile.x];
+        if (sel?.type === 'research_institute' || sel?.type === 'national_university') {
+          const resLinks = findResearchUniversityLinks(grid);
+          const relevant = resLinks.filter(
+            (l) =>
+              (l.fromX === selectedTile.x && l.fromZ === selectedTile.z) ||
+              (l.toX === selectedTile.x && l.toZ === selectedTile.z)
+          );
+          for (let r = 0; r < relevant.length; r++) {
+            const rl = relevant[r];
+            const fromWx = rl.fromX * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+            const fromWz = rl.fromZ * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+            const toWx = rl.toX * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+            const toWz = rl.toZ * TILE_WORLD_SIZE - halfBoard + TILE_WORLD_SIZE / 2;
+            const dist = Math.hypot(rl.fromX - rl.toX, rl.fromZ - rl.toZ);
+            const arcPeakY = 3.0 + Math.min(3.6, dist * 0.65);
+            const curve = new THREE.QuadraticBezierCurve3(
+              new THREE.Vector3(fromWx, 1.25, fromWz),
+              new THREE.Vector3((fromWx + toWx) * 0.5, arcPeakY, (fromWz + toWz) * 0.5),
+              new THREE.Vector3(toWx, 1.25, toWz)
+            );
+            const tubeGeo = new THREE.TubeGeometry(curve, 24, 0.065, 6, false);
+            const tubeMat = new THREE.MeshBasicMaterial({
+              color: rl.isSubsidized ? 0x10b981 : 0x22c55e,
+              transparent: true,
+              opacity: 0.85,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending,
+            });
+            const tubeMesh = new THREE.Mesh(tubeGeo, tubeMat);
+            tubeMesh.renderOrder = 14;
+            supplyArcGroup.add(tubeMesh);
+
+            const beads: THREE.Mesh[] = [];
+            for (let b = 0; b < 2; b++) {
+              const beadMat = new THREE.MeshBasicMaterial({
+                color: 0xa7f3d0,
+                transparent: true,
+                opacity: 0.95,
+                depthWrite: false,
+              });
+              const bead = new THREE.Mesh(supplyPulseGeo, beadMat);
+              bead.renderOrder = 15;
+              const initT = ((r * 0.25 + b * 0.5) % 1 + 1) % 1;
+              curve.getPoint(initT, bead.position);
+              supplyArcGroup.add(bead);
+              beads.push(bead);
+            }
+
+            activeSupplyArcs.push({
+              curve,
+              beads,
+              phaseOffset: r * 0.25,
+              speed: 0.5,
+            });
+          }
+        }
+      }
     };
 
     syncSupplyArcsRef.current = rebuildSupplyChainArcs;
@@ -2565,19 +2627,34 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           const isMediumOrTouchQuality =
             isTouch || graphicQualityRef.current === 'medium';
 
+          const devWelfare = Boolean(
+            stateRef.current.devMode?.enabled &&
+              stateRef.current.devMode.forceFullWelfare
+          );
+          const devUtilities = Boolean(
+            stateRef.current.devMode?.enabled &&
+              stateRef.current.devMode.forceFullUtilities
+          );
+
           // Đánh giá trực tiếp màu bản đồ nhiệt từng ô từ lõi heatmaps.ts (L · U · I · O)
           let heatmapColorHex = 0;
           if (!isRiverBed && activeHeatmap !== 'none') {
             if (activeHeatmap === 'land_value') {
               heatmapColorHex = evaluateTileLandValueStatus(tile).colorHex;
             } else if (activeHeatmap === 'welfare') {
-              heatmapColorHex = evaluateTileWelfareScore(grid, x, z).colorHex;
+              heatmapColorHex = evaluateTileWelfareScore(
+                grid,
+                x,
+                z,
+                devWelfare
+              ).colorHex;
             } else if (activeHeatmap === 'utilities') {
               heatmapColorHex = evaluateTileUtilitiesStatus(
                 grid,
                 x,
                 z,
-                utilityLoadPercent
+                utilityLoadPercent,
+                devUtilities
               ).colorHex;
             } else if (activeHeatmap === 'drainage') {
               heatmapColorHex = evaluateTileDrainageStatus(tile).colorHex;
@@ -2586,7 +2663,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
           const auctionRem = tile.auctionRemainingDays ?? 0;
           const auctionTot = tile.auctionTotalDays ?? 0;
-          const tileSig = `rg:${activeRegKey}|cl:${activeCityLevel}|qm:${
+          const tileSig = `rg:${activeRegKey}|cl:${activeCityLevel}|dw:${devWelfare ? 1 : 0}|duv:${devUtilities ? 1 : 0}|qm:${
             isMediumOrTouchQuality ? 1 : 0
           }|${season}|${activeHeatmap}|hmc:${heatmapColorHex}|${tile.type}|${tile.elevation}|${
             tile.isUpgraded ? 1 : 0

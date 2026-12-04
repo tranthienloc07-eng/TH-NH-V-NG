@@ -3,6 +3,7 @@ import test, { describe, it } from 'node:test';
 import {
   computeFactoryVisualState,
   computeTileCapacityRatio,
+  findResearchUniversityLinks,
   findSupplyChainLinks,
   getRicePaddySeasonPalette,
 } from './productionVisuals';
@@ -109,6 +110,18 @@ import {
   runJobPathfindingSystem,
   runTrainingUpskillingDay,
   TILE_LABELS,
+  allocateUniversityStudents,
+  calculatePublicUniversityUpkeep,
+  checkResearchInstituteDay25Shortages,
+  dismissResearchShortageAlert,
+  executeResearchStudentExchange,
+  findLinkedUniversitiesForInstitute,
+  setUniversityTuitionMultiplier,
+  switchUniversityOwnership,
+  toggleResearchInstituteAutoRenew,
+  toggleResearchInstituteTargetUniversity,
+  evaluateCityCrisisStatus,
+  reconcileCityCrisisState,
 } from './rules';
 import { computeCameraAmbienceProfile, soundEngine } from './audio';
 import {
@@ -3979,11 +3992,11 @@ describe('[SUP-FIX-LABOR-HUD-2026.06] FIX-06.1 to FIX-06.4 (Reports 01-06)', () 
     assert.equal(new Set(nonEmptyHints).size, nonEmptyHints.length);
   });
 
-  it('FIX-06.4 (Report 05): rebalances training staffing, enforces 3-tier job priority, upskills workers daily, boosts Ind/FDI CIT, and offsets public payroll PIT', () => {
+  it('FIX-06.4 + [NU01/RI01]: rebalances RI/NU staffing, enforces 3-tier job priority, disables legacy resident upskilling, and offsets public payroll PIT', () => {
     assert.deepEqual(BUILDING_SPECS.research_institute.requiredWorkers, {
       unskilled: 0,
-      skilled: 60,
-      educated: 90,
+      skilled: 30,
+      educated: 150,
     });
     assert.deepEqual(BUILDING_SPECS.national_university.requiredWorkers, {
       unskilled: 0,
@@ -4052,27 +4065,495 @@ describe('[SUP-FIX-LABOR-HUD-2026.06] FIX-06.1 to FIX-06.4 (Reports 01-06)', () 
     assert.equal(pubState.grid[4][7].assignedWorkers.educated, 35);
     assert.equal(pubState.grid[4][6].assignedWorkers.educated, 58); // 110 - 7 - 10 - 35 = 58
 
-    // 3. Active training center (+8% per building, max +24%) & daily upskilling (5/day for university)
-    const boost = getActiveTrainingFacilityBoost(pubState.grid);
-    assert.equal(boost.activeCount, 1);
-    assert.equal(boost.multiplier, 1.08);
+    // 3. Training boost now only comes from active RI01 R&D transfer (not national_university alone)
+    const boostBeforeRi = getActiveTrainingFacilityBoost(pubState.grid);
+    assert.equal(boostBeforeRi.activeCount, 0);
+    assert.equal(boostBeforeRi.multiplier, 1.0);
 
-    // Add res_mid with idle skilled/unskilled workers and run daily upskilling
+    // 4. NU01+RI01: Legacy automatic resident tier upskilling is completely disabled (returns 0 & preserves tiers)
     pubState = applyToolToTile(pubState, 8, 4, 'res_mid').nextState;
     pubState.grid[4][8].constructionRemainingDays = 0;
     pubState.grid[4][8].occupantsByTier = { unskilled: 20, skilled: 40, educated: 10 };
     pubState.grid[4][8].currentOccupants = 70;
-    const beforePop = pubState.grid[4][8].currentOccupants;
     const upskilled = runTrainingUpskillingDay(pubState.grid, pubState.policies);
-    assert.equal(upskilled, 5);
-    assert.equal(
-      pubState.grid[4][8].occupantsByTier.unskilled +
-        pubState.grid[4][8].occupantsByTier.skilled +
-        pubState.grid[4][8].occupantsByTier.educated,
-      beforePop
+    assert.equal(upskilled, 0);
+    assert.deepEqual(pubState.grid[4][8].occupantsByTier, {
+      unskilled: 20,
+      skilled: 40,
+      educated: 10,
+    });
+  });
+
+  it('NU01: supports one-way Public->Private conversion lock, tuition CIT without student PIT, student enrollment caps & job priority, and welfare/PCI bonuses', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 1000;
+    for (let x = 2; x <= 14; x++) {
+      state = applyToolToTile(state, x, 6, 'road_urban').nextState;
+      state.grid[6][x].constructionRemainingDays = 0;
+    }
+
+    // Build utility + residential houses with idle workers across all 3 tiers
+    state = applyToolToTile(state, 2, 5, 'util_power_water').nextState;
+    state.grid[5][2].constructionRemainingDays = 0;
+
+    for (let x = 3; x <= 7; x++) {
+      state = applyToolToTile(state, x, 5, 'res_mid').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+      state.grid[5][x].occupantsByTier = { unskilled: 48, skilled: 60, educated: 12 };
+      state.grid[5][x].currentOccupants = 120;
+    }
+    state = applyToolToTile(state, 8, 5, 'res_high').nextState;
+    state.grid[5][8].constructionRemainingDays = 0;
+    state.grid[5][8].occupantsByTier = { unskilled: 0, skilled: 90, educated: 110 };
+    state.grid[5][8].currentOccupants = 200;
+
+    // Place National University (defaults to Public)
+    state = applyToolToTile(state, 10, 5, 'national_university').nextState;
+    const uni = state.grid[5][10];
+    uni.constructionRemainingDays = 0;
+    assert.equal(uni.universityOwnershipMode, 'public');
+    assert.equal(uni.universityOwnershipLocked, false);
+    assert.equal(uni.universityTuitionMultiplier, 1.0);
+
+    // Public welfare (+8 within radius 5) & PCI (+0.2%)
+    const publicMetrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      state.difficulty
     );
+    const welfareWithPublic = evaluateTileWelfareScore(state.grid, 7, 5);
+    assert.ok(
+      welfareWithPublic.score >= 8,
+      `Public university must grant +8 welfare to nearby housing, got ${welfareWithPublic.score}`
+    );
+
+    // Upkeep formula check
+    const expectedUpkeep = calculatePublicUniversityUpkeep(uni, publicMetrics.pci);
+    const publicReport = getTileDetailedReport(state.grid, uni, state.policies, publicMetrics);
+    assert.ok(Math.abs(publicReport.maintenanceCost - expectedUpkeep) < 0.01);
+
+    // Enrollment across all 3 tiers & invariant: students NOT counted in employedWorkers
+    const enrolledPublic =
+      (uni.universityEnrolledStudents?.unskilled ?? 0) +
+      (uni.universityEnrolledStudents?.skilled ?? 0) +
+      (uni.universityEnrolledStudents?.educated ?? 0);
+    assert.ok(enrolledPublic > 0 && enrolledPublic <= 1000);
+    assert.ok((uni.universityEnrolledStudents?.unskilled ?? 0) > 0);
+    assert.ok((uni.universityEnrolledStudents?.skilled ?? 0) > 0);
+    const totalJobs =
+      BUILDING_SPECS.util_power_water.requiredWorkers.unskilled +
+      BUILDING_SPECS.util_power_water.requiredWorkers.skilled +
+      BUILDING_SPECS.util_power_water.requiredWorkers.educated +
+      BUILDING_SPECS.national_university.requiredWorkers.skilled +
+      BUILDING_SPECS.national_university.requiredWorkers.educated;
+    assert.ok(publicMetrics.labor.totalEmployed <= totalJobs);
+
+    // Tuition slider 0.5x -> 2.0x changes Public CIT directly, while PIT stays strictly from operating staff (unchanged by tuition)
+    const resLowTuition = setUniversityTuitionMultiplier(state, 10, 5, 0.5);
+    assert.equal(resLowTuition.success, true);
+    const repLow = getTileDetailedReport(
+      resLowTuition.nextState.grid,
+      resLowTuition.nextState.grid[5][10],
+      resLowTuition.nextState.policies,
+      resLowTuition.nextState.metrics
+    );
+    const resHighTuition = setUniversityTuitionMultiplier(resLowTuition.nextState, 10, 5, 2.0);
+    assert.equal(resHighTuition.success, true);
+    const repHigh = getTileDetailedReport(
+      resHighTuition.nextState.grid,
+      resHighTuition.nextState.grid[5][10],
+      resHighTuition.nextState.policies,
+      resHighTuition.nextState.metrics
+    );
+    assert.ok(repHigh.taxCIT > repLow.taxCIT * 3.5);
+    assert.equal(repHigh.taxPIT, repLow.taxPIT);
+
+    // Convert Public -> Private (irreversible one-way lock)
+    const switched = switchUniversityOwnership(resHighTuition.nextState, 10, 5);
+    assert.equal(switched.success, true);
+    const privUni = switched.nextState.grid[5][10];
+    assert.equal(privUni.universityOwnershipMode, 'private');
+    assert.equal(privUni.universityOwnershipLocked, true);
+    assert.equal(privUni.universityTuitionMultiplier, 2.5);
+
+    // Cannot revert or adjust tuition once locked Private
+    const revertAttempt = switchUniversityOwnership(switched.nextState, 10, 5);
+    assert.equal(revertAttempt.success, false);
+    const tuitionAttempt = setUniversityTuitionMultiplier(switched.nextState, 10, 5, 1.0);
+    assert.equal(tuitionAttempt.success, false);
+
+    // Private caps students at <= 350 (unskilled + skilled only, 0 educated) and has 0 Upkeep, +0 welfare, lower PCI
+    const privEnrolledTotal =
+      (privUni.universityEnrolledStudents?.unskilled ?? 0) +
+      (privUni.universityEnrolledStudents?.skilled ?? 0) +
+      (privUni.universityEnrolledStudents?.educated ?? 0);
+    assert.ok(privEnrolledTotal > 0 && privEnrolledTotal <= 350);
+    assert.equal(privUni.universityEnrolledStudents?.educated ?? 0, 0);
+
+    const privRep = getTileDetailedReport(
+      switched.nextState.grid,
+      privUni,
+      switched.nextState.policies,
+      switched.nextState.metrics
+    );
+    assert.equal(privRep.maintenanceCost, 0);
+    assert.ok(privRep.taxCIT > 0 && privRep.taxPIT > 0);
+    assert.equal(evaluateTileWelfareScore(switched.nextState.grid, 7, 5).score, 0);
+    assert.ok(switched.nextState.metrics.pci <= publicMetrics.pci);
+  });
+
+  it('RI01: links <= 3 universities in 4-tile radius, subsidizes 100% upkeep per 200 students, boosts Ind/FDI CIT +8% (not ind_food), and auto-renews with Day 25/30 shortage alerts', () => {
+    let state = createInitialGameState(true, 'hard');
+    state.treasury = 2000;
+    for (let x = 2; x <= 14; x++) {
+      state = applyToolToTile(state, x, 6, 'road_urban').nextState;
+      state.grid[6][x].constructionRemainingDays = 0;
+    }
+
+    // Build power/water + plenty of residents
+    state = applyToolToTile(state, 2, 5, 'util_power_water').nextState;
+    state.grid[5][2].constructionRemainingDays = 0;
+    for (let x = 3; x <= 8; x++) {
+      state = applyToolToTile(state, x, 5, 'res_high').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+      state.grid[5][x].occupantsByTier = { unskilled: 0, skilled: 90, educated: 110 };
+      state.grid[5][x].currentOccupants = 200;
+    }
+    state = applyToolToTile(state, 2, 7, 'res_low').nextState;
+    state.grid[7][2].constructionRemainingDays = 0;
+    state.grid[7][2].occupantsByTier = { unskilled: 15, skilled: 0, educated: 0 };
+    state.grid[7][2].currentOccupants = 15;
+
+    // Place 2 National Universities + 1 Research Institute within 4-tile Chebyshev radius
+    state = applyToolToTile(state, 9, 5, 'national_university').nextState;
+    state = applyToolToTile(state, 11, 5, 'national_university').nextState;
+    state = applyToolToTile(state, 10, 5, 'research_institute').nextState;
+    state.grid[5][9].constructionRemainingDays = 0;
+    state.grid[5][11].constructionRemainingDays = 0;
+    state.grid[5][10].constructionRemainingDays = 0;
+
+    // Place industrial + FDI + food buildings to test non-stacking +8% CIT (Ind & FDI only, NOT ind_food)
+    state = applyToolToTile(state, 4, 7, 'ind_factory').nextState;
+    state = applyToolToTile(state, 6, 7, 'ind_fdi').nextState;
+    state = applyToolToTile(state, 8, 7, 'ind_food').nextState;
+    state.grid[7][4].constructionRemainingDays = 0;
+    state.grid[7][6].constructionRemainingDays = 0;
+    state.grid[7][8].constructionRemainingDays = 0;
+
+    const baselineMetrics = calculateMacroEconomy(
+      state.grid,
+      state.policies,
+      state.season,
+      0,
+      state.treasury,
+      0,
+      state.difficulty
+    );
+    state = { ...state, metrics: baselineMetrics };
+
+    const linked = findLinkedUniversitiesForInstitute(state.grid, 10, 5, baselineMetrics.pci);
+    assert.equal(linked.length, 2);
+    const links3d = findResearchUniversityLinks(state.grid);
+    assert.equal(links3d.length, 2);
+    assert.equal(links3d[0].colorHex, 0x22c55e);
+
+    const facCitBefore = getTileDetailedReport(
+      state.grid,
+      state.grid[7][4],
+      state.policies,
+      baselineMetrics
+    ).taxCIT;
+    const fdiCitBefore = getTileDetailedReport(
+      state.grid,
+      state.grid[7][6],
+      state.policies,
+      baselineMetrics
+    ).taxCIT;
+    const foodCitBefore = getTileDetailedReport(
+      state.grid,
+      state.grid[7][8],
+      state.policies,
+      baselineMetrics
+    ).taxCIT;
+
+    // Prioritize university (11,5) for subsidy and execute 200-student exchange
+    const tgtRes = toggleResearchInstituteTargetUniversity(state, 10, 5, 11, 5);
+    assert.equal(tgtRes.success, true);
+
+    const exchRes = executeResearchStudentExchange(tgtRes.nextState, 10, 5, 200);
+    assert.equal(exchRes.success, true);
+    const afterExch = exchRes.nextState;
+
+    assert.equal(afterExch.grid[5][11].universitySubsidizedByResearch, true);
+    assert.equal(afterExch.grid[5][9].universitySubsidizedByResearch, false);
+    assert.equal(afterExch.grid[5][10].riTechTransferActive, true);
+
+    const subUniRep = getTileDetailedReport(
+      afterExch.grid,
+      afterExch.grid[5][11],
+      afterExch.policies,
+      afterExch.metrics
+    );
+    assert.equal(subUniRep.maintenanceCost, 0);
+
+    // +8% CIT on ind_factory & ind_fdi, unchanged on ind_food
+    const facCitAfter = getTileDetailedReport(
+      afterExch.grid,
+      afterExch.grid[7][4],
+      afterExch.policies,
+      afterExch.metrics
+    ).taxCIT;
+    const fdiCitAfter = getTileDetailedReport(
+      afterExch.grid,
+      afterExch.grid[7][6],
+      afterExch.policies,
+      afterExch.metrics
+    ).taxCIT;
+    const foodCitAfter = getTileDetailedReport(
+      afterExch.grid,
+      afterExch.grid[7][8],
+      afterExch.policies,
+      afterExch.metrics
+    ).taxCIT;
+    assert.ok(facCitAfter > facCitBefore * 1.05);
+    assert.ok(fdiCitAfter > fdiCitBefore * 1.05);
+    assert.equal(foodCitAfter, foodCitBefore);
+
+    // Non-stacking check even if a 2nd Research Institute is active
+    let secondRiState = applyToolToTile(afterExch, 12, 5, 'research_institute').nextState;
+    secondRiState.grid[5][12].constructionRemainingDays = 0;
+    secondRiState.grid[5][12].riTechTransferActive = true;
+    const boostTwoRi = getActiveTrainingFacilityBoost(secondRiState.grid);
+    assert.equal(boostTwoRi.activeCount, 2);
+    assert.equal(boostTwoRi.multiplier, 1.08);
+
+    // Auto-Renew toggle & Day 25 shortage alert test
+    const toggledAuto = toggleResearchInstituteAutoRenew(afterExch, 10, 5);
+    assert.equal(toggledAuto.grid[5][10].riAutoRenew, false);
+    const reEnabled = toggleResearchInstituteAutoRenew(toggledAuto, 10, 5);
+    assert.equal(reEnabled.grid[5][10].riAutoRenew, true);
+
+    // Simulate Day 24 -> Day 25 when linked students < 200 for unsubsidized public uni (9,5)
+    let lowStuState: typeof reEnabled = {
+      ...reEnabled,
+      day: 24,
+      grid: reEnabled.grid.map((r) => r.map((c) => ({ ...c }))),
+    };
+    // Mark cycle sent count high so availableStudents < 200 for remaining unsubsidized uni (9,5)
+    lowStuState.grid[5][10].riExchangeSentCountThisCycle = 3000;
+    const day25State = stepSimulationDay(lowStuState);
+    assert.equal(day25State.day, 25);
+    assert.ok((day25State.researchShortageAlerts?.length ?? 0) >= 1);
+    const alertId = day25State.researchShortageAlerts![0].id;
+    const dismissedState = dismissResearchShortageAlert(day25State, alertId);
+    assert.equal(dismissedState.researchShortageAlerts?.length ?? 0, 0);
+
+    // Day 30 Auto-Renew test: reset subsidies & exchange count, verify Day 30 settlement sees 0 upkeep then resets next month
+    let monthEndState = {
+      ...afterExch,
+      day: 30,
+      grid: afterExch.grid.map((r) => r.map((c) => ({ ...c }))),
+    };
+    monthEndState.grid[5][11].universitySubsidizedByResearch = false;
+    monthEndState.grid[5][9].universitySubsidizedByResearch = false;
+    monthEndState.grid[5][10].riTechTransferActive = false;
+    monthEndState.grid[5][10].riExchangeSentCountThisCycle = 0;
+
+    const settledMonthState = stepSimulationMonth(monthEndState);
+    const ledgerUni11 = settledMonthState.latestSettlementReport?.entityBreakdown.find(
+      (e) => e.x === 11 && e.z === 5
+    );
+    assert.equal(ledgerUni11?.maintenanceCost, 0);
+    // Post-settlement reset for the new month
+    assert.equal(settledMonthState.grid[5][11].universitySubsidizedByResearch, false);
+    assert.equal(settledMonthState.grid[5][10].riTechTransferActive, false);
+    assert.equal(settledMonthState.grid[5][10].riExchangeSentCountThisCycle, 0);
   });
 });
+
+describe('Immediate Crisis Evaluation & Clearing (evaluateCityCrisisStatus)', () => {
+  it('65. evaluateCityCrisisStatus is pure and detects all 5 crisis conditions accurately', () => {
+    const base = createInitialGameState();
+    const snapshot = JSON.stringify(base);
+    const baseEval = evaluateCityCrisisStatus(base);
+    assert.equal(JSON.stringify(base), snapshot);
+    assert.equal(baseEval.inCrisis, false);
+    assert.equal(baseEval.hasActiveCrisisCondition, false);
+
+    // Budget negative & consecutive negative months breach
+    const budgetState = {
+      ...base,
+      cityLevel: 2 as const,
+      isCrisis: true,
+      crisisType: 'budget' as const,
+      treasury: -10,
+      consecutiveNegativeBudgetMonths: 2,
+      metrics: {
+        ...base.metrics,
+        population: 120,
+        pci: 60,
+        monthlyRevenue: 50,
+        netBalance: -5,
+        happiness: 55,
+        socialStability: 50,
+        drainageCoverage: 100,
+      },
+    };
+    const budgetEval = evaluateCityCrisisStatus(budgetState);
+    assert.equal(budgetEval.checks.budgetBreached, true);
+    assert.equal(budgetEval.inCrisis, true);
+    assert.equal(budgetEval.shouldClearCrisis, false);
+
+    // Taking a bank loan restores treasury >= 0 and immediately clears budget crisis
+    const loaned = takeBankLoan(budgetState, 15, 12, true);
+    assert.equal(loaned.success, true, loaned.message);
+    const postLoanEval = evaluateCityCrisisStatus(loaned.nextState);
+    assert.equal(postLoanEval.checks.budgetBreached, false);
+    assert.equal(postLoanEval.inCrisis, false);
+    assert.equal(loaned.nextState.isCrisis, false);
+    assert.equal(loaned.nextState.crisisType, undefined);
+
+    // Utility overload severe breach (utilityLoadPercent > 125 with active station) clears on IE01 upgrade
+    let utilState = createInitialGameState(true);
+    utilState.treasury = 500;
+    utilState.cityLevel = 4;
+    utilState = applyToolToTile(utilState, 4, 5, 'road_urban').nextState;
+    utilState = applyToolToTile(utilState, 5, 5, 'road_urban').nextState;
+    utilState = applyToolToTile(utilState, 6, 5, 'road_urban').nextState;
+    utilState = applyToolToTile(utilState, 4, 4, 'util_power_water').nextState;
+    utilState = applyToolToTile(utilState, 5, 4, 'park').nextState;
+    utilState = applyToolToTile(utilState, 6, 4, 'pub_school').nextState;
+    utilState = applyToolToTile(utilState, 4, 6, 'clinic').nextState;
+    utilState = applyToolToTile(utilState, 5, 6, 'res_mid').nextState;
+    utilState = applyToolToTile(utilState, 6, 6, 'res_high').nextState;
+    for (let z = 4; z <= 6; z++) {
+      for (let x = 4; x <= 6; x++) {
+        const tile = utilState.grid[z][x];
+        tile.constructionRemainingDays = 0;
+        if (tile.type === 'res_mid') {
+          tile.currentOccupants = 120;
+          tile.occupantsByTier = { unskilled: 60, skilled: 42, educated: 18 };
+        }
+        if (tile.type === 'res_high') {
+          tile.currentOccupants = 200;
+          tile.occupantsByTier = { unskilled: 0, skilled: 100, educated: 100 };
+        }
+        tile.assignedWorkers = { ...tile.requiredWorkers };
+      }
+    }
+    utilState.grid[5][5].hasDrainage = true;
+    utilState.grid[5][5].drainageRemainingDays = 0;
+    utilState.grid[5][5].isDrainageUpgraded = true;
+    utilState = stepSimulationDay(utilState);
+    utilState = {
+      ...utilState,
+      isCrisis: true,
+      crisisType: 'welfare' as const,
+      crisisTimer: 2,
+      treasury: 120,
+    };
+    const beforeUpgradeEval = evaluateCityCrisisStatus(utilState);
+    assert.equal(beforeUpgradeEval.checks.utilitySevereBreached, true);
+    assert.equal(beforeUpgradeEval.inCrisis, true);
+
+    const upgraded = upgradeTileInPlace(utilState, 4, 4);
+    assert.equal(upgraded.success, true);
+    assert.equal(upgraded.nextState.isCrisis, false);
+    assert.equal(upgraded.nextState.crisisType, undefined);
+
+    // Flood breach clears immediately once drainage upgrade covers all urban tiles
+    let floodState = createInitialGameState(true);
+    floodState.treasury = 500;
+    floodState.cityLevel = 4;
+    floodState = applyToolToTile(floodState, 6, 5, 'road_urban').nextState;
+    floodState = applyToolToTile(floodState, 6, 6, 'res_mid').nextState;
+    floodState = applyToolToTile(floodState, 5, 5, 'park').nextState;
+    floodState = applyToolToTile(floodState, 5, 6, 'pub_school').nextState;
+    floodState = applyToolToTile(floodState, 7, 5, 'clinic').nextState;
+    floodState = applyToolToTile(floodState, 7, 6, 'util_power_water').nextState;
+    for (let z = 5; z <= 6; z++) {
+      for (let x = 5; x <= 7; x++) {
+        const tile = floodState.grid[z][x];
+        tile.constructionRemainingDays = 0;
+        if (tile.type === 'res_mid') {
+          tile.currentOccupants = 80;
+          tile.occupantsByTier = { unskilled: 40, skilled: 28, educated: 12 };
+        }
+        tile.assignedWorkers = { ...tile.requiredWorkers };
+      }
+    }
+    floodState = applyToolToTile(floodState, 6, 5, 'sub_drainage').nextState;
+    floodState.grid[5][6].hasDrainage = true;
+    floodState.grid[5][6].drainageRemainingDays = 0;
+    floodState.grid[6][6].isFlooded = true;
+    floodState = {
+      ...floodState,
+      season: 'high_tide',
+      month: 10,
+      isCrisis: true,
+      crisisType: 'flood',
+      crisisTimer: 1,
+      treasury: 100,
+    };
+    floodState.metrics = calculateMacroEconomy(
+      floodState.grid,
+      floodState.policies,
+      'high_tide',
+      0,
+      floodState.treasury,
+      1,
+      floodState.difficulty,
+      undefined,
+      10,
+      2026,
+      4
+    );
+    assert.equal(floodState.isCrisis, true);
+    assert.equal(evaluateCityCrisisStatus(floodState).checks.floodBreached, true);
+    const drained = upgradeDrainageAtTile(floodState, 6, 5);
+    assert.equal(drained.success, true);
+    assert.equal(drained.nextState.isCrisis, false);
+
+    // Operational staff shortage breach (>= 5 shortage buildings) blocks recovery until resolved
+    const shortageState = {
+      ...base,
+      mode: 'playing' as const,
+      isCrisis: true,
+      crisisType: 'welfare' as const,
+      treasury: 100,
+      metrics: {
+        ...base.metrics,
+        population: 120,
+        drainageCoverage: 100,
+        happiness: 55,
+        socialStability: 55,
+        staffShortageBuildings: 5,
+        totalEmployed: 10,
+        totalJobSlots: 40,
+      },
+    };
+    assert.equal(evaluateCityCrisisStatus(shortageState).checks.operationalSevereBreached, true);
+    assert.equal(evaluateCityCrisisStatus(shortageState).inCrisis, true);
+
+    const resolvedShortageState = {
+      ...shortageState,
+      metrics: {
+        ...shortageState.metrics,
+        staffShortageBuildings: 0,
+        totalEmployed: 35,
+      },
+    };
+    const clearedMidMonth = stepSimulationDay(resolvedShortageState);
+    assert.equal(clearedMidMonth.isCrisis, false);
+    assert.equal(clearedMidMonth.crisisType, undefined);
+  });
+});
+
+
 
 
 

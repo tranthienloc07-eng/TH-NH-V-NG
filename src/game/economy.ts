@@ -40,9 +40,11 @@ import {
   AgroClusterPool,
   BankDeposit,
   BankLoan,
+  CityCrisisEvaluation,
   CityGameState,
   CityLevel,
   CreditLimitInfo,
+  DevModeConfig,
   DifficultyLevel,
   EntityLedgerRecord,
   InterRegionTradeRoute,
@@ -968,8 +970,8 @@ export interface TileEconomicsResult {
 }
 
 /**
- * FIX-06.4: Đếm số cơ sở đào tạo & nghiên cứu đang hoạt động (>= 30% nhân sự, không ngập)
- * để cộng thưởng +8% sản lượng/thuế CIT cho Công nghiệp & FDI (tối đa +24%).
+ * RI01: Kích hoạt Chuyển giao Công nghệ R&D (+8% sản lượng/thuế CIT cho Công nghiệp & FDI,
+ * KHÔNG cộng dồn dù có nhiều Viện hoặc nhiều lượt trao đổi, KHÔNG áp dụng cho ind_food).
  */
 export function getActiveTrainingFacilityBoost(grid: TileData[][]): {
   activeCount: number;
@@ -980,31 +982,175 @@ export function getActiveTrainingFacilityBoost(grid: TileData[][]): {
     for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
       const t = grid[z][x];
       if (
-        (t.type !== 'research_institute' && t.type !== 'national_university') ||
+        t.type === 'research_institute' &&
+        t.constructionRemainingDays === 0 &&
+        !t.isFlooded &&
+        t.riTechTransferActive
+      ) {
+        activeCount++;
+      }
+    }
+  }
+  const multiplier = activeCount > 0 ? 1.08 : 1.0;
+  return { activeCount, multiplier };
+}
+
+/**
+ * NU01: Tính phí duy trì hàng tháng của Đại học Quốc gia Công lập:
+ * Upkeep = 4.5 * (1 + 0.05 * (PCI / 100)) + 0.10 * BuildingLandValue
+ * Trường Tư nhân: 0 VNĐ.
+ * Trường được Viện Nghiên cứu trợ giá: 0 VNĐ.
+ */
+export function calculatePublicUniversityUpkeep(
+  tile: TileData,
+  pci: number = 70
+): number {
+  if (tile.universityOwnershipMode === 'private') {
+    return 0;
+  }
+  if (tile.universitySubsidizedByResearch) {
+    return 0;
+  }
+  const landVal = tile.landValue ?? 0;
+  const upkeep = 4.5 * (1 + 0.05 * (pci / 100)) + 0.1 * landVal;
+  return Number(upkeep.toFixed(4));
+}
+
+export interface LinkedUniversityInfo {
+  x: number;
+  z: number;
+  name: string;
+  ownershipMode: 'public' | 'private';
+  enrolledStudents: number;
+  upkeep: number;
+  isSubsidized: boolean;
+}
+
+/**
+ * RI01: Quét tối đa 3 trường Đại học trong bán kính 4 ô tính từ Viện Nghiên Cứu.
+ */
+export function findLinkedUniversitiesForInstitute(
+  grid: TileData[][],
+  instituteX: number,
+  instituteZ: number,
+  pci: number = 70
+): LinkedUniversityInfo[] {
+  const linked: LinkedUniversityInfo[] = [];
+  const maxChebyshevRadius = 4;
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      if (Math.max(Math.abs(x - instituteX), Math.abs(z - instituteZ)) > maxChebyshevRadius) {
+        continue;
+      }
+      const t = grid[z][x];
+      if (
+        t &&
+        t.type === 'national_university' &&
+        t.constructionRemainingDays === 0 &&
+        !t.isFlooded
+      ) {
+        const ownership = t.universityOwnershipMode || 'public';
+        const enrolled =
+          (t.universityEnrolledStudents?.unskilled ?? 0) +
+          (t.universityEnrolledStudents?.skilled ?? 0) +
+          (t.universityEnrolledStudents?.educated ?? 0);
+        const upkeep = calculatePublicUniversityUpkeep(t, pci);
+        linked.push({
+          x,
+          z,
+          name: t.displayName || t.customName || `Đại Học (${x},${z})`,
+          ownershipMode: ownership,
+          enrolledStudents: enrolled,
+          upkeep,
+          isSubsidized: Boolean(t.universitySubsidizedByResearch),
+        });
+        if (linked.length >= 3) break;
+      }
+    }
+    if (linked.length >= 3) break;
+  }
+  return linked;
+}
+
+/**
+ * NU01: Tuyển sinh viên từ nguồn lao động nhàn rỗi trong khu vực:
+ * - Công lập: tối đa 1.000 SV, thu hút ở cả 3 tầng (Phổ thông, Trung cấp, Bằng cấp)
+ * - Tư nhân: tối đa 350 SV, chỉ thu hút Phổ thông và Trung cấp (không tuyển Bằng cấp)
+ * Bất biến: Sinh viên KHÔNG tính vào employedWorkers.
+ */
+export function allocateUniversityStudents(
+  grid: TileData[][],
+  policies: MacroPolicies
+): void {
+  const laborBalance = getRegionLaborBalance(grid, policies);
+  let idleU = laborBalance.surplus.unskilled;
+  let idleS = laborBalance.surplus.skilled;
+  let idleE = laborBalance.surplus.educated;
+
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const t = grid[z][x];
+      if (
+        !t ||
+        t.type !== 'national_university' ||
         t.constructionRemainingDays > 0 ||
         t.isFlooded
       ) {
         continue;
       }
-      const effReq = getEffectiveRequiredWorkers(t.requiredWorkers);
-      const reqTotal = effReq.unskilled + effReq.skilled + effReq.educated;
-      const assTotal =
-        Math.min(effReq.unskilled, t.assignedWorkers.unskilled) +
-        Math.min(effReq.skilled, t.assignedWorkers.skilled) +
-        Math.min(effReq.educated, t.assignedWorkers.educated);
-      if (reqTotal > 0 && assTotal / reqTotal >= 0.3) {
-        activeCount++;
+      const isPrivate = t.universityOwnershipMode === 'private';
+      if (isPrivate) {
+        const maxCap = 350;
+        const availUS = idleU + idleS;
+        if (availUS <= 0) {
+          t.universityEnrolledStudents = { unskilled: 0, skilled: 0, educated: 0 };
+          continue;
+        }
+        const totalToEnroll = Math.min(maxCap, availUS);
+        const ratioU = idleU / Math.max(1, availUS);
+        const enrollU = Math.round(totalToEnroll * ratioU);
+        const enrollS = totalToEnroll - enrollU;
+        t.universityEnrolledStudents = {
+          unskilled: enrollU,
+          skilled: enrollS,
+          educated: 0,
+        };
+        idleU = Math.max(0, idleU - enrollU);
+        idleS = Math.max(0, idleS - enrollS);
+      } else {
+        const maxCap = 1000;
+        const availUSE = idleU + idleS + idleE;
+        if (availUSE <= 0) {
+          t.universityEnrolledStudents = { unskilled: 0, skilled: 0, educated: 0 };
+          continue;
+        }
+        const totalToEnroll = Math.min(maxCap, availUSE);
+        const enrollU = Math.round(totalToEnroll * (idleU / Math.max(1, availUSE)));
+        const enrollS = Math.round(totalToEnroll * (idleS / Math.max(1, availUSE)));
+        const enrollE = Math.max(0, totalToEnroll - enrollU - enrollS);
+        t.universityEnrolledStudents = {
+          unskilled: enrollU,
+          skilled: enrollS,
+          educated: enrollE,
+        };
+        idleU = Math.max(0, idleU - enrollU);
+        idleS = Math.max(0, idleS - enrollS);
+        idleE = Math.max(0, idleE - enrollE);
       }
     }
   }
-  const multiplier = Number((1 + Math.min(0.24, activeCount * 0.08)).toFixed(4));
-  return { activeCount, multiplier };
 }
 
 /**
  * FIX-06.4: Xác định các công trình hưởng lương ngân sách công để khấu trừ khoản PIT tự thu – tự chi.
  */
-export function isPublicPayrollFacility(type: TileType): boolean {
+export function isPublicPayrollFacility(
+  type: TileType,
+  ownershipMode?: 'public' | 'private'
+): boolean {
+  if (type === 'national_university' && ownershipMode === 'private') {
+    return false;
+  }
   return (
     type === 'util_power_water' ||
     type === 'pub_admin' ||
@@ -1062,7 +1208,7 @@ export function computeMacroPitSummary(
         sumEmployedE += assE;
       }
 
-      if (isPublicPayrollFacility(t.type)) {
+      if (isPublicPayrollFacility(t.type, t.universityOwnershipMode)) {
         pubU += assU;
         pubS += assS;
         pubE += assE;
@@ -1266,8 +1412,7 @@ export function computeTileEconomics(
     );
     extraMultiplier =
       (hasAgriBonus ? 1.25 : 0.9) *
-      (0.85 + (localSupplyIndex / 100) * 0.15) *
-      trainingBoost.multiplier;
+      (0.85 + (localSupplyIndex / 100) * 0.15);
   } else if (tile.type === 'ind_factory') {
     citRate = policies.citIndustry;
     extraMultiplier = trainingBoost.multiplier;
@@ -1363,6 +1508,43 @@ export function computeTileEconomics(
         taxCollectionMultiplier
       ).toFixed(3)
     );
+  } else if (built && isComplete && tile.type === 'national_university') {
+    const isPrivate = tile.universityOwnershipMode === 'private';
+    const enrolledU = tile.universityEnrolledStudents?.unskilled ?? 0;
+    const enrolledS = tile.universityEnrolledStudents?.skilled ?? 0;
+    const enrolledE = tile.universityEnrolledStudents?.educated ?? 0;
+    const totalEnrolled = enrolledU + enrolledS + enrolledE;
+
+    if (isPrivate) {
+      // Chế độ Tư nhân: Học phí cố định 2.5x, sinh thuế CIT và PIT cực cao so với trường Công lập
+      const privateTuitionPerStudent = 0.005;
+      grossOutputBillion = Number((totalEnrolled * privateTuitionPerStudent * 2.5).toFixed(3));
+      citRevenueBillion = Number(
+        (grossOutputBillion * (Math.max(20, policies.citMarket) / 100) * taxCollectionMultiplier).toFixed(3)
+      );
+      if (citRevenueBillion < 0.6 && totalEnrolled > 0) {
+        citRevenueBillion = Number((totalEnrolled * 0.0035 * taxCollectionMultiplier).toFixed(3));
+      }
+      const privateStaffPit =
+        (clampedAssignedS * 0.038 * (policies.pitMid / 100) +
+          clampedAssignedE * 0.09 * (policies.pitEducated / 100)) *
+        taxCollectionMultiplier;
+      pitRevenueBillion = Number(privateStaffPit.toFixed(3));
+    } else {
+      // Chế độ Công lập: Học phí 0.5x - 2.0x, Doanh thu học phí đóng trực tiếp thành thuế CIT.
+      // PIT chỉ thu từ biên chế nhân sự vận hành trường, KHÔNG thu PIT từ sinh viên.
+      const publicTuitionMult = tile.universityTuitionMultiplier ?? 1.0;
+      const basePublicTuition = 0.0025;
+      const tuitionRevenue = totalEnrolled * basePublicTuition * publicTuitionMult;
+      grossOutputBillion = Number(tuitionRevenue.toFixed(3));
+      citRevenueBillion = Number((tuitionRevenue * taxCollectionMultiplier).toFixed(3));
+
+      const publicStaffPit =
+        (clampedAssignedS * 0.028 * (policies.pitMid / 100) +
+          clampedAssignedE * 0.065 * (policies.pitEducated / 100)) *
+        taxCollectionMultiplier;
+      pitRevenueBillion = Number(publicStaffPit.toFixed(3));
+    }
   }
 
   const diffUpkeepMult = getDifficultySpec(difficulty).upkeepMultiplier;
@@ -1383,10 +1565,23 @@ export function computeTileEconomics(
     tile.type === 'road_urban' && tile.isFlagBoulevard && isComplete
       ? FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION
       : 0;
+
+  let baseMaintenance = spec.maintenanceBillion;
+  if (built && isComplete && tile.type === 'national_university') {
+    if (tile.universityOwnershipMode === 'private') {
+      baseMaintenance = 0;
+    } else if (tile.universitySubsidizedByResearch) {
+      baseMaintenance = 0;
+    } else {
+      const landVal = tile.landValue ?? 0;
+      baseMaintenance = 4.5 * (1 + 0.05 * (pci / 100)) + 0.1 * landVal;
+    }
+  }
+
   const maintenanceCostBillion = Number(
     (
       ((built && isComplete
-        ? spec.maintenanceBillion * upgradeMaintMult + flagBoulevardUpkeep
+        ? baseMaintenance * upgradeMaintMult + flagBoulevardUpkeep
         : 0) +
         culvertUpkeep) *
       diffUpkeepMult
@@ -1659,14 +1854,22 @@ export function getTileDetailedReport(
         break;
       }
       case 'research_institute':
-        categoryLabel = 'Nhóm Đào Tạo · Viện Nghiên Cứu Nhân Lực';
+        categoryLabel = 'Nhóm Nghiên Cứu · Viện Nghiên Cứu Công Lập';
         dominantLaborLabel =
-          'Cần 90 Bằng cấp & 60 Trung cấp · 0 Phổ thông · Nâng cấp 3 nhân sự/ngày & +8% SL CN/FDI';
+          'Cần 150 Bằng cấp & 30 Trung cấp · 0 Phổ thông · Trao đổi sinh viên & Tài trợ 100% Upkeep ĐHQG';
         break;
       case 'national_university':
-        categoryLabel = 'Nhóm Đào Tạo · Đại Học Quốc Gia';
+        categoryLabel =
+          tile.universityOwnershipMode === 'private'
+            ? 'Nhóm Đào Tạo · Đại Học Quốc Gia (Tư Nhân)'
+            : 'Nhóm Đào Tạo · Đại Học Quốc Gia (Công Lập)';
         dominantLaborLabel =
-          'Cần 150 Bằng cấp & 70 Trung cấp · 0 Phổ thông · Nâng cấp 5 nhân sự/ngày & +8% SL CN/FDI';
+          tile.universityOwnershipMode === 'private'
+            ? 'Cần 150 Bằng cấp & 70 Trung cấp · Sức chứa 350 SV · Học phí 2.5x · 0 Upkeep'
+            : 'Cần 150 Bằng cấp & 70 Trung cấp · Sức chứa 1.000 SV · +8 An Sinh, +0.2% PCI';
+        corporateTaxKey = null;
+        corporateTaxLabel = tile.universityOwnershipMode === 'private' ? 'Thuế TNDN Đại học Tư nhân' : 'Thuế TNDN từ Học phí Đại học';
+        corporateTaxRate = tile.universityOwnershipMode === 'private' ? Math.max(20, policies.citMarket) : 100;
         break;
       default:
         categoryLabel = 'Hạ Tầng Công Cộng & An Sinh';
@@ -1692,7 +1895,11 @@ export function getTileDetailedReport(
 
   const totalStaffOrPop = unskilledCount + skilledCount + educatedCount;
   const sectorOwnership: 'public' | 'private' | undefined =
-    isPublicServiceModule(tile.type)
+    tile.type === 'national_university'
+      ? tile.universityOwnershipMode === 'private'
+        ? 'private'
+        : 'public'
+      : isPublicServiceModule(tile.type)
       ? 'public'
       : isPrivateServiceModule(tile.type)
       ? 'private'
@@ -1772,7 +1979,18 @@ export function getTileDetailedReport(
   );
 
   const economicEfficiencyPercent =
-    spec.baseGrossOutputBillion <= 0 || isUnderConstruction
+    tile.type === 'national_university' && !isUnderConstruction
+      ? Math.min(
+          100,
+          Math.round(
+            (((tile.universityEnrolledStudents?.unskilled ?? 0) +
+              (tile.universityEnrolledStudents?.skilled ?? 0) +
+              (tile.universityEnrolledStudents?.educated ?? 0)) /
+              (tile.universityOwnershipMode === 'private' ? 350 : 1000)) *
+              100
+          )
+        )
+      : spec.baseGrossOutputBillion <= 0 || isUnderConstruction
       ? 0
       : Math.min(
           100,
@@ -1940,6 +2158,28 @@ export function getTileDetailedReport(
     publicServiceSummaryLabel,
     publicServiceDetailLabel,
     localSupplyIndex: econ.localSupplyIndex,
+    universityOwnershipMode: tile.universityOwnershipMode,
+    universityOwnershipLocked: tile.universityOwnershipLocked,
+    universityTuitionMultiplier: tile.universityTuitionMultiplier,
+    universityEnrolledStudents: tile.universityEnrolledStudents,
+    universitySubsidizedByResearch: tile.universitySubsidizedByResearch,
+    universitySubsidizedInstituteName: tile.universitySubsidizedInstituteName,
+    riSelectedSubsidyCoords: tile.riSelectedSubsidyCoords,
+    riAutoRenew: tile.riAutoRenew,
+    riTechTransferActive: tile.riTechTransferActive,
+    riExchangeSentCountThisCycle: tile.riExchangeSentCountThisCycle,
+    riShortageAlerts: tile.riShortageAlerts,
+    totalLinkedStudents:
+      tile.type === 'research_institute'
+        ? findLinkedUniversitiesForInstitute(grid, tile.x, tile.z, metrics.pci).reduce(
+            (sum, u) => sum + u.enrolledStudents,
+            0
+          )
+        : undefined,
+    linkedUniversitiesCount:
+      tile.type === 'research_institute'
+        ? findLinkedUniversitiesForInstitute(grid, tile.x, tile.z, metrics.pci).length
+        : undefined,
   };
 }
 
@@ -2047,13 +2287,30 @@ export function calculatePCI(
           t.type === 'pub_hospital' ||
           t.type === 'priv_hospital' ||
           t.type === 'pub_school' ||
-          t.type === 'priv_school'
+          t.type === 'priv_school' ||
+          (t.type === 'national_university' && t.universityOwnershipMode !== 'private')
         ) {
           eduMedCount++;
         }
       }
     }
   }
+
+  let publicUniCount = 0;
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < grid[z].length; x++) {
+      const t = grid[z][x];
+      if (
+        t.type === 'national_university' &&
+        t.constructionRemainingDays === 0 &&
+        !t.isFlooded &&
+        t.universityOwnershipMode !== 'private'
+      ) {
+        publicUniCount++;
+      }
+    }
+  }
+  const publicUniPciBonus = Number((publicUniCount * 0.2).toFixed(2));
 
   // BLD01: Bưu Điện & Dịch Vụ Công cộng +2% PCI cho cửa hàng thương mại trong bán kính 4 ô.
   let postOfficePciBonus = 0;
@@ -2113,7 +2370,8 @@ export function calculatePCI(
       100,
       basePci +
         flagStats.clusterCount +
-        postOfficePciBonus -
+        postOfficePciBonus +
+        publicUniPciBonus -
         crisisPciPenalty
     )
   );
@@ -2133,6 +2391,86 @@ export interface RegionTradeBonusInput {
   foodBonusPop?: number;
 }
 
+export function applyDevModeToMetrics(
+  metrics: MacroMetrics,
+  devMode?: DevModeConfig
+): MacroMetrics {
+  if (!devMode?.enabled) return metrics;
+  let next = metrics;
+  if (devMode.forceFullUtilities) {
+    const utilityCapacityPop = Math.max(
+      next.utilityCapacityPop ?? 0,
+      next.utilityDemandPop ?? 0,
+      10000
+    );
+    const utilityCapacityBuildings = Math.max(
+      next.utilityCapacityBuildings ?? 0,
+      next.utilityDemandBuildings ?? 0,
+      500
+    );
+    const utilityActiveStations = Math.max(1, next.utilityActiveStations ?? 0);
+    const popLoad =
+      (next.utilityDemandPop ?? 0) > 0
+        ? ((next.utilityDemandPop ?? 0) / Math.max(1, utilityCapacityPop)) * 100
+        : 0;
+    const bldgLoad =
+      (next.utilityDemandBuildings ?? 0) > 0
+        ? ((next.utilityDemandBuildings ?? 0) / Math.max(1, utilityCapacityBuildings)) * 100
+        : 0;
+    const utilityLoadPercent = Math.min(
+      100,
+      Math.max(0, Math.round(Math.max(popLoad, bldgLoad)))
+    );
+    next = {
+      ...next,
+      utilityActiveStations,
+      utilityCapacityPop,
+      utilityCapacityBuildings,
+      utilityLoadPercent,
+      isUtilityOverloaded: false,
+    };
+  }
+  if (devMode.forceFullWelfare) {
+    next = {
+      ...next,
+      socialStability: 100,
+      happiness: 100,
+      welfareBreakdown: {
+        ...(next.welfareBreakdown ?? { items: [], availableActions: [] }),
+        score: 100,
+        infraScore: 60,
+        utilityJobScore: 25,
+        subsidyScore: 15,
+        items: [
+          {
+            id: 'welfare_pillar_infra',
+            label: 'Phủ hạ tầng dân cư: 60.0/60',
+            delta: 60,
+            category: 'bonus',
+            availableAtCurrentLevel: true,
+          },
+          {
+            id: 'welfare_pillar_utility_job',
+            label: 'Việc làm & Điện/Nước: 25.0/25',
+            delta: 25,
+            category: 'bonus',
+            availableAtCurrentLevel: true,
+          },
+          {
+            id: 'welfare_pillar_subsidy',
+            label: 'Chính sách trợ cấp: 15.0/15',
+            delta: 15,
+            category: 'policy',
+            availableAtCurrentLevel: true,
+          },
+        ],
+        availableActions: next.welfareBreakdown?.availableActions ?? [],
+      },
+    };
+  }
+  return next;
+}
+
 export function calculateMacroEconomy(
   grid: TileData[][],
   policies: MacroPolicies,
@@ -2144,7 +2482,8 @@ export function calculateMacroEconomy(
   tradeBonuses?: RegionTradeBonusInput,
   currentMonth?: number,
   currentYear?: number,
-  cityLevel: CityLevel = 1
+  cityLevel: CityLevel = 1,
+  devMode?: DevModeConfig
 ): MacroMetrics {
   for (let z = 0; z < grid.length; z++) {
     for (let x = 0; x < grid[z].length; x++) {
@@ -2159,11 +2498,44 @@ export function calculateMacroEconomy(
 
   const drainageCoverageMap = computeDrainageCoverage(grid, true);
   const jobResult = runJobPathfindingSystem(grid, policies);
-  const infraStatus = evaluatePublicInfraAndAdminStatus(
+  allocateUniversityStudents(grid, policies);
+  const rawInfraStatus = evaluatePublicInfraAndAdminStatus(
     grid,
     tradeBonuses?.importedPowerPop ?? 0,
     tradeBonuses?.importedPowerBuildings ?? 0
   );
+  const infraStatus =
+    devMode?.enabled && devMode.forceFullUtilities
+      ? (() => {
+          const utilityCapacityPop = Math.max(
+            rawInfraStatus.utilityCapacityPop,
+            rawInfraStatus.utilityDemandPop,
+            10000
+          );
+          const utilityCapacityBuildings = Math.max(
+            rawInfraStatus.utilityCapacityBuildings,
+            rawInfraStatus.utilityDemandBuildings,
+            500
+          );
+          const popLoad =
+            rawInfraStatus.utilityDemandPop > 0
+              ? (rawInfraStatus.utilityDemandPop / utilityCapacityPop) * 100
+              : 0;
+          const bldgLoad =
+            rawInfraStatus.utilityDemandBuildings > 0
+              ? (rawInfraStatus.utilityDemandBuildings / utilityCapacityBuildings) * 100
+              : 0;
+          return {
+            ...rawInfraStatus,
+            utilityActiveStations: Math.max(1, rawInfraStatus.utilityActiveStations),
+            utilityCapacityPop,
+            utilityCapacityBuildings,
+            utilityLoadPercent: Math.min(100, Math.round(Math.max(popLoad, bldgLoad))),
+            isUtilityOverloaded: false,
+            utilityOverloadOutputMultiplier: 1.0,
+          };
+        })()
+      : rawInfraStatus;
 
   // MDP-01: Bảo hộ năm đầu 2026 (T1-T6/2026 ổn định quy hoạch, T7/2026 mưa đầu mùa 45%)
   const isYear1Grace =
@@ -2222,6 +2594,7 @@ export function calculateMacroEconomy(
   const completedClinics: { x: number; z: number }[] = [];
   const completedCommunities: { x: number; z: number }[] = [];
   const completedHospitalsAndSchools: { x: number; z: number }[] = [];
+  const completedPublicUniversities: { x: number; z: number }[] = [];
   const completedFlagBoulevards: { x: number; z: number }[] = [];
 
   for (let z = 0; z < grid.length; z++) {
@@ -2289,6 +2662,13 @@ export function calculateMacroEconomy(
           tile.type === 'pub_edu_med'
         ) {
           completedHospitalsAndSchools.push({ x, z });
+        }
+        if (
+          tile.type === 'national_university' &&
+          tile.universityOwnershipMode !== 'private' &&
+          !tile.isFlooded
+        ) {
+          completedPublicUniversities.push({ x, z });
         }
         if (tile.type === 'road_urban' && tile.isFlagBoulevard) {
           completedFlagBoulevards.push({ x, z });
@@ -2365,7 +2745,9 @@ export function calculateMacroEconomy(
             eduMedCount += 2.5;
             break;
           case 'national_university':
-            eduMedCount += 3.0;
+            if (tile.universityOwnershipMode !== 'private') {
+              eduMedCount += 3.0;
+            }
             break;
           case 'pub_security':
             securityCount++;
@@ -2847,6 +3229,13 @@ export function calculateMacroEconomy(
       tileWelfareScore += 12;
     }
     if (
+      completedPublicUniversities.some(
+        (u) => Math.max(Math.abs(u.x - x), Math.abs(u.z - z)) <= 5
+      )
+    ) {
+      tileWelfareScore += 8;
+    }
+    if (
       completedParks.some(
         (p) => Math.max(Math.abs(p.x - x), Math.abs(p.z - z)) <= 3
       )
@@ -2982,7 +3371,7 @@ export function calculateMacroEconomy(
 
   const agroClusters = computeAgroClusterPools(grid);
 
-  return {
+  return applyDevModeToMetrics({
     population,
     housingCapacity,
     labor: {
@@ -3049,7 +3438,7 @@ export function calculateMacroEconomy(
     agroClusters: agroClusters.clusters,
     unprotectedUrbanTileCount,
     publicSectorPayrollOffset: pitSummary.publicSectorPayrollOffset,
-  };
+  }, devMode);
 }
 
 export function renameBuildingCustomName(
@@ -3707,15 +4096,19 @@ export function takeBankLoan(
   GlobalLedger.length = 0;
   GlobalLedger.push(...nextGlobalLedger);
 
+  const loanGrantedState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    loans: nextLoans,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `🏦 Ngân hàng Đô thị giải ngân gói vay +${formatVnd(amount, true)} (${months} tháng, lãi suất ${ratePercent}%/tháng theo PCI ${state.metrics.pci}).`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(loanGrantedState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      loans: nextLoans,
-      metrics: nextMetrics,
-      globalLedger: nextGlobalLedger,
-      lastEventBanner: `🏦 Ngân hàng Đô thị giải ngân gói vay +${formatVnd(amount, true)} (${months} tháng, lãi suất ${ratePercent}%/tháng theo PCI ${state.metrics.pci}).`,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: `Đã vay +${formatVnd(amount, true)} thành công`,
   };
@@ -3870,15 +4263,19 @@ export function repayBankLoanEarly(
   GlobalLedger.length = 0;
   GlobalLedger.push(...nextGlobalLedger);
 
+  const repaidState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    loans: nextLoans,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `🏦 Đã tất toán sớm khoản vay (-${formatVnd(payoff, true)})${target.collateralTile ? ` · Giải chấp ô đất (${target.collateralTile.x + 1}, ${target.collateralTile.z + 1})` : ''}.`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(repaidState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      loans: nextLoans,
-      metrics: nextMetrics,
-      globalLedger: nextGlobalLedger,
-      lastEventBanner: `🏦 Đã tất toán sớm khoản vay (-${formatVnd(payoff, true)})${target.collateralTile ? ` · Giải chấp ô đất (${target.collateralTile.x + 1}, ${target.collateralTile.z + 1})` : ''}.`,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: `Tất toán sớm thành công (-${formatVnd(payoff, true)})`,
   };
@@ -4055,16 +4452,19 @@ export function withdrawDepositEarly(
   GlobalLedger.length = 0;
   GlobalLedger.push(...nextGlobalLedger);
 
+  const withdrawnState: CityGameState = {
+    ...state,
+    treasury: nextTreasury,
+    sharedTreasury: nextTreasury,
+    deposits: nextDeposits,
+    metrics: nextMetrics,
+    globalLedger: nextGlobalLedger,
+    lastEventBanner: `🏦 Đã rút sổ tiết kiệm trước hạn: nhận về +${formatVnd(totalPayout, true)} (gốc ${formatVnd(target.amount, true)} + 0,1% vốn ${formatVnd(earlyInterest, true)}).`,
+  };
+  const crisisRes = evaluateImmediateCrisisClear(withdrawnState);
+
   return {
-    nextState: {
-      ...state,
-      treasury: nextTreasury,
-      sharedTreasury: nextTreasury,
-      deposits: nextDeposits,
-      metrics: nextMetrics,
-      globalLedger: nextGlobalLedger,
-      lastEventBanner: `🏦 Đã rút sổ tiết kiệm trước hạn: nhận về +${formatVnd(totalPayout, true)} (gốc ${formatVnd(target.amount, true)} + 0,1% vốn ${formatVnd(earlyInterest, true)}).`,
-    },
+    nextState: crisisRes.nextState,
     success: true,
     message: `Rút tiết kiệm thành công (+${formatVnd(totalPayout, true)})`,
   };
@@ -4190,8 +4590,151 @@ export function claimDisasterReliefGrant(
 }
 
 /**
+ * Hàm thuần túy kiểm tra toàn bộ ngưỡng khủng hoảng hiện hành:
+ * 1) Ngân sách, 2) An sinh & Hạnh phúc, 3) Quá tải Điện/Nước, 4) Ngập úng, 5) Thiếu hụt vận hành.
+ */
+export function computeCityCrisisEvaluation(
+  state: CityGameState
+): CityCrisisEvaluation {
+  const m = state.metrics;
+  const consecutiveNegBudget = state.consecutiveNegativeBudgetMonths ?? 0;
+  const isCashflowReady = m.netBalance >= 0 || state.treasury >= 0;
+  const budgetBreached = consecutiveNegBudget >= 2 && !isCashflowReady;
+
+  const welfareBreached = m.socialStability < 20;
+  const happinessBreached = m.happiness < 30;
+  const isWelfareHappyReady = m.happiness >= 45 && m.socialStability >= 45;
+  const isBudgetWelfareReady =
+    m.happiness >= 45 && m.socialStability >= 30;
+
+  const isFloodCleared = m.drainageCoverage >= 80 && m.floodedTileCount === 0;
+  const floodBreached = m.floodedTileCount > 0 && m.drainageCoverage < 80;
+
+  const utilityLoad = m.utilityLoadPercent ?? 0;
+  const utilityOverloaded = Boolean(m.isUtilityOverloaded) || utilityLoad > 100;
+  const utilitySevereBreached =
+    ((m.utilityActiveStations ?? 0) > 0 && utilityLoad > 125) ||
+    ((m.utilityDemandPop ?? 0) >= 250 && utilityOverloaded) ||
+    utilityLoad > 150;
+  const isUtilitySafe = !utilitySevereBreached;
+
+  const totalJobSlots = m.labor?.totalJobSlots ?? 0;
+  const totalEmployed = m.labor?.totalEmployed ?? 0;
+  const staffShortageBuildings = m.staffShortageBuildings ?? 0;
+  const operationalShortage = staffShortageBuildings > 0;
+  const operationalSevereBreached =
+    staffShortageBuildings >= 5 ||
+    (totalJobSlots >= 20 && totalEmployed / Math.max(1, totalJobSlots) < 0.5);
+  const isOperationalSafe = !operationalSevereBreached;
+
+  const emptyCityDrainageGuard =
+    m.population === 0 && m.drainageCoverage < 80;
+
+  const activeBreaches: string[] = [];
+  if (budgetBreached) {
+    activeBreaches.push('Ngân sách âm 2+ tháng và dòng tiền chưa dương');
+  }
+  if (welfareBreached) {
+    activeBreaches.push(`An sinh thấp (${Math.round(m.socialStability)}% < 20%)`);
+  }
+  if (happinessBreached) {
+    activeBreaches.push(`Hạnh phúc thấp (${Math.round(m.happiness)}% < 30%)`);
+  }
+  if (floodBreached) {
+    activeBreaches.push(`Ngập úng ${m.floodedTileCount} phân khu (Phủ cống ${m.drainageCoverage}%)`);
+  }
+  if (utilitySevereBreached) {
+    activeBreaches.push(`Quá tải Điện/Nước nghiêm trọng (${Math.round(utilityLoad)}%)`);
+  }
+  if (operationalSevereBreached) {
+    activeBreaches.push(`Thiếu hụt nhân sự vận hành (${staffShortageBuildings} công trình)`);
+  }
+
+  const hasActiveCrisisCondition = activeBreaches.length > 0;
+
+  const blockingReasons: string[] = [];
+  if (state.isCrisis) {
+    if (emptyCityDrainageGuard) {
+      blockingReasons.push('Đô thị trống chưa đạt 80% độ phủ cống thoát nước');
+    }
+    if (budgetBreached || (state.crisisType === 'budget' && !isCashflowReady)) {
+      blockingReasons.push('Ngân sách âm và dòng tiền tháng chưa dương');
+    }
+    if (state.crisisType === 'flood') {
+      if (!isFloodCleared) {
+        blockingReasons.push('Chưa giải quyết hết ngập úng hoặc phủ cống < 80%');
+      }
+      if (m.population > 0 && !isWelfareHappyReady) {
+        blockingReasons.push('An sinh & Hạnh phúc chưa đạt ngưỡng phục hồi (≥ 45%)');
+      }
+    } else if (state.crisisType === 'budget') {
+      if (!isBudgetWelfareReady) {
+        blockingReasons.push('An sinh (≥ 30%) hoặc Hạnh phúc (≥ 45%) chưa phục hồi');
+      }
+      if (m.floodedTileCount > 0 && !isFloodCleared) {
+        blockingReasons.push('Còn khu vực ngập úng chưa khắc phục');
+      }
+    } else {
+      if (!isWelfareHappyReady) {
+        blockingReasons.push('An sinh & Hạnh phúc chưa đạt ngưỡng phục hồi (≥ 45%)');
+      }
+      if (m.floodedTileCount > 0 && !isFloodCleared) {
+        blockingReasons.push('Còn khu vực ngập úng chưa khắc phục');
+      }
+      if (!isFloodCleared && !isCashflowReady) {
+        blockingReasons.push('Chưa đạt phủ cống ≥ 80% hoặc cân bằng ngân sách dương');
+      }
+    }
+    if (!isUtilitySafe) {
+      blockingReasons.push(`Quá tải Điện/Nước nghiêm trọng (${Math.round(utilityLoad)}%)`);
+    }
+    if (!isOperationalSafe) {
+      blockingReasons.push(`Thiếu hụt vận hành nghiêm trọng (${staffShortageBuildings} công trình)`);
+    }
+  }
+
+  const shouldClearCrisis = Boolean(state.isCrisis) && blockingReasons.length === 0;
+  const inCrisis = Boolean(state.isCrisis) && !shouldClearCrisis;
+  const resolvedCrisisType = inCrisis
+    ? state.crisisType ??
+      (floodBreached
+        ? 'flood'
+        : budgetBreached
+        ? 'budget'
+        : 'welfare')
+    : undefined;
+
+  return {
+    inCrisis,
+    hasActiveCrisisCondition,
+    shouldClearCrisis,
+    crisisType: resolvedCrisisType,
+    checks: {
+      budgetBreached,
+      welfareBreached,
+      happinessBreached,
+      utilityOverloaded,
+      utilitySevereBreached,
+      floodBreached,
+      operationalShortage,
+      operationalSevereBreached,
+      emptyCityDrainageGuard,
+    },
+    recoveryChecks: {
+      isWelfareHappyReady,
+      isCashflowReady,
+      isFloodCleared,
+      isUtilitySafe,
+      isOperationalSafe,
+    },
+    blockingReasons,
+    activeBreaches,
+  };
+}
+
+/**
  * CrU01: Kiểm tra giải trừ Khủng hoảng tức thì (không chờ ngày 30 cuối tháng).
- * Gỡ ngay IsCrisis, xóa án phạt PCI & Di cư +20% khi đạt ngưỡng phục hồi.
+ * Gỡ ngay IsCrisis, xóa án phạt PCI & Di cư khi đạt ngưỡng phục hồi.
  */
 export function evaluateImmediateCrisisClear(state: CityGameState): {
   nextState: CityGameState;
@@ -4201,27 +4744,8 @@ export function evaluateImmediateCrisisClear(state: CityGameState): {
     return { nextState: state, cleared: false };
   }
 
-  const m = state.metrics;
-  // Bảo vệ test case #18: không tự giải trừ khủng hoảng nếu dân số = 0 và phủ cống < 80%
-  if (m.population === 0 && m.drainageCoverage < 80) {
-    return { nextState: state, cleared: false };
-  }
-
-  const isFloodCleared = m.drainageCoverage >= 80 && m.floodedTileCount === 0;
-  const isWelfareHappyReady = m.happiness >= 45 && m.socialStability >= 45;
-  const isCashflowReady = m.netBalance >= 0 || state.treasury >= 0;
-
-  let recovered = false;
-  if (state.crisisType === 'flood') {
-    recovered = isFloodCleared && (m.population === 0 || isWelfareHappyReady);
-  } else {
-    recovered =
-      isWelfareHappyReady &&
-      (isFloodCleared || isCashflowReady) &&
-      (m.population > 0 || m.drainageCoverage >= 80);
-  }
-
-  if (!recovered) {
+  const evalRes = computeCityCrisisEvaluation(state);
+  if (!evalRes.shouldClearCrisis) {
     return { nextState: state, cleared: false };
   }
 
@@ -4236,7 +4760,8 @@ export function evaluateImmediateCrisisClear(state: CityGameState): {
     undefined,
     state.month,
     state.year,
-    state.cityLevel ?? 1
+    state.cityLevel ?? 1,
+    state.devMode
   );
 
   return {

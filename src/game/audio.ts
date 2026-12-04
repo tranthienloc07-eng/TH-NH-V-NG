@@ -1240,6 +1240,28 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.19);
   }
+
+  public playUpgrade(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (!this.reserveSfxVoice(0.42)) return;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = now + idx * 0.055;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.08, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
+  }
 }
 
 export const soundEngine = new SoundEngine();
