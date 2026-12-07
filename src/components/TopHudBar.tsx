@@ -8,8 +8,10 @@ import {
 } from '../game/rules';
 import {
   AdvisorBriefing,
+  AudioSettings,
   CityGameState,
   CityLevelSpec,
+  GraphicsQualityTier,
   SeasonType,
   WelfareBreakdown,
 } from '../game/types';
@@ -29,6 +31,7 @@ export interface TopHudBarProps {
   advisorHudOpen: boolean;
   graphicQuality: GraphicQuality;
   isMuted: boolean;
+  audioSettings?: AudioSettings;
   isTouchDevice?: boolean;
   macroPopoverOpen: boolean;
   welfarePopoverOpen: boolean;
@@ -44,6 +47,9 @@ export interface TopHudBarProps {
   onOpenSettlementModal: () => void;
   onToggleAdvisorHud: () => void;
   onToggleGraphicQuality: () => void;
+  onSelectGraphicQuality?: (tier: GraphicsQualityTier) => void;
+  onChangeSfxVolume?: (volume: number) => void;
+  onChangeAmbientVolume?: (volume: number) => void;
   onOpenHowToPlay: () => void;
   onAdvanceDayManual: () => void;
   onAdvanceMonthManual: () => void;
@@ -78,6 +84,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   advisorHudOpen,
   graphicQuality,
   isMuted,
+  audioSettings,
   isTouchDevice = false,
   macroPopoverOpen,
   welfarePopoverOpen,
@@ -93,6 +100,9 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   onOpenSettlementModal,
   onToggleAdvisorHud,
   onToggleGraphicQuality,
+  onSelectGraphicQuality,
+  onChangeSfxVolume,
+  onChangeAmbientVolume,
   onOpenHowToPlay,
   onAdvanceDayManual,
   onAdvanceMonthManual,
@@ -106,6 +116,13 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   onToggleToolsMenu,
   onCloseHudMenus,
 }) => {
+  const sfxPercent = Math.round((audioSettings?.sfxVolume ?? 0.85) * 100);
+  const ambientPercent = Math.round((audioSettings?.ambientVolume ?? 0.7) * 100);
+  const qualityOptions: { tier: GraphicsQualityTier; label: string }[] = [
+    { tier: 'low', label: 'Thấp' },
+    { tier: 'medium', label: 'Trung bình' },
+    { tier: 'high', label: 'Cao' },
+  ];
   // MDP02-Rev3: 4 lớp bản đồ nhiệt L · U · I · O
   const heatmapOptions: {
     mode: Exclude<HeatmapMode, 'none'>;
@@ -804,6 +821,28 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
             </span>
           </button>
 
+          {/* [SFX-AUDIO-2026.15] Nút Tắt / Bật âm thanh nhanh trên thanh HUD */}
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-quick-mute-btn"
+            aria-pressed={isMuted}
+            aria-label={isMuted ? 'Bật âm thanh [M]' : 'Tắt âm thanh [M]'}
+            title={isMuted ? 'Đang tắt tiếng — Bấm để bật âm thanh [M]' : 'Tắt tiếng nhanh [M]'}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
+              onToggleMute();
+            }}
+            className={`${toolbarBtnBase} ml-1 border cursor-pointer px-2 lg:px-1.5 ${
+              isMuted
+                ? 'bg-rose-950/75 text-rose-200 border-rose-400/60 hover:bg-rose-900/75'
+                : 'bg-[#152536] text-slate-100 border-slate-600/70 hover:bg-[#1c3148]'
+            }`}
+          >
+            <span aria-hidden="true">{isMuted ? '🔇' : '🔊'}</span>
+          </button>
+
           {/* Tiện ích [⚙] — gom các nút phụ */}
           <div className="relative">
             <button
@@ -834,7 +873,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                 role="menu"
                 aria-label="Tiện ích"
                 style={{ '--mobile-menu-top': `${mobileMenuTop}px` } as React.CSSProperties}
-                className="fixed left-3 sm:left-auto sm:right-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-auto lg:right-0 lg:top-full lg:mt-1 z-[1300] w-[240px] max-w-[calc(100vw-24px)] rounded-xl border border-cyan-400/50 bg-[#0b1520]/98 p-1 shadow-2xl toast-fade-in"
+                className="fixed left-3 sm:left-auto sm:right-3 top-[var(--mobile-menu-top)] lg:absolute lg:left-auto lg:right-0 lg:top-full lg:mt-1 z-[1300] w-[262px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-72px)] [max-height:calc(100dvh-72px)] overflow-y-auto rounded-xl border border-cyan-400/50 bg-[#0b1520]/98 p-1.5 space-y-1 shadow-2xl toast-fade-in"
               >
                 <button
                   type="button"
@@ -934,28 +973,52 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   );
                 })}
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="graphic-quality-btn"
-                  title="Chuyển đổi Chất lượng Đồ họa 3D: Tả thực hoặc Mượt (Tối ưu FPS)"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    e.currentTarget.blur();
-                    onToggleGraphicQuality();
-                    onCloseHudMenus();
-                  }}
-                  className={`${menuItemBase} ${
-                    graphicQuality === 'high'
-                      ? 'bg-indigo-500/25 text-indigo-200'
-                      : 'bg-slate-900/70 hover:bg-slate-800 text-slate-300'
-                  }`}
+                {/* [VIS-3D-2026.12] Bộ chọn 3 mức chất lượng đồ họa: Thấp / Trung bình / Cao */}
+                <div
+                  data-testid="graphic-quality-selector"
+                  className="rounded-md bg-slate-900/85 border border-indigo-400/35 px-2 py-1.5"
                 >
-                  <span>
-                    {graphicQuality === 'high' ? '✨ Tả thực' : '⚡ Mượt'}
-                  </span>
-                  <span className="text-[10px] opacity-80">Đồ họa</span>
-                </button>
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-indigo-200 mb-1">
+                    <span>✨ Đồ họa 3D</span>
+                    <span className="font-mono text-indigo-300">
+                      {graphicQuality === 'high'
+                        ? 'Cao'
+                        : graphicQuality === 'medium'
+                        ? 'Trung bình'
+                        : 'Thấp'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {qualityOptions.map((opt) => {
+                      const active = graphicQuality === opt.tier;
+                      return (
+                        <button
+                          key={opt.tier}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          data-testid={`graphic-quality-${opt.tier}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.blur();
+                            if (onSelectGraphicQuality) {
+                              onSelectGraphicQuality(opt.tier);
+                            } else {
+                              onToggleGraphicQuality();
+                            }
+                          }}
+                          className={`px-1 py-1 rounded text-[10px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-indigo-400 text-slate-950 shadow'
+                              : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <button
                   type="button"
@@ -992,24 +1055,85 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   <span>🔄 Đặt lại Camera</span>
                 </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="hud-mute-btn"
-                  aria-label={isMuted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    e.currentTarget.blur();
-                    onToggleMute();
-                    onCloseHudMenus();
-                  }}
-                  className={`${menuItemBase} bg-slate-900/70 hover:bg-slate-800 text-slate-200`}
+                {/* [SFX-AUDIO-2026.15] Cài đặt âm thanh: Tắt/Bật + Thanh trượt SFX & Nền đô thị */}
+                <div
+                  data-testid="audio-settings-panel"
+                  className="rounded-md bg-slate-900/85 border border-slate-700/80 px-2 py-1.5 space-y-1.5"
                 >
-                  <span>{isMuted ? '🔇 Bật âm thanh' : '🔊 Tắt âm thanh'}</span>
-                  {!isTouchDevice && (
-                    <span className="hidden lg:inline text-[10px] font-mono opacity-80">[M]</span>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="hud-mute-btn"
+                    aria-label={isMuted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.blur();
+                      onToggleMute();
+                    }}
+                    className={`w-full text-left px-1.5 py-1 rounded text-[11px] font-bold transition-colors cursor-pointer flex items-center justify-between ${
+                      isMuted
+                        ? 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                        : 'bg-slate-800/80 text-slate-100 hover:bg-slate-700'
+                    }`}
+                  >
+                    <span>{isMuted ? '🔇 Đang tắt tiếng' : '🔊 Âm thanh: Bật'}</span>
+                    {!isTouchDevice && (
+                      <span className="hidden lg:inline text-[10px] font-mono opacity-80">
+                        [M]
+                      </span>
+                    )}
+                  </button>
+                  <label className="block text-[10px] font-semibold text-slate-300">
+                    <span className="flex items-center justify-between mb-0.5">
+                      <span>Hiệu ứng (SFX)</span>
+                      <span
+                        data-testid="audio-sfx-value"
+                        className="font-mono font-bold text-amber-300"
+                      >
+                        {sfxPercent}%
+                      </span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={sfxPercent}
+                      data-testid="audio-sfx-slider"
+                      aria-label="Âm lượng hiệu ứng SFX"
+                      onChange={(e) => {
+                        const v = Number(e.target.value) / 100;
+                        onChangeSfxVolume?.(v);
+                      }}
+                      className="w-full h-1.5 accent-amber-400 cursor-pointer"
+                    />
+                  </label>
+                  <label className="block text-[10px] font-semibold text-slate-300">
+                    <span className="flex items-center justify-between mb-0.5">
+                      <span>Âm nền đô thị</span>
+                      <span
+                        data-testid="audio-ambient-value"
+                        className="font-mono font-bold text-cyan-300"
+                      >
+                        {ambientPercent}%
+                      </span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={ambientPercent}
+                      data-testid="audio-ambient-slider"
+                      aria-label="Âm lượng âm nền đô thị"
+                      onChange={(e) => {
+                        const v = Number(e.target.value) / 100;
+                        onChangeAmbientVolume?.(v);
+                      }}
+                      className="w-full h-1.5 accent-cyan-400 cursor-pointer"
+                    />
+                  </label>
+                </div>
               </div>
             )}
           </div>

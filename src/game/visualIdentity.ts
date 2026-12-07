@@ -1026,14 +1026,15 @@ export class SharedMaterialLibrary {
           bumpMap: bundle.bumpMap,
           bumpScale: 0.014,
           roughnessMap: bundle.roughnessMap,
-          roughness: 0.9,
-          metalness: 0.58,
+          roughness: 0.22,
+          metalness: 0.78,
+          envMapIntensity: 1.45,
           emissive: new THREE.Color(VIETNAMESE_URBAN_PALETTE.warmWindowGlow),
           emissiveMap: bundle.emissiveMap,
-          emissiveIntensity: 0.15,
+          emissiveIntensity: 0.16,
         });
       },
-      { base: 0.15, boost: 2.65 }
+      { base: 0.16, boost: 2.85 }
     );
   }
 

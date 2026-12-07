@@ -279,6 +279,42 @@ export function buildUrbanResComStructure(
       );
       tank.position.set(hx + 0.22 * s, 0.08 * s + hHeight + 0.34 * s, hz - frontSign * 0.42 * s);
       group.add(tank);
+
+      // Cục nóng điều hòa (Outdoor AC unit) gắn mặt tiền lệch tầng
+      const acUnit = new THREE.Mesh(
+        h.getCachedGeometry('res_low_ac_unit', () =>
+          new THREE.BoxGeometry(0.18 * s, 0.13 * s, 0.09 * s)
+        ),
+        sharedMaterialLibrary.getStandard(0xe2e8f0, 0.48, 0.35)
+      );
+      acUnit.position.set(hx - 0.24 * s, balY - 0.12 * s, frontZ + frontSign * 0.06 * s);
+      group.add(acUnit);
+
+      // Mái hiên vải bạt tầng trệt + biển hiệu nhỏ phát sáng nhẹ ban đêm
+      const shopAwning = new THREE.Mesh(
+        h.getCachedGeometry('res_low_awning', () =>
+          new THREE.BoxGeometry(0.74 * s, 0.05 * s, 0.28 * s)
+        ),
+        sharedMaterialLibrary.getStandard(i % 2 === 0 ? 0xc2410c : 0x0f766e, 0.78, 0.04)
+      );
+      shopAwning.rotation.x = frontSign * 0.32;
+      shopAwning.position.set(hx, 0.56 * s, frontZ + frontSign * 0.14 * s);
+      group.add(shopAwning);
+
+      const signBox = new THREE.Mesh(
+        h.getCachedGeometry('res_low_shop_sign', () =>
+          new THREE.BoxGeometry(0.46 * s, 0.12 * s, 0.05 * s)
+        ),
+        sharedMaterialLibrary.getStandard(
+          i % 2 === 0 ? 0xfef3c7 : 0xe0f2fe,
+          0.32,
+          0.12,
+          0xffcf6e,
+          0.35
+        )
+      );
+      signBox.position.set(hx, 0.68 * s, frontZ + frontSign * 0.04 * s);
+      group.add(signBox);
     }
     return true;
   }
@@ -791,6 +827,20 @@ export function buildUrbanResComStructure(
       upperShaft.position.set(tw.tx, gardenY + 0.1 * s + tw.upH * 0.5, tw.tz);
       group.add(upperShaft);
 
+      // Lam đứng chắn nắng (Vertical architectural sun louvers)
+      const louverGeo = h.getCachedGeometry(`res_high_louver_${t}`, () =>
+        new THREE.BoxGeometry(0.045 * s, tw.lowH * 0.92, 0.09 * s)
+      );
+      for (const lx of [-0.32, 0, 0.32]) {
+        const louver = new THREE.Mesh(louverGeo, concreteMat);
+        louver.position.set(
+          tw.tx + lx * tw.w,
+          baseTop + tw.lowH * 0.5,
+          tw.tz + tw.d * 0.51
+        );
+        group.add(louver);
+      }
+
       // Mái vương miện vàng đồng
       const crownY = gardenY + 0.1 * s + tw.upH;
       const crown = new THREE.Mesh(
@@ -802,6 +852,27 @@ export function buildUrbanResComStructure(
       crown.position.set(tw.tx, crownY + 0.1 * s, tw.tz);
       group.add(crown);
     }
+
+    // Sảnh khối đế thương mại kính cong (Curved Glass Atrium Lobby)
+    const curvedLobby = new THREE.Mesh(
+      h.getCachedGeometry('res_high_curved_lobby', () =>
+        new THREE.CylinderGeometry(0.58 * s, 0.58 * s, 0.62 * s, 14, 1, false, -Math.PI * 0.5, Math.PI)
+      ),
+      emeraldGlassMat
+    );
+    curvedLobby.position.set(0, 0.39 * s, 1.18 * s);
+    group.add(curvedLobby);
+
+    // Vạch bãi đỗ xe chân tháp
+    const bayMat = sharedMaterialLibrary.getStandard(0x475569, 0.82, 0.08);
+    const bayPad = new THREE.Mesh(
+      h.getCachedGeometry('res_high_parking_pad', () =>
+        new THREE.BoxGeometry(0.92 * s, 0.03 * s, 0.52 * s)
+      ),
+      bayMat
+    );
+    bayPad.position.set(1.16 * s, 0.095 * s, 1.38 * s);
+    group.add(bayPad);
 
     h.addRoundedCanopyTree(group, -1.42 * s, 1.32 * s, s, 0.62, 2, 0.08 * s);
     return true;
@@ -1079,13 +1150,47 @@ export function buildUrbanResComStructure(
     spireBase.position.set(0, 6.86 * s, 0);
     group.add(spireBase);
 
+    // Đố nhôm chia vách kính curtain-wall mặt trước/sau tầng tháp 2
+    const mullionMat = sharedMaterialLibrary.getStandard(0xdce4ee, 0.24, 0.85);
+    const mullionGeo = h.getCachedGeometry('com_office_mullion', () =>
+      new THREE.BoxGeometry(0.045 * s, 2.22 * s, 0.05 * s)
+    );
+    for (const mx of [-0.52 * s, 0, 0.52 * s]) {
+      for (const side of [-1, 1]) {
+        const m = new THREE.Mesh(mullionGeo, mullionMat);
+        m.position.set(mx, 5.46 * s, side * 0.84 * s);
+        group.add(m);
+      }
+    }
+
+    // Sân đỗ trực thăng / tháp kỹ thuật trên mái (Helipad Ring)
+    const heliPad = new THREE.Mesh(
+      h.getCachedGeometry('com_office_helipad', () =>
+        new THREE.CylinderGeometry(0.56 * s, 0.56 * s, 0.05 * s, 16)
+      ),
+      sharedMaterialLibrary.getStandard(0x334155, 0.72, 0.18)
+    );
+    heliPad.position.set(0, 7.16 * s, 0);
+    group.add(heliPad);
+
+    const heliRing = new THREE.Mesh(
+      h.getCachedGeometry('com_office_helipad_ring', () => {
+        const r = new THREE.RingGeometry(0.36 * s, 0.46 * s, 16);
+        r.rotateX(-Math.PI / 2);
+        return r;
+      }),
+      sharedMaterialLibrary.getStandard(0xfacc15, 0.3, 0.2, 0xfacc15, 0.5)
+    );
+    heliRing.position.set(0, 7.195 * s, 0);
+    group.add(heliRing);
+
     const spire = new THREE.Mesh(
       h.getCachedGeometry('com_office_spire', () =>
         new THREE.CylinderGeometry(0.03 * s, 0.09 * s, 1.25 * s, 8)
       ),
       sharedMaterialLibrary.getStandard(0xfacc15, 0.15, 0.9, 0xf59e0b, 0.8)
     );
-    spire.position.set(0, 7.72 * s, 0);
+    spire.position.set(0.54 * s, 7.72 * s, -0.45 * s);
     spire.userData.isRoofAccessory = true;
     group.add(spire);
     return true;

@@ -41,6 +41,7 @@ import {
   getRegionLaborBalance,
   GlobalLedger,
   renameBuildingCustomName,
+  sanitizeOrphanNuRiLinks,
 } from './economy';
 import { evaluateTileLandValueStatus, evaluateTileUtilitiesStatus } from './heatmaps';
 import {
@@ -520,7 +521,8 @@ export function validateBuildPrerequisites(
   x: number,
   z: number,
   targetType: TileType,
-  metrics: MacroMetrics
+  metrics: MacroMetrics,
+  forceFullUtilities = false
 ): { allowed: boolean; reason?: string } {
   if (
     isRoadTile(targetType) ||
@@ -577,7 +579,7 @@ export function validateBuildPrerequisites(
     targetType === 'ind_fdi' ||
     targetType === 'showbiz_stadium';
 
-  if (requiresPowerWater && !(state.devMode?.enabled && state.devMode.forceFullUtilities)) {
+  if (requiresPowerWater && !forceFullUtilities) {
     let hasPowerWater = false;
     for (let rz = 0; rz < grid.length; rz++) {
       for (let rx = 0; rx < grid[rz].length; rx++) {
@@ -898,7 +900,8 @@ export function canPlaceToolAtTile(
     x,
     z,
     targetType,
-    state.metrics
+    state.metrics,
+    Boolean(state.devMode?.enabled && state.devMode.forceFullUtilities)
   );
   if (!prereq.allowed) {
     return {
@@ -1247,6 +1250,7 @@ function initializeTileWithSpec(
     tile.riSelectedSubsidyCoords = [];
     tile.riTechTransferActive = false;
     tile.riExchangeSentCountThisCycle = 0;
+    tile.riExchangeSentBreakdown = { unskilled: 0, skilled: 0, educated: 0 };
     tile.riShortageAlerts = [];
   }
 }
@@ -1277,6 +1281,12 @@ export function applyToolToTile(
       occupantsByTier: { ...cell.occupantsByTier },
       requiredWorkers: { ...cell.requiredWorkers },
       assignedWorkers: { ...cell.assignedWorkers },
+      universityEnrolledStudents: cell.universityEnrolledStudents
+        ? { ...cell.universityEnrolledStudents }
+        : undefined,
+      riExchangeSentBreakdown: cell.riExchangeSentBreakdown
+        ? { ...cell.riExchangeSentBreakdown }
+        : undefined,
     }))
   );
   const tile = nextGrid[z][x];
@@ -1462,7 +1472,8 @@ export function applyToolToTile(
       nextGrid,
       x,
       z,
-      state.metrics.utilityLoadPercent ?? 0
+      state.metrics.utilityLoadPercent ?? 0,
+      Boolean(state.devMode?.enabled && state.devMode.forceFullUtilities)
     );
     if (!infraCheck.allowed) {
       return {
@@ -1640,6 +1651,19 @@ export function applyToolToTile(
     tile.auctionTotalDays = undefined;
     tile.isUpgraded = false;
     tile.level = 1;
+    tile.universityOwnershipMode = undefined;
+    tile.universityOwnershipLocked = undefined;
+    tile.universityTuitionMultiplier = undefined;
+    tile.universityEnrolledStudents = undefined;
+    tile.universitySubsidizedByResearch = false;
+    tile.universitySubsidizedInstituteName = undefined;
+    tile.riSelectedSubsidyCoords = undefined;
+    tile.riAutoRenew = undefined;
+    tile.riTechTransferActive = false;
+    tile.riExchangeSentCountThisCycle = 0;
+    tile.riExchangeSentBreakdown = { unskilled: 0, skilled: 0, educated: 0 };
+    tile.riShortageAlerts = undefined;
+    tile.subsidyNote = undefined;
     tile.landValue =
       tile.elevation === -1
         ? 0
@@ -1647,6 +1671,7 @@ export function applyToolToTile(
         ? BASE_MARSH_LAND_PRICE
         : BASE_EMPTY_LAND_PRICE;
 
+    sanitizeOrphanNuRiLinks(nextGrid);
     recalculateGridLandValues(nextGrid);
 
     const nextTreasury = Number(
@@ -1765,7 +1790,8 @@ export function applyToolToTile(
     x,
     z,
     targetType,
-    state.metrics
+    state.metrics,
+    Boolean(state.devMode?.enabled && state.devMode.forceFullUtilities)
   );
   if (!prereqCheck.allowed) {
     return {

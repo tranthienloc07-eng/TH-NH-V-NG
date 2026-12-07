@@ -1,12 +1,15 @@
 import {
+  AudioSettings,
   BuildingFinancialPreview,
   CityLevel,
   CityLevelSpec,
   DifficultyLevel,
+  GraphicsQualityTier,
   LaborTierCounts,
   MacroPolicies,
   OnboardingQuestSpec,
   RegionBiome,
+  RoadConnections,
   RoadJunctionType,
   TileData,
   TileType,
@@ -25,36 +28,171 @@ export interface VehicleKindSpec {
   label: string;
 }
 
+// [VIS-TRAFFIC-PED-2026.14B] Tỷ lệ phân bổ 4 chủng loại phương tiện:
+// Xe máy 45% (sát làn phải), Ô tô con 30%, Xe buýt 10%, Xe tải 15%
 export const VEHICLE_MIX_SPEC: Record<VehicleType, VehicleKindSpec> = {
   motorbike: {
     kind: 'motorbike',
-    weightPercent: 48,
+    weightPercent: 45,
     speedMultiplier: 1.15,
     laneOffset: 0.78,
     label: 'Xe Máy',
   },
   car: {
     kind: 'car',
-    weightPercent: 28,
+    weightPercent: 30,
     speedMultiplier: 1.0,
     laneOffset: 0.48,
     label: 'Ô Tô Con',
   },
   bus: {
     kind: 'bus',
-    weightPercent: 12,
+    weightPercent: 10,
     speedMultiplier: 0.82,
     laneOffset: 0.48,
     label: 'Xe Buýt',
   },
   truck: {
     kind: 'truck',
-    weightPercent: 12,
+    weightPercent: 15,
     speedMultiplier: 0.75,
     laneOffset: 0.48,
     label: 'Xe Tải',
   },
 };
+
+export interface GraphicsQualityTierSpec {
+  tier: GraphicsQualityTier;
+  label: string;
+  shadowEnabled: boolean;
+  shadowMapSize: number;
+  maxVehicles: number;
+  maxPedestrians: number;
+  pixelRatioCap: number;
+  enableWaterFresnel: boolean;
+  enableStreetlightPool: boolean;
+}
+
+export const GRAPHICS_QUALITY_CAPS: Record<
+  GraphicsQualityTier,
+  GraphicsQualityTierSpec
+> = {
+  low: {
+    tier: 'low',
+    label: 'Thấp',
+    shadowEnabled: false,
+    shadowMapSize: 0,
+    maxVehicles: 90,
+    maxPedestrians: 120,
+    pixelRatioCap: 1.0,
+    enableWaterFresnel: false,
+    enableStreetlightPool: false,
+  },
+  medium: {
+    tier: 'medium',
+    label: 'Trung bình',
+    shadowEnabled: true,
+    shadowMapSize: 1024,
+    maxVehicles: 180,
+    maxPedestrians: 260,
+    pixelRatioCap: 1.0,
+    enableWaterFresnel: true,
+    enableStreetlightPool: true,
+  },
+  high: {
+    tier: 'high',
+    label: 'Cao',
+    shadowEnabled: true,
+    shadowMapSize: 2048,
+    maxVehicles: 320,
+    maxPedestrians: 450,
+    pixelRatioCap: 1.5,
+    enableWaterFresnel: true,
+    enableStreetlightPool: true,
+  },
+};
+
+export const GRAPHICS_QUALITY_STORAGE_KEY = 'dtvn_graphics_quality_v1';
+export const AUDIO_SETTINGS_STORAGE_KEY = 'dtvn_audio_settings_v1';
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  muted: false,
+  sfxVolume: 0.85,
+  ambientVolume: 0.7,
+};
+
+export const VEHICLE_PORTAL_APPROACH_TILES = 0.35;
+export const VEHICLE_PORTAL_DESPAWN_SECONDS = 0.35;
+export const PEDESTRIAN_SIDEWALK_OFFSET_TILES = 0.38;
+export const PEDESTRIAN_DOOR_APPROACH_TILES = 0.25;
+export const PEDESTRIAN_DOOR_DESPAWN_SECONDS = 0.3;
+export const ROAD_CURB_ELEVATION_UNITS = 0.06;
+export const MONSOON_ROAD_ROUGHNESS_RATIO = 0.4;
+
+/**
+ * [VIS-TRAFFIC-PED-2026.14B] Công thức số lượng xe mục tiêu tỷ lệ thuận với dân số:
+ * TargetVehicles = Math.min(Cap_tier, 12 + Math.floor(TotalPopulation / 18))
+ */
+export function computeTargetVehicleCount(
+  totalPopulation: number,
+  tier: GraphicsQualityTier
+): number {
+  const safePop = Math.max(0, Math.floor(totalPopulation || 0));
+  const cap = GRAPHICS_QUALITY_CAPS[tier]?.maxVehicles ?? 180;
+  return Math.min(cap, 12 + Math.floor(safePop / 18));
+}
+
+/**
+ * [VIS-TRAFFIC-PED-2026.14B] Công thức mật độ người đi bộ 3D mục tiêu tỷ lệ thuận với dân số:
+ * TargetPedestrians = Math.min(PedCap_tier, 15 + Math.floor(TotalPopulation / 12))
+ */
+export function computeTargetPedestrianCount(
+  totalPopulation: number,
+  tier: GraphicsQualityTier
+): number {
+  const safePop = Math.max(0, Math.floor(totalPopulation || 0));
+  const cap = GRAPHICS_QUALITY_CAPS[tier]?.maxPedestrians ?? 260;
+  return Math.min(cap, 15 + Math.floor(safePop / 12));
+}
+
+/**
+ * [VIS-3D-2026.12] Tính độ lệch vĩ độ / góc nghiêng quỹ đạo mặt trời theo chu kỳ ngày trong tháng (N1–N30).
+ */
+export function computeMonthlySolarOrbitOffsets(day: number): {
+  azimuthOffsetRad: number;
+  zOffsetWorld: number;
+  lunarGlowRatio: number;
+} {
+  const clampedDay = Math.max(1, Math.min(30, Math.round(day || 1)));
+  const monthPhase = ((clampedDay - 1) / 30) * Math.PI * 2;
+  return {
+    azimuthOffsetRad: Math.sin(monthPhase) * 0.16,
+    zOffsetWorld: 24 + Math.cos(monthPhase) * 9,
+    lunarGlowRatio: 0.5 - 0.5 * Math.cos((clampedDay / 30) * Math.PI * 2),
+  };
+}
+
+/**
+ * [VIS-MODEL-ROAD-2026.14] Phân loại hình học nút giao tự động (Auto-Tiling Road Topology)
+ * dựa trên 4 ô lân cận N / S / E / W.
+ */
+export function classifyRoadTopology(
+  conn: RoadConnections
+): 'straight_ns' | 'straight_we' | 'corner' | 't_junction' | 'crossroad' {
+  const hasNS = conn.north || conn.south;
+  const hasWE = conn.west || conn.east;
+  const count =
+    (conn.north ? 1 : 0) +
+    (conn.south ? 1 : 0) +
+    (conn.west ? 1 : 0) +
+    (conn.east ? 1 : 0);
+  if (count >= 4) return 'crossroad';
+  if (count === 3) return 't_junction';
+  if (count === 2 && hasNS && hasWE) return 'corner';
+  if (hasWE && !hasNS) return 'straight_we';
+  if (hasNS && !hasWE) return 'straight_ns';
+  return conn.orientation === 'EW' ? 'straight_we' : 'straight_ns';
+}
 
 export const FLAG_BOULEVARD_UPGRADE_COST_BILLION = 0.03;
 export const FLAG_BOULEVARD_GREENERY_UPKEEP_BILLION = 0.004;

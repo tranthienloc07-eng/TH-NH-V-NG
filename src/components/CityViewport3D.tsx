@@ -7,9 +7,7 @@ import {
   BridgeNeighborContext,
   buildTileStructureGroup,
   createBuildingLocatorPin,
-  createVehicleMesh,
   createWaterShipMesh,
-  disposeGroupGeometries,
   disposeGroupResources,
   getMicroBumpTexture,
   getWaterNormalTexture,
@@ -17,6 +15,7 @@ import {
   TILE_WORLD_SIZE,
   updateCityLightsEmissiveIntensity,
   updateRoadSnapPreviewGroup,
+  updateRoadWeatherWetness,
 } from '../game/models3d';
 import { keyboardInput } from '../game/keyboardInput';
 import {
@@ -28,29 +27,27 @@ import {
 import {
   canPlaceToolAtTile,
   canRoadsConnect,
+  computeMonthlySolarOrbitOffsets,
   detectGhostCollision,
   detectRoadProximitySnap,
   evaluatePlacementStatus,
   getCulvertCoveredTiles,
   getRoadConnections,
+  GRAPHICS_QUALITY_CAPS,
   GRID_SIZE,
   isBuiltStructure,
   isRoadTile,
-  VEHICLE_MIX_SPEC,
 } from '../game/rules';
 import {
-  createVehicleNavAgent,
   generateVehicleRoutesFromGrid,
   getBridgeDeckHeight,
-  getRoadSurfaceYAndPitch,
   isRiverBridgeTile,
-  NodeOccupancyMap,
-  sampleRouteAtDistance,
-  stepVehicleNavigationAgent,
-  VehicleNavAgentState,
-  VehicleSplineRoute,
 } from '../game/roadVehiclePaths';
-import { soundEngine } from '../game/audio';
+import {
+  InstancedPedestrianSystem,
+  InstancedTrafficSystem,
+} from '../game/trafficPedestrians3d';
+import { soundEngine } from '../game/soundEngine';
 import {
   computeTileCapacityRatio,
   findResearchUniversityLinks,
@@ -66,16 +63,16 @@ import {
 } from '../game/heatmaps';
 import {
   CityGameState,
+  GraphicsQualityTier,
   HeatmapMode,
   RoadConnections,
   SeasonType,
   TileData,
   TileType,
   ToolId,
-  VehicleType,
 } from '../game/types';
 
-export type GraphicQuality = 'high' | 'medium';
+export type GraphicQuality = GraphicsQualityTier;
 export type { HeatmapMode };
 
 export interface HoverTileInfo {
@@ -96,11 +93,6 @@ interface CityViewport3DProps {
   onTileHover: (info: HoverTileInfo | null) => void;
   cameraPresetTrigger: number;
   pulseEventCount: number;
-}
-
-interface ActiveRoadVehicle {
-  mesh: THREE.Group;
-  navAgent: VehicleNavAgentState;
 }
 
 interface ActiveWaterShip {
@@ -439,15 +431,21 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    // Khóa pixelRatio = 1 trên thiết bị cảm ứng / đồ họa Mượt / Software GL; tối đa 1.5 trên Desktop Tả thực
-    const initialHighQuality = !isTouch && graphicQualityRef.current === 'high';
+    // [VIS-3D-2026.12] Áp dụng 3 mức chất lượng đồ họa (Thấp / Trung bình / Cao), luôn tắt bóng trên Software GL
+    const initialQualitySpec =
+      GRAPHICS_QUALITY_CAPS[graphicQualityRef.current] ??
+      GRAPHICS_QUALITY_CAPS.medium;
+    const initialShadowsActive =
+      !isSoftwareGl && initialQualitySpec.shadowEnabled;
+    const initialShadowSize = initialQualitySpec.shadowMapSize || 1024;
     renderer.setPixelRatio(
-      isTouch || isSoftwareGl || graphicQualityRef.current === 'medium'
+      isTouch || isSoftwareGl
         ? 1
-        : Math.min(window.devicePixelRatio, 1.5)
+        : Math.min(window.devicePixelRatio, initialQualitySpec.pixelRatioCap)
     );
-    renderer.shadowMap.enabled = !isSoftwareGl && initialHighQuality;
+    renderer.shadowMap.enabled = initialShadowsActive;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.dataset.graphicQuality = graphicQualityRef.current;
 
     const initialRect = container.getBoundingClientRect();
     const initW = Math.min(2560, Math.max(1, initialRect.width || window.innerWidth));
@@ -535,18 +533,20 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     const keyLight = new THREE.DirectionalLight(0xfff1d0, 1.85);
     keyLight.position.set(28, 46, 24);
-    keyLight.castShadow = !isSoftwareGl && initialHighQuality;
-    const d = 36;
-    keyLight.shadow.camera.left = -d;
-    keyLight.shadow.camera.right = d;
-    keyLight.shadow.camera.top = d;
-    keyLight.shadow.camera.bottom = -d;
+    keyLight.castShadow = initialShadowsActive;
+    let currentShadowHalfExtent = 34;
+    let currentShadowMapSize = initialShadowSize;
+    keyLight.shadow.camera.left = -currentShadowHalfExtent;
+    keyLight.shadow.camera.right = currentShadowHalfExtent;
+    keyLight.shadow.camera.top = currentShadowHalfExtent;
+    keyLight.shadow.camera.bottom = -currentShadowHalfExtent;
     keyLight.shadow.camera.near = 5;
-    keyLight.shadow.camera.far = 110;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.camera.far = 140;
+    keyLight.shadow.mapSize.set(initialShadowSize, initialShadowSize);
+    keyLight.shadow.bias = -0.00045;
+    keyLight.shadow.normalBias = 0.025;
     scene.add(keyLight);
+    scene.add(keyLight.target);
 
     const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
     rimLight.position.set(-30, 25, -28);
@@ -780,22 +780,55 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const waterNormalTex = getWaterNormalTexture(maxAnisotropy);
     waterNormalTex.repeat.set(1.5, 1.5);
     const initialWaterGeo = buildRiverWaterBufferGeometry(stateRef.current.grid);
+    const waterShaderUniforms = {
+      uWaterTime: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.78, 0.42).normalize() },
+      uFresnelEnabled: { value: initialQualitySpec.enableWaterFresnel ? 1.0 : 0.0 },
+      uNightFactor: { value: 0.0 },
+    };
     const reflectiveWaterMat = new THREE.MeshStandardMaterial({
       color: 0x0284c7,
       emissive: 0x034569,
       emissiveIntensity: 0.28,
-      roughness: 0.18,
-      metalness: 0.28,
+      roughness: 0.14,
+      metalness: 0.34,
       normalMap: waterNormalTex,
       normalScale: new THREE.Vector2(0.95, 0.95),
-      envMapIntensity: 1.1,
+      envMapIntensity: 1.25,
     });
+    reflectiveWaterMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterTime = waterShaderUniforms.uWaterTime;
+      shader.uniforms.uSunDir = waterShaderUniforms.uSunDir;
+      shader.uniforms.uFresnelEnabled = waterShaderUniforms.uFresnelEnabled;
+      shader.uniforms.uNightFactor = waterShaderUniforms.uNightFactor;
+      shader.fragmentShader =
+        `uniform float uWaterTime;\nuniform vec3 uSunDir;\nuniform float uFresnelEnabled;\nuniform float uNightFactor;\n` +
+        shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `if (uFresnelEnabled > 0.5) {
+          vec3 wViewDir = normalize(vViewPosition);
+          vec3 wNormal = normalize(normal);
+          float wNdotV = clamp(dot(wNormal, wViewDir), 0.0, 1.0);
+          float wFresnel = pow(1.0 - wNdotV, 3.2);
+          float wRipple = 0.5 + 0.5 * sin(gl_FragCoord.x * 0.075 + uWaterTime * 2.1 + cos(gl_FragCoord.y * 0.06 - uWaterTime * 1.6));
+          vec3 wSkyTint = mix(vec3(0.56, 0.84, 0.99), vec3(0.10, 0.18, 0.32), uNightFactor);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, wSkyTint, wFresnel * 0.42);
+          vec3 wLightView = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
+          vec3 wHalf = normalize(wLightView + wViewDir);
+          float wSpec = pow(max(dot(wNormal, wHalf), 0.0), 48.0) * (0.65 + 0.35 * wRipple);
+          vec3 wGlintCol = mix(vec3(1.0, 0.96, 0.84), vec3(0.62, 0.76, 0.96), uNightFactor);
+          gl_FragColor.rgb += wGlintCol * wSpec * mix(0.62, 0.22, uNightFactor);
+        }
+        #include <dithering_fragment>`
+      );
+    };
     const reflectiveWater = new THREE.Mesh(initialWaterGeo, reflectiveWaterMat);
     reflectiveWater.rotation.x = -Math.PI / 2;
     reflectiveWater.position.y =
       stateRef.current.season === 'high_tide' ? -0.055 : -0.135;
     reflectiveWater.receiveShadow = !isTouch && !isSoftwareGl;
-    reflectiveWater.visible = initialHighQuality;
+    reflectiveWater.visible = true;
     scene.add(reflectiveWater);
 
     // 18x18 Interactive Grid Tiles
@@ -973,10 +1006,13 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const structuresGroup = new THREE.Group();
     scene.add(structuresGroup);
 
-    const vehicleGroup = new THREE.Group();
-    scene.add(vehicleGroup);
-    let vehicles: ActiveRoadVehicle[] = [];
-    const nodeOccupancyMap: NodeOccupancyMap = new Map<string, string>();
+    // [VIS-TRAFFIC-PED-2026.14B] Hệ thống phương tiện & người đi bộ 3D InstancedMesh (zero-GC)
+    const instancedTraffic = new InstancedTrafficSystem();
+    scene.add(instancedTraffic.group);
+    const instancedPedestrians = new InstancedPedestrianSystem();
+    scene.add(instancedPedestrians.group);
+    let currentRoadWetness = stateRef.current.season === 'monsoon' ? 1.0 : stateRef.current.season === 'high_tide' ? 0.35 : 0.0;
+    updateRoadWeatherWetness(currentRoadWetness);
 
     const waterShipGroup = new THREE.Group();
     scene.add(waterShipGroup);
@@ -1178,16 +1214,30 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     syncQualityRef.current = (q: GraphicQuality) => {
       container.dataset.graphicQuality = q;
-      const isHigh = !isTouch && q === 'high';
+      const spec = GRAPHICS_QUALITY_CAPS[q] ?? GRAPHICS_QUALITY_CAPS.medium;
       renderer.setPixelRatio(
-        isTouch || isSoftwareGl || q === 'medium'
+        isTouch || isSoftwareGl
           ? 1
-          : Math.min(window.devicePixelRatio, 1.5)
+          : Math.min(window.devicePixelRatio, spec.pixelRatioCap)
       );
-      reflectiveWater.visible = isHigh;
-      scene.fog = isHigh ? sceneFog : null;
-      renderer.shadowMap.enabled = !isSoftwareGl && isHigh;
-      keyLight.castShadow = !isSoftwareGl && isHigh;
+      reflectiveWater.visible = true;
+      waterShaderUniforms.uFresnelEnabled.value = spec.enableWaterFresnel
+        ? 1.0
+        : 0.0;
+      scene.fog = q === 'low' ? null : sceneFog;
+      const enableShadows = !isSoftwareGl && spec.shadowEnabled;
+      renderer.shadowMap.enabled = enableShadows;
+      keyLight.castShadow = enableShadows;
+      if (enableShadows && spec.shadowMapSize > 0 && spec.shadowMapSize !== currentShadowMapSize) {
+        currentShadowMapSize = spec.shadowMapSize;
+        keyLight.shadow.mapSize.set(spec.shadowMapSize, spec.shadowMapSize);
+        if (keyLight.shadow.map) {
+          keyLight.shadow.map.dispose();
+          keyLight.shadow.map = null;
+        }
+        keyLight.shadow.needsUpdate = true;
+      }
+      renderer.shadowMap.needsUpdate = true;
       if (sceneRebuildRef.current) {
         sceneRebuildRef.current(stateRef.current.grid, stateRef.current.season);
       }
@@ -2242,41 +2292,41 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       const st = stateRef.current;
       const pol = st.policies;
       const pop = st.metrics.population || 0;
-      const popBucket = pop <= 0 ? 0 : Math.floor(pop / 120) + 1;
+      const popBucket = pop <= 0 ? 0 : Math.floor(pop / 12) + 1;
       const econCount = countEconomicAndCommercialTiles(grid);
-      const qualityCapMode =
-        isTouch || graphicQualityRef.current === 'medium' ? 1 : 0;
+      const qualityTier = graphicQualityRef.current;
       const regionKey = `${st.activeRegion.rx},${st.activeRegion.rz}`;
-      const parts: string[] = [
-        `rg:${regionKey}|tr:${pol.transitLevel ?? 0}|bt:${pol.banTrucksInResidential ? 1 : 0}|pb:${popBucket}|ec:${econCount}|qm:${qualityCapMode}`,
-      ];
+      let builtPortalCount = 0;
+      const parts: string[] = [];
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
           const t = grid[z][x];
           if (
             isRoadTile(t.type) ||
+            t.type === 'park' ||
             t.type === 'gateway_port' ||
             t.type === 'gateway_station'
           ) {
             parts.push(`${x},${z}:${t.type}`);
+          } else if (isBuiltStructure(t.type) && (t.constructionRemainingDays ?? 0) === 0) {
+            builtPortalCount += 1;
           }
         }
       }
+      parts.unshift(
+        `rg:${regionKey}|tr:${pol.transitLevel ?? 0}|bt:${pol.banTrucksInResidential ? 1 : 0}|pb:${popBucket}|ec:${econCount}|bp:${builtPortalCount}|qt:${qualityTier}`
+      );
       return parts.join(';');
     };
 
     const rebuildVehiclesFromRoads = (grid: TileData[][]) => {
-      while (vehicleGroup.children.length > 0) {
-        const child = vehicleGroup.children[0];
-        disposeGroupResources(child);
-        vehicleGroup.remove(child);
-      }
-      vehicles = [];
-      nodeOccupancyMap.clear();
-
       const population = stateRef.current.metrics.population || 0;
+      const qualityTier = graphicQualityRef.current;
       if (population <= 0) {
+        instancedTraffic.rebuild(grid, [], 0, qualityTier);
+        instancedPedestrians.rebuild(grid, 0, qualityTier);
         container.dataset.activeVehicleCount = '0';
+        container.dataset.activePedestrianCount = '0';
         return;
       }
 
@@ -2285,143 +2335,20 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         banTrucksInResidential: pol.banTrucksInResidential,
         transitLevel: pol.transitLevel,
       });
-      if (routes.length === 0) {
-        container.dataset.activeVehicleCount = '0';
-        return;
-      }
 
-      const econCount = countEconomicAndCommercialTiles(grid);
-      const isMediumOrTouch =
-        isTouch || graphicQualityRef.current === 'medium';
-      const maxVehiclesCap = isMediumOrTouch ? 18 : 65;
-      const desiredTotalVehicles = Math.min(
-        maxVehiclesCap,
-        4 + Math.floor(population / 120) + Math.floor(econCount * 0.4)
+      const vehCount = instancedTraffic.rebuild(
+        grid,
+        routes,
+        population,
+        qualityTier
       );
-
-      // GV10: Weighted Quota Spawner (48% motorbike, 28% car, 12% bus, 12% truck)
-      const routesByKind: Record<VehicleType, VehicleSplineRoute[]> = {
-        motorbike: [],
-        car: [],
-        bus: [],
-        truck: [],
-      };
-      for (const r of routes) {
-        routesByKind[r.kind].push(r);
-      }
-
-      const kindOrder: VehicleType[] = ['motorbike', 'car', 'bus', 'truck'];
-      const availableKinds = kindOrder.filter((k) => routesByKind[k].length > 0);
-      if (availableKinds.length === 0) {
-        container.dataset.activeVehicleCount = '0';
-        return;
-      }
-
-      const totalAvailWeight = availableKinds.reduce(
-        (sum, k) => sum + VEHICLE_MIX_SPEC[k].weightPercent,
-        0
+      const pedCount = instancedPedestrians.rebuild(
+        grid,
+        population,
+        qualityTier
       );
-      const quotas: Record<VehicleType, number> = {
-        motorbike: 0,
-        car: 0,
-        bus: 0,
-        truck: 0,
-      };
-      let allocated = 0;
-      const remainders: { kind: VehicleType; rem: number }[] = [];
-
-      for (const k of availableKinds) {
-        const exact =
-          (desiredTotalVehicles * VEHICLE_MIX_SPEC[k].weightPercent) /
-          Math.max(1, totalAvailWeight);
-        const baseCount = Math.floor(exact);
-        quotas[k] = baseCount;
-        allocated += baseCount;
-        remainders.push({ kind: k, rem: exact - baseCount });
-      }
-      remainders.sort((a, b) => b.rem - a.rem);
-      let remIdx = 0;
-      while (allocated < desiredTotalVehicles && remainders.length > 0) {
-        quotas[remainders[remIdx % remainders.length].kind] += 1;
-        allocated += 1;
-        remIdx += 1;
-      }
-
-      // Xây hàng đợi xen kẽ theo quota từng loại xe
-      const spawnKindsQueue: VehicleType[] = [];
-      const remainingQuotas = { ...quotas };
-      while (spawnKindsQueue.length < desiredTotalVehicles) {
-        let pushed = false;
-        for (const k of kindOrder) {
-          if (remainingQuotas[k] > 0) {
-            spawnKindsQueue.push(k);
-            remainingQuotas[k] -= 1;
-            pushed = true;
-          }
-        }
-        if (!pushed) break;
-      }
-
-      const perKindSpawnCounter: Record<VehicleType, number> = {
-        motorbike: 0,
-        car: 0,
-        bus: 0,
-        truck: 0,
-      };
-
-      for (let idx = 0; idx < spawnKindsQueue.length; idx++) {
-        const kind = spawnKindsQueue[idx];
-        const pool = routesByKind[kind];
-        if (!pool || pool.length === 0) continue;
-
-        const kindIdx = perKindSpawnCounter[kind]++;
-        const route = pool[kindIdx % pool.length];
-        const passOnRoute = Math.floor(kindIdx / pool.length);
-
-        let initialDist =
-          (route.totalLength * ((passOnRoute * 0.29 + idx * 0.13) % 1.0)) %
-          route.totalLength;
-        const agentRoute = {
-          ...route,
-          id: `${route.id}_veh_${idx}`,
-        };
-
-        for (let attempt = 0; attempt < 4; attempt++) {
-          const candidateSample = sampleRouteAtDistance(agentRoute, initialDist);
-          const tx = Math.floor((candidateSample.x + halfBoard) / TILE_WORLD_SIZE);
-          const tz = Math.floor((candidateSample.z + halfBoard) / TILE_WORLD_SIZE);
-          if (!nodeOccupancyMap.has(`${tx},${tz}`)) {
-            break;
-          }
-          initialDist = (initialDist + TILE_WORLD_SIZE * 1.15) % route.totalLength;
-        }
-
-        const navAgent = createVehicleNavAgent(
-          agentRoute,
-          initialDist,
-          nodeOccupancyMap
-        );
-        const initialSample = sampleRouteAtDistance(agentRoute, initialDist);
-        const initialElev = getRoadSurfaceYAndPitch(
-          initialSample.x,
-          initialSample.z,
-          grid,
-          initialSample.tangentX,
-          initialSample.tangentZ
-        );
-        const mesh = createVehicleMesh(agentRoute.kind, idx);
-        mesh.rotation.order = 'YZX';
-        mesh.position.set(initialSample.x, initialElev.y, initialSample.z);
-        mesh.rotation.y = initialSample.yaw;
-        mesh.rotation.z = initialElev.pitch;
-        vehicleGroup.add(mesh);
-
-        vehicles.push({
-          mesh,
-          navAgent,
-        });
-      }
-      container.dataset.activeVehicleCount = String(vehicles.length);
+      container.dataset.activeVehicleCount = String(vehCount);
+      container.dataset.activePedestrianCount = String(pedCount);
     };
 
     let lastWaterSignature = '';
@@ -2625,7 +2552,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             stateRef.current.cityLevel ??
             1;
           const isMediumOrTouchQuality =
-            isTouch || graphicQualityRef.current === 'medium';
+            isTouch || graphicQualityRef.current !== 'high';
 
           const devWelfare = Boolean(
             stateRef.current.devMode?.enabled &&
@@ -3435,24 +3362,87 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         nightFactor = 1 - t;
       }
 
-      if (season === 'high_tide' || season === 'monsoon') {
-        keyIntensity *= 0.78;
+      // [VIS-3D-2026.12] Điều biến khí quyển theo mùa (Mùa Mưa Bão: giảm nắng, sương mù ẩm, giảm roughness mặt đường xuống 40%)
+      const targetWetness =
+        season === 'monsoon' ? 1.0 : season === 'high_tide' ? 0.35 : 0.0;
+      if (Math.abs(currentRoadWetness - targetWetness) > 0.004) {
+        currentRoadWetness = THREE.MathUtils.lerp(
+          currentRoadWetness,
+          targetWetness,
+          Math.min(1, dt * 1.8)
+        );
+        updateRoadWeatherWetness(currentRoadWetness);
+      }
+      if (season === 'monsoon') {
+        keyIntensity *= 0.68;
+        hemiIntensity *= 0.92;
+        _scratchColorB
+          .setHex(0x324b63)
+          .lerp(_colNightSky, nightFactor * 0.85);
+        horizonColor.lerp(_scratchColorB, 0.36);
+        sceneFog.density = THREE.MathUtils.lerp(
+          sceneFog.density,
+          0.0115,
+          Math.min(1, dt * 2.5)
+        );
+      } else if (season === 'high_tide') {
+        keyIntensity *= 0.82;
+        sceneFog.density = THREE.MathUtils.lerp(
+          sceneFog.density,
+          0.0094,
+          Math.min(1, dt * 2.5)
+        );
+      } else {
+        sceneFog.density = THREE.MathUtils.lerp(
+          sceneFog.density,
+          0.0082,
+          Math.min(1, dt * 2.5)
+        );
       }
 
-      // GFX-02: Điều biến ánh sáng mặt trăng theo chu kỳ 30 ngày trong tháng khi về đêm
-      if (nightFactor > 0.1) {
-        const dom = Math.max(1, Math.min(30, stateRef.current.day || 1));
-        const lunarCycleRatio = 0.5 - 0.5 * Math.cos((dom / 30) * Math.PI * 2);
-        keyIntensity += nightFactor * lunarCycleRatio * 0.08;
-        rimIntensity += nightFactor * lunarCycleRatio * 0.04;
-      }
-
-      const sunRadius = 52;
-      keyLight.position.set(
-        Math.cos(sunAngle) * sunRadius,
-        Math.max(11, Math.sin(sunAngle) * sunRadius),
-        24
+      // [VIS-3D-2026.12] Quỹ đạo Mặt Trời & ánh trăng biến thiên mượt theo chu kỳ ngày trong tháng (N1–N30)
+      const solarOrbit = computeMonthlySolarOrbitOffsets(
+        stateRef.current.day || 1
       );
+      if (nightFactor > 0.1) {
+        keyIntensity += nightFactor * solarOrbit.lunarGlowRatio * 0.08;
+        rimIntensity += nightFactor * solarOrbit.lunarGlowRatio * 0.04;
+      }
+
+      const sunRadius = 54;
+      const orbitedSunAngle = sunAngle + solarOrbit.azimuthOffsetRad;
+      // Bám sát shadow camera target theo tâm nhìn camera (lượng tử 1.0 đơn vị tránh nhấp nháy texel bóng đổ)
+      const snapTargetX = Math.max(
+        -22,
+        Math.min(22, Math.round(controls.target.x))
+      );
+      const snapTargetZ = Math.max(
+        -22,
+        Math.min(22, Math.round(controls.target.z))
+      );
+      keyLight.target.position.set(snapTargetX, 0, snapTargetZ);
+      const sunOffsetX = Math.cos(orbitedSunAngle) * sunRadius;
+      const sunOffsetY = Math.max(12, Math.sin(orbitedSunAngle) * sunRadius);
+      const sunOffsetZ = solarOrbit.zOffsetWorld;
+      keyLight.position.set(
+        snapTargetX + sunOffsetX,
+        sunOffsetY,
+        snapTargetZ + sunOffsetZ
+      );
+
+      if (keyLight.castShadow) {
+        const camDist = camera.position.distanceTo(controls.target);
+        const desiredHalfExtent = Math.max(18, Math.min(42, camDist * 0.56));
+        if (Math.abs(desiredHalfExtent - currentShadowHalfExtent) > 1.5) {
+          currentShadowHalfExtent = desiredHalfExtent;
+          keyLight.shadow.camera.left = -desiredHalfExtent;
+          keyLight.shadow.camera.right = desiredHalfExtent;
+          keyLight.shadow.camera.top = desiredHalfExtent;
+          keyLight.shadow.camera.bottom = -desiredHalfExtent;
+          keyLight.shadow.camera.updateProjectionMatrix();
+        }
+      }
+
       keyLight.intensity = keyIntensity;
       hemiLight.intensity = hemiIntensity;
       rimLight.intensity = rimIntensity;
@@ -3460,27 +3450,40 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       renderer.toneMappingExposure = exposure;
       sceneFog.color.copy(horizonColor);
 
-      // Đồng bộ mặt nước PBR gợn sóng động với chu kỳ Ngày / Đêm
+      // Đồng bộ mặt nước PBR gợn sóng động, Fresnel & lóa sáng mặt trời với chu kỳ Ngày / Đêm
       if (reflectiveWater.visible) {
         waterNormalTex.offset.x = (waterNormalTex.offset.x + dt * 0.045) % 1;
         waterNormalTex.offset.y = (waterNormalTex.offset.y + dt * 0.028) % 1;
+        waterShaderUniforms.uWaterTime.value += dt;
+        waterShaderUniforms.uNightFactor.value = nightFactor;
+        waterShaderUniforms.uSunDir.value
+          .set(sunOffsetX, sunOffsetY, sunOffsetZ)
+          .normalize();
         _scratchColorB
-          .setHex(0x0369a1)
+          .setHex(season === 'monsoon' ? 0x0c4a6e : 0x0369a1)
           .lerp(_colNightSky, nightFactor * 0.72);
         reflectiveWaterMat.color.copy(_scratchColorB);
         reflectiveWaterMat.envMapIntensity = THREE.MathUtils.lerp(
-          1.35,
+          season === 'monsoon' ? 1.05 : 1.4,
           0.35,
           nightFactor
         );
       }
 
-      // Cập nhật mượt emissiveIntensity của cửa sổ tòa nhà và bóng đèn đường
+      // Cập nhật mượt emissiveIntensity của cửa sổ tòa nhà, bóng đèn đường và đèn pha/đèn hậu phương tiện
       updateCityLightsEmissiveIntensity(nightFactor);
+      instancedTraffic.updateNightFactor(nightFactor);
 
-      // Streetlight PointLight Pool (tối đa 6 đèn gần tâm nhìn camera nhất)
+      // Streetlight PointLight Pool (tối đa 6 đèn gần tâm nhìn camera nhất, tắt ở mức đồ họa Thấp)
+      const activeQualitySpec =
+        GRAPHICS_QUALITY_CAPS[graphicQualityRef.current] ??
+        GRAPHICS_QUALITY_CAPS.medium;
       let activePoolLights = 0;
-      if (nightFactor > 0.12 && streetlightAnchors.length > 0) {
+      if (
+        activeQualitySpec.enableStreetlightPool &&
+        nightFactor > 0.12 &&
+        streetlightAnchors.length > 0
+      ) {
         const cx = controls.target.x;
         const cz = controls.target.z;
         for (let i = 0; i < streetlightAnchors.length; i++) {
@@ -3695,7 +3698,12 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             focusX,
             focusZ,
             currentState.metrics.population,
-            camDist
+            camDist,
+            {
+              season: currentState.season,
+              activeVehicleCount: instancedTraffic.activeCount,
+              activePedestrianCount: instancedPedestrians.activeCount,
+            }
           );
           if (container) {
             container.dataset.ambienceZone = profile.dominantZone;
@@ -3715,82 +3723,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           (currentState.metrics.trafficSpeedIndex ?? 100) / 100
         );
 
-        // Cập nhật phương tiện đường bộ
-        for (let i = vehicles.length - 1; i >= 0; i--) {
-          const v = vehicles[i];
-          const prevYaw = v.navAgent.currentYaw;
-          const sample = stepVehicleNavigationAgent(
-            v.navAgent,
-            simDt,
-            speedFactor,
-            currentState.grid,
-            nodeOccupancyMap
-          );
-
-          if (v.navAgent.despawnedSafely) {
-            disposeGroupGeometries(v.mesh);
-            vehicleGroup.remove(v.mesh);
-            vehicles.splice(i, 1);
-            if (container) {
-              container.dataset.activeVehicleCount = String(vehicles.length);
-            }
-            continue;
-          }
-
-          const stepDeltaSq =
-            (sample.x - v.mesh.position.x) * (sample.x - v.mesh.position.x) +
-            (sample.z - v.mesh.position.z) * (sample.z - v.mesh.position.z);
-
-          const elevSample = getRoadSurfaceYAndPitch(
-            sample.x,
-            sample.z,
-            currentState.grid,
-            sample.tangentX,
-            sample.tangentZ
-          );
-
-          if (stepDeltaSq > TILE_WORLD_SIZE * TILE_WORLD_SIZE) {
-            v.mesh.position.set(sample.x, elevSample.y, sample.z);
-          } else {
-            const posAlpha = Math.min(1, simDt * 18);
-            v.mesh.position.x = THREE.MathUtils.lerp(
-              v.mesh.position.x,
-              sample.x,
-              posAlpha
-            );
-            v.mesh.position.y = THREE.MathUtils.lerp(
-              v.mesh.position.y,
-              elevSample.y,
-              Math.min(1, simDt * 22)
-            );
-            v.mesh.position.z = THREE.MathUtils.lerp(
-              v.mesh.position.z,
-              sample.z,
-              posAlpha
-            );
-          }
-          v.mesh.rotation.order = 'YZX';
-          v.mesh.rotation.y = sample.yaw;
-          // Trục tiến xe là +X local -> xoay quanh Z là ngẩng/chúc mũi (pitch) khi leo/xuống dốc cầu
-          v.mesh.rotation.z = THREE.MathUtils.lerp(
-            v.mesh.rotation.z,
-            elevSample.pitch,
-            Math.min(1, simDt * 14)
-          );
-
-          let yawDelta = sample.yaw - prevYaw;
-          while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
-          while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
-          const targetRoll = sample.isCurve
-            ? Math.max(-0.14, Math.min(0.14, -yawDelta * 1.8))
-            : 0;
-          // Nghiêng thân xe khi vào cua xoay quanh trục tiến +X
-          v.mesh.rotation.x = THREE.MathUtils.lerp(
-            v.mesh.rotation.x,
-            targetRoll,
-            Math.min(1, simDt * 10)
-          );
-        }
+        // [VIS-TRAFFIC-PED-2026.14B] Cập nhật phương tiện & người đi bộ 3D InstancedMesh + Frustum culling
+        instancedTraffic.update(simDt, speedFactor, currentState.grid, camera);
+        instancedPedestrians.update(simDt, camera);
 
         // Cập nhật Tàu thủy di chuyển trên sông (chạy thông suốt dưới gầm cầu) + Hạt bọt nước trắng
         shipWakeAccumulator += simDt;
@@ -4062,11 +3997,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       tileStructGroupMap.clear();
       tileStateSignatureMap.clear();
 
-      while (vehicleGroup.children.length > 0) {
-        const child = vehicleGroup.children[0];
-        disposeGroupResources(child);
-        vehicleGroup.remove(child);
-      }
+      instancedTraffic.dispose();
+      scene.remove(instancedTraffic.group);
+      instancedPedestrians.dispose();
+      scene.remove(instancedPedestrians.group);
       while (waterShipGroup.children.length > 0) {
         const child = waterShipGroup.children[0];
         disposeGroupResources(child);

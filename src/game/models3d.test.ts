@@ -3,9 +3,28 @@ import test, { describe, it } from 'node:test';
 import * as THREE from 'three';
 import {
   buildTileStructureGroup,
+  getCurrentRoadWeatherWetness,
   TILE_WORLD_SIZE,
   updateCityLightsEmissiveIntensity,
+  updateRoadWeatherWetness,
 } from './models3d';
+import {
+  classifyRoadTopology,
+  computeMonthlySolarOrbitOffsets,
+  computeTargetPedestrianCount,
+  computeTargetVehicleCount,
+  GRAPHICS_QUALITY_CAPS,
+  MONSOON_ROAD_ROUGHNESS_RATIO,
+  ROAD_CURB_ELEVATION_UNITS,
+  VEHICLE_MIX_SPEC,
+} from './constants';
+import {
+  allocateVehicleMixQuotas,
+  computePedestrianStrideAngle,
+  computePortalDespawnScale,
+  findBuildingRoadPortals,
+} from './trafficPedestrians3d';
+import { soundEngine } from './soundEngine';
 import { CityLevel, RoadConnections, TileData, TileType } from './types';
 import {
   SharedMaterialLibrary,
@@ -234,5 +253,188 @@ describe('VIS-12.1 Visual Identity & Procedural 3D Models', () => {
     // Also verify updateCityLightsEmissiveIntensity runs cleanly in headless mode
     updateCityLightsEmissiveIntensity(0.85);
     updateCityLightsEmissiveIntensity(0.0);
+  });
+
+  it('[VIS-3D-2026.12 + VIS-MODEL-ROAD-2026.14] verifies PBR glass, solar orbit, road auto-tiling curbs, and 40% monsoon road roughness', () => {
+    // 1. Auto-tiling road topology classification
+    assert.equal(
+      classifyRoadTopology({ north: true, south: true, west: false, east: false }),
+      'straight_ns'
+    );
+    assert.equal(
+      classifyRoadTopology({ north: false, south: false, west: true, east: true }),
+      'straight_we'
+    );
+    assert.equal(
+      classifyRoadTopology({ north: true, south: false, west: false, east: true }),
+      'corner'
+    );
+    assert.equal(
+      classifyRoadTopology({ north: true, south: true, west: false, east: true }),
+      't_junction'
+    );
+    assert.equal(
+      classifyRoadTopology({ north: true, south: true, west: true, east: true }),
+      'crossroad'
+    );
+
+    // 2. Road curb elevation & userData topology tagging on road_urban
+    assert.equal(ROAD_CURB_ELEVATION_UNITS, 0.06);
+    const roadCross = buildTileStructureGroup(
+      makeTile({ type: 'road_urban' }),
+      { north: true, south: true, west: true, east: true }
+    );
+    assert.equal(roadCross.userData.roadTopology, 'crossroad');
+
+    const roadStraight = buildTileStructureGroup(
+      makeTile({ type: 'road_urban' }),
+      { north: true, south: true, west: false, east: false }
+    );
+    assert.equal(roadStraight.userData.roadTopology, 'straight_ns');
+
+    // 3. Monsoon wetness drops road roughness down to 40% of dry baseline
+    assert.equal(MONSOON_ROAD_ROUGHNESS_RATIO, 0.4);
+    updateRoadWeatherWetness(0);
+    assert.equal(getCurrentRoadWeatherWetness(), 0);
+    let roadMat: THREE.MeshStandardMaterial | null = null;
+    roadStraight.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+        if (obj.material.userData?.baseRoughness !== undefined) {
+          roadMat = obj.material;
+        }
+      }
+    });
+    assert.ok(roadMat !== null, 'road_urban should expose baseRoughness metadata');
+    const baseRough = (roadMat as THREE.MeshStandardMaterial).userData.baseRoughness as number;
+    updateRoadWeatherWetness(1.0);
+    assert.equal(getCurrentRoadWeatherWetness(), 1.0);
+    assert.ok(
+      Math.abs((roadMat as THREE.MeshStandardMaterial).roughness - baseRough * 0.4) < 0.005,
+      'Monsoon wetness=1.0 should drop road roughness to 40% of dry baseline'
+    );
+    updateRoadWeatherWetness(0.0);
+    assert.ok(
+      Math.abs((roadMat as THREE.MeshStandardMaterial).roughness - baseRough) < 0.005,
+      'Dry wetness=0.0 should restore dry baseline road roughness'
+    );
+
+    // 4. Graphics quality tier caps
+    assert.equal(GRAPHICS_QUALITY_CAPS.low.shadowMapSize, 0);
+    assert.equal(GRAPHICS_QUALITY_CAPS.low.shadowEnabled, false);
+    assert.equal(GRAPHICS_QUALITY_CAPS.medium.shadowMapSize, 1024);
+    assert.equal(GRAPHICS_QUALITY_CAPS.high.shadowMapSize, 2048);
+
+    // 5. Monthly solar orbit varies smoothly across N1–N30
+    const d1 = computeMonthlySolarOrbitOffsets(1);
+    const d15 = computeMonthlySolarOrbitOffsets(15);
+    const d30 = computeMonthlySolarOrbitOffsets(30);
+    assert.notEqual(d1.zOffsetWorld.toFixed(2), d15.zOffsetWorld.toFixed(2));
+    assert.ok(d15.lunarGlowRatio > d1.lunarGlowRatio);
+    assert.ok(Number.isFinite(d30.azimuthOffsetRad));
+
+    // 6. Enriched procedural buildings build cleanly
+    const richTypes: TileType[] = [
+      'res_low',
+      'res_high',
+      'com_office',
+      'agr_farm',
+      'ind_factory',
+      'national_university',
+      'research_institute',
+    ];
+    for (const bt of richTypes) {
+      const grp = buildTileStructureGroup(makeTile({ type: bt }), DEFAULT_ROAD_CONN);
+      assert.ok(grp.children.length > 0, `${bt} should contain 3D child meshes`);
+    }
+  });
+
+  it('[VIS-TRAFFIC-PED-2026.14B] verifies vehicle/pedestrian scaling, 45/30/10/15 mix, portal despawn & stride math', () => {
+    // 1. Exact vehicle mix weights 45 / 30 / 10 / 15 summing to 100
+    assert.equal(VEHICLE_MIX_SPEC.motorbike.weightPercent, 45);
+    assert.equal(VEHICLE_MIX_SPEC.car.weightPercent, 30);
+    assert.equal(VEHICLE_MIX_SPEC.bus.weightPercent, 10);
+    assert.equal(VEHICLE_MIX_SPEC.truck.weightPercent, 15);
+    assert.ok(VEHICLE_MIX_SPEC.motorbike.laneOffset > VEHICLE_MIX_SPEC.car.laneOffset);
+    assert.deepEqual(
+      allocateVehicleMixQuotas(100, ['motorbike', 'car', 'bus', 'truck']),
+      { motorbike: 45, car: 30, bus: 10, truck: 15 }
+    );
+
+    // 2. TargetVehicles = Math.min(Cap_tier, 12 + Math.floor(TotalPopulation / 18))
+    assert.equal(computeTargetVehicleCount(0, 'high'), 12);
+    assert.equal(computeTargetVehicleCount(180, 'medium'), 22);
+    assert.equal(computeTargetVehicleCount(99999, 'low'), 90);
+    assert.equal(computeTargetVehicleCount(99999, 'medium'), 180);
+    assert.equal(computeTargetVehicleCount(99999, 'high'), 320);
+
+    // 3. TargetPedestrians = Math.min(PedCap_tier, 15 + Math.floor(TotalPopulation / 12))
+    assert.equal(computeTargetPedestrianCount(0, 'high'), 15);
+    assert.equal(computeTargetPedestrianCount(120, 'medium'), 25);
+    assert.equal(computeTargetPedestrianCount(99999, 'low'), 120);
+    assert.equal(computeTargetPedestrianCount(99999, 'medium'), 260);
+    assert.equal(computeTargetPedestrianCount(99999, 'high'), 450);
+
+    // 4. Smooth portal despawn scale-down curve
+    assert.equal(computePortalDespawnScale(0, 0.35), 1);
+    const midScale = computePortalDespawnScale(0.175, 0.35);
+    assert.ok(midScale > 0.25 && midScale < 0.75, `midScale=${midScale}`);
+    assert.equal(computePortalDespawnScale(0.35, 0.35), 0);
+    assert.equal(computePortalDespawnScale(1.0, 0.35), 0);
+
+    // 5. Pedestrian articulated leg stride oscillation (freq = 4.4 rad/unit)
+    assert.equal(computePedestrianStrideAngle(0, 5, 0), 0);
+    const peak = computePedestrianStrideAngle(Math.PI / (2 * 4.4), 1, 0);
+    const trough = computePedestrianStrideAngle((3 * Math.PI) / (2 * 4.4), 1, 0);
+    assert.ok(peak > 0.5 && trough < -0.5);
+    assert.ok(Math.abs(peak + trough) < 1e-6);
+
+    // 6. Building road portals ignore empty, parks, highways, and under-construction tiles
+    const miniGrid: TileData[][] = [
+      [
+        makeTile({ x: 0, z: 0, type: 'empty_land' }),
+        makeTile({ x: 1, z: 0, type: 'res_low', constructionRemainingDays: 0 }),
+        makeTile({ x: 2, z: 0, type: 'com_mall', constructionRemainingDays: 2 }),
+      ],
+      [
+        makeTile({ x: 0, z: 1, type: 'park' }),
+        makeTile({ x: 1, z: 1, type: 'road_urban' }),
+        makeTile({ x: 2, z: 1, type: 'road_urban' }),
+      ],
+      [
+        makeTile({ x: 0, z: 2, type: 'res_high' }),
+        makeTile({ x: 1, z: 2, type: 'road_highway' }),
+        makeTile({ x: 2, z: 2, type: 'empty_land' }),
+      ],
+    ];
+    const portals = findBuildingRoadPortals(miniGrid);
+    assert.equal(portals.length, 1);
+    assert.equal(portals[0].buildingX, 1);
+    assert.equal(portals[0].buildingZ, 0);
+    assert.equal(portals[0].roadX, 1);
+    assert.equal(portals[0].roadZ, 1);
+  });
+
+  it('[SFX-AUDIO-2026.15] verifies AudioSettings clamping, mute toggle, and headless SFX safety', () => {
+    const initial = soundEngine.getAudioSettings();
+    const clampedHigh = soundEngine.setSfxVolume(1.8);
+    assert.equal(clampedHigh.sfxVolume, 1);
+    const clampedLow = soundEngine.setAmbientVolume(-0.4);
+    assert.equal(clampedLow.ambientVolume, 0);
+
+    soundEngine.setMuted(true);
+    assert.equal(soundEngine.getAudioSettings().muted, true);
+    const afterToggle = soundEngine.toggleMute();
+    assert.equal(afterToggle, false);
+    assert.equal(soundEngine.getAudioSettings().muted, false);
+
+    // Headless calls must not throw when Web Audio API is absent in Node
+    soundEngine.playBudgetInsufficient();
+    soundEngine.playPolicyApprove();
+    soundEngine.playAlertSignal();
+    soundEngine.playUpgrade();
+    soundEngine.playClearance();
+
+    // Restore original settings
+    soundEngine.setAudioSettings(initial);
   });
 });

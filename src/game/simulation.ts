@@ -46,11 +46,14 @@ import {
   evaluateImmediateCrisisClear,
   evaluatePublicInfraAndAdminStatus,
   findLinkedUniversitiesForInstitute,
+  getAvailableExchangeStudentsForInstitute,
   getRegionLaborBalance,
   getTileDetailedReport,
   GlobalLedger,
+  LinkedUniversityInfo,
   runEndOfMonthSettlement,
   runJobPathfindingSystem,
+  sanitizeOrphanNuRiLinks,
 } from './economy';
 import {
   auctionReservedLand,
@@ -73,6 +76,7 @@ import {
   ImmigrationTierValveDetail,
   InterRegionTradeRoute,
   LaborTierCounts,
+  LedgerEntry,
   MacroMetrics,
   MacroPolicies,
   MonthlyCitEntry,
@@ -648,207 +652,50 @@ export function evaluateTieredImmigrationValves(
     }
   }
 
-  // 1. Nhóm Phổ thông: mở tối đa khi thất nghiệp Phổ thông < 8% và còn chỗ trống res_low / res_mid
-  const uSupply = balance.supply.unskilled;
-  const uEmployed = balance.filled.unskilled;
-  const uIdle = balance.surplus.unskilled;
-  const uRate = uSupply > 0 ? uIdle / uSupply : 0;
-  const uIdleToDemandPct =
-    balance.demand.unskilled > 0
-      ? Math.round((uIdle / balance.demand.unskilled) * 100)
-      : uIdle > 0
-      ? 100
-      : 0;
-  let unskilledValve: ImmigrationTierValveDetail;
-  if (remHousingU <= 0) {
-    unskilledValve = {
-      tier: 'unskilled',
-      label: 'Phổ thông',
-      status: 'closed',
-      reductionPercent: 100,
-      valveFactor: 0,
-      supplyCount: uSupply,
-      employedCount: uEmployed,
-      unemploymentRatePercent: Math.round(uRate * 100),
-      idleToDemandPercent: uIdleToDemandPct,
-      idleCount: uIdle,
-      demandCount: balance.demand.unskilled,
-      openHousingSlots: 0,
-      reason: 'Đóng 100%: hết chỗ ở Nhà Ống Phố Cổ / Chung Cư Mini.',
-    };
-  } else if (uRate < 0.08) {
-    unskilledValve = {
-      tier: 'unskilled',
-      label: 'Phổ thông',
-      status: 'open',
-      reductionPercent: 0,
-      valveFactor: 1,
-      supplyCount: uSupply,
-      employedCount: uEmployed,
-      unemploymentRatePercent: Math.round(uRate * 100),
-      idleToDemandPercent: uIdleToDemandPct,
-      idleCount: uIdle,
-      demandCount: balance.demand.unskilled,
-      openHousingSlots: remHousingU,
-      reason: `Mở 100%: thất nghiệp Phổ thông ${Math.round(uRate * 100)}% (< 8%) & còn ${remHousingU} chỗ.`,
-    };
-  } else if (uRate >= 0.35) {
-    unskilledValve = {
-      tier: 'unskilled',
-      label: 'Phổ thông',
-      status: 'closed',
-      reductionPercent: 100,
-      valveFactor: 0,
-      supplyCount: uSupply,
-      employedCount: uEmployed,
-      unemploymentRatePercent: Math.round(uRate * 100),
-      idleToDemandPercent: uIdleToDemandPct,
-      idleCount: uIdle,
-      demandCount: balance.demand.unskilled,
-      openHousingSlots: remHousingU,
-      reason: `Đóng 100%: thất nghiệp Phổ thông ${Math.round(uRate * 100)}% (≥ 35%).`,
-    };
-  } else {
-    const red = Math.max(25, Math.min(95, Math.round(25 + ((uRate - 0.08) / 0.27) * 70)));
-    unskilledValve = {
-      tier: 'unskilled',
-      label: 'Phổ thông',
-      status: 'throttled',
-      reductionPercent: red,
-      valveFactor: Number(((100 - red) / 100).toFixed(2)),
-      supplyCount: uSupply,
-      employedCount: uEmployed,
-      unemploymentRatePercent: Math.round(uRate * 100),
-      idleToDemandPercent: uIdleToDemandPct,
-      idleCount: uIdle,
-      demandCount: balance.demand.unskilled,
-      openHousingSlots: remHousingU,
-      reason: `Giảm ${red}%: thất nghiệp Phổ thông ${Math.round(uRate * 100)}% (ngưỡng 8%).`,
-    };
-  }
-
-  // 2 & 3. Nhóm Trung cấp & Bằng cấp: hãm/đóng độc lập khi nhàn rỗi vượt 10% tổng nhu cầu của chính nhóm đó
-  const buildSkilledOrEducatedValve = (
-    tier: 'skilled' | 'educated',
-    label: 'Trung cấp' | 'Bằng cấp',
+  // SUP-LABOR-VALVE-RI-FIX-2026.13: Hủy bỏ hoàn toàn cơ chế đóng/hãm van nhập cư theo dư thừa LĐ.
+  // Cả 3 tầng luôn mở 100%, chỉ chịu giới hạn bởi trần sức chứa nhà ở còn trống (15 / 120 / 200) và An sinh / PCI.
+  const buildNaturalTier = (
+    tier: 'unskilled' | 'skilled' | 'educated',
+    label: 'Phổ thông' | 'Trung cấp' | 'Bằng cấp',
     supplyCount: number,
     employedCount: number,
     idleCount: number,
     demandCount: number,
-    openSlots: number
+    openHousingSlots: number
   ): ImmigrationTierValveDetail => {
     const uPct = supplyCount > 0 ? Math.round((idleCount / supplyCount) * 100) : 0;
     const idleToDemandPct =
       demandCount > 0 ? Math.round((idleCount / demandCount) * 100) : idleCount > 0 ? 100 : 0;
-    if (openSlots <= 0) {
-      return {
-        tier,
-        label,
-        status: 'closed',
-        reductionPercent: 100,
-        valveFactor: 0,
-        supplyCount,
-        employedCount,
-        unemploymentRatePercent: uPct,
-        idleToDemandPercent: idleToDemandPct,
-        idleCount,
-        demandCount,
-        openHousingSlots: 0,
-        reason: `Đóng 100%: hết chỗ ở Chung Cư Mini / CC Cao Cấp cho ${label}.`,
-      };
-    }
-    if (demandCount > 0) {
-      if (idleCount <= demandCount * 0.1) {
-        return {
-          tier,
-          label,
-          status: 'open',
-          reductionPercent: 0,
-          valveFactor: 1,
-          supplyCount,
-          employedCount,
-          unemploymentRatePercent: uPct,
-          idleToDemandPercent: idleToDemandPct,
-          idleCount,
-          demandCount,
-          openHousingSlots: openSlots,
-          reason: `Mở 100%: nhàn rỗi ${idleCount}/${demandCount} (≤ 10% nhu cầu ${label}).`,
-        };
-      }
-      const idleToDemand = idleCount / demandCount;
-      if (idleToDemand >= 0.4) {
-        return {
-          tier,
-          label,
-          status: 'closed',
-          reductionPercent: 100,
-          valveFactor: 0,
-          supplyCount,
-          employedCount,
-          unemploymentRatePercent: uPct,
-          idleToDemandPercent: idleToDemandPct,
-          idleCount,
-          demandCount,
-          openHousingSlots: openSlots,
-          reason: `Đóng 100%: nhàn rỗi ${idleCount} (${Math.round(idleToDemand * 100)}% nhu cầu ${label}).`,
-        };
-      }
-      const red = Math.max(
-        30,
-        Math.min(95, Math.round(30 + ((idleToDemand - 0.1) / 0.3) * 65))
-      );
-      return {
-        tier,
-        label,
-        status: 'throttled',
-        reductionPercent: red,
-        valveFactor: Number(((100 - red) / 100).toFixed(2)),
-        supplyCount,
-        employedCount,
-        unemploymentRatePercent: uPct,
-        idleToDemandPercent: idleToDemandPct,
-        idleCount,
-        demandCount,
-        openHousingSlots: openSlots,
-        reason: `Giảm ${red}%: nhàn rỗi ${idleCount} vượt 10% nhu cầu ${label} (${demandCount}).`,
-      };
-    }
-    // Chưa có công trình tuyển dụng nhóm này: cho phép lấp nhẹ giai đoạn khởi đầu (< 45 dân) rồi đóng
-    if (supplyCount < 45) {
-      return {
-        tier,
-        label,
-        status: 'throttled',
-        reductionPercent: 50,
-        valveFactor: 0.5,
-        supplyCount,
-        employedCount,
-        unemploymentRatePercent: uPct,
-        idleToDemandPercent: idleToDemandPct,
-        idleCount,
-        demandCount: 0,
-        openHousingSlots: openSlots,
-        reason: `Giảm 50%: chưa có việc làm ${label}, đón cư dân nền ban đầu.`,
-      };
-    }
     return {
       tier,
       label,
-      status: 'closed',
-      reductionPercent: 100,
-      valveFactor: 0,
+      status: 'open',
+      reductionPercent: 0,
+      valveFactor: 1,
       supplyCount,
       employedCount,
       unemploymentRatePercent: uPct,
       idleToDemandPercent: idleToDemandPct,
       idleCount,
-      demandCount: 0,
-      openHousingSlots: openSlots,
-      reason: `Đóng 100%: chưa có nhu cầu tuyển dụng ${label}.`,
+      demandCount,
+      openHousingSlots,
+      reason:
+        openHousingSlots > 0
+          ? `Mở 100% (nhập cư tự nhiên · còn ${openHousingSlots} chỗ ở ${label}).`
+          : `Mở 100% (đã đầy quỹ nhà ở cho ${label}).`,
     };
   };
 
-  const skilledValve = buildSkilledOrEducatedValve(
+  const unskilledValve = buildNaturalTier(
+    'unskilled',
+    'Phổ thông',
+    balance.supply.unskilled,
+    balance.filled.unskilled,
+    balance.surplus.unskilled,
+    balance.demand.unskilled,
+    remHousingU
+  );
+  const skilledValve = buildNaturalTier(
     'skilled',
     'Trung cấp',
     balance.supply.skilled,
@@ -857,7 +704,7 @@ export function evaluateTieredImmigrationValves(
     balance.demand.skilled,
     remHousingS
   );
-  const educatedValve = buildSkilledOrEducatedValve(
+  const educatedValve = buildNaturalTier(
     'educated',
     'Bằng cấp',
     balance.supply.educated,
@@ -867,50 +714,25 @@ export function evaluateTieredImmigrationValves(
     remHousingE
   );
 
-  const activeTiers = [unskilledValve, skilledValve, educatedValve].filter(
-    (t) => t.openHousingSlots > 0
-  );
-  const overallReductionPercent =
-    activeTiers.length > 0
-      ? Math.round(
-          activeTiers.reduce((acc, t) => acc + t.reductionPercent, 0) / activeTiers.length
-        )
-      : 0;
-
-  const fmtSummary = (v: ImmigrationTierValveDetail): string =>
-    v.status === 'open'
-      ? `${v.label}: Mở 100%`
-      : v.status === 'closed'
-      ? `${v.label}: Đóng`
-      : `${v.label}: Giảm ${v.reductionPercent}%`;
-
-  const summaryLabel = `${fmtSummary(unskilledValve)} · ${fmtSummary(skilledValve)} · ${fmtSummary(educatedValve)}`;
-
   return {
     unskilled: unskilledValve,
     skilled: skilledValve,
     educated: educatedValve,
-    overallReductionPercent,
-    summaryLabel,
+    overallReductionPercent: 0,
+    summaryLabel: 'Nhập cư tự nhiên · Mở 100% cả 3 tầng',
   };
 }
 
 export function evaluateImmigrationValve(
-  grid: TileData[][],
-  metrics: MacroMetrics,
-  policies?: MacroPolicies
+  _grid: TileData[][],
+  _metrics: MacroMetrics,
+  _policies?: MacroPolicies
 ): ImmigrationValveStatus {
-  const valves = evaluateTieredImmigrationValves({ grid, policies, metrics });
-  const parts = [
-    `Phổ thông: ${valves.unskilled.status === 'open' ? 'Mở 100%' : `Giảm ${valves.unskilled.reductionPercent}%`}`,
-    `Trung cấp: ${valves.skilled.status === 'open' ? 'Mở 100%' : `Giảm ${valves.skilled.reductionPercent}%`}`,
-    `Bằng cấp: ${valves.educated.status === 'open' ? 'Mở 100%' : `Giảm ${valves.educated.reductionPercent}%`}`,
-  ];
   return {
-    reductionPercent: valves.overallReductionPercent,
-    jobReductionPercent: valves.overallReductionPercent,
+    reductionPercent: 0,
+    jobReductionPercent: 0,
     welfareReductionPercent: 0,
-    reason: `Điều tiết 3 tầng độc lập — ${parts.join(' · ')}.`,
+    reason: 'Nhập cư tự nhiên: mở 100% cho cả 3 tầng (giới hạn bởi quỹ nhà ở 15 / 120 / 200, An sinh & PCI).',
   };
 }
 
@@ -957,7 +779,8 @@ function computeDeterministicTargetComposition(
 }
 
 /**
- * HỆ THỐNG 2: ImmigrationSystem — Sinh dân tự nhiên 100% tất định & điều tiết độc lập 3 tầng
+ * HỆ THỐNG 2: ImmigrationSystem — Nhập cư tự nhiên 100% mở cho cả 3 tầng,
+ * chỉ giới hạn theo trần sức chứa nhà ở phân tầng (15 / 120 / 200) và chỉ số An sinh / PCI.
  */
 export function runImmigrationSystemStep(
   grid: TileData[][],
@@ -967,7 +790,6 @@ export function runImmigrationSystemStep(
 ): number {
   let totalNewImmigrants = 0;
   const brainDrainActive = policies.pitEducated > 25;
-  const valves = evaluateTieredImmigrationValves({ grid, policies, metrics });
 
   let openUnskilledJobs = 0;
   let openSkilledJobs = 0;
@@ -994,14 +816,16 @@ export function runImmigrationSystemStep(
     }
   }
 
-  const happinessFactor = Math.max(0.25, happiness / 80);
-
-  const scaleWantByValve = (want: number, factor: number, capRem: number): number => {
-    if (want <= 0 || factor <= 0 || capRem <= 0) return 0;
-    if (factor >= 1) return Math.min(capRem, want);
-    const scaled = Math.floor(want * factor);
-    return Math.min(capRem, scaled > 0 ? scaled : factor >= 0.4 ? 1 : 0);
-  };
+  const welfareScore = metrics?.socialStability ?? happiness;
+  const pciScore = metrics?.pci ?? 60;
+  const welfarePciFactor =
+    metrics !== undefined
+      ? Math.max(
+          0.35,
+          Math.min(1.35, 0.5 + (welfareScore / 100) * 0.45 + (pciScore / 100) * 0.25)
+        )
+      : 1.0;
+  const happinessFactor = Math.max(0.25, (happiness / 80) * welfarePciFactor);
 
   for (let z = 0; z < grid.length; z++) {
     for (let x = 0; x < grid[z].length; x++) {
@@ -1073,14 +897,14 @@ export function runImmigrationSystemStep(
 
       // Nếu bước tăng làm tròn khiến tầng có chỗ trống không tăng, bù đúng 1 người theo thâm hụt chuẩn
       if (wantU + wantS + wantE === 0) {
-        if (capRemU > 0 && valves.unskilled.valveFactor > 0) wantU = 1;
-        else if (capRemS > 0 && valves.skilled.valveFactor > 0) wantS = 1;
-        else if (capRemE > 0 && valves.educated.valveFactor > 0) wantE = 1;
+        if (capRemU > 0) wantU = 1;
+        else if (capRemS > 0) wantS = 1;
+        else if (capRemE > 0) wantE = 1;
       }
 
-      const addUnskilled = scaleWantByValve(wantU, valves.unskilled.valveFactor, capRemU);
-      let addSkilled = scaleWantByValve(wantS, valves.skilled.valveFactor, capRemS);
-      let addEducated = scaleWantByValve(wantE, valves.educated.valveFactor, capRemE);
+      const addUnskilled = Math.min(capRemU, wantU);
+      let addSkilled = Math.min(capRemS, wantS);
+      let addEducated = Math.min(capRemE, wantE);
 
       // Brain drain: giảm một nửa lượng Bằng cấp, chuyển phần thừa sang Trung cấp trong trần sức chứa.
       if (brainDrainActive && addEducated > 0) {
@@ -1455,6 +1279,16 @@ function normalizeGridTilesCompat(grid: TileData[][]): TileData[][] {
         assignedWorkers: cell.assignedWorkers
           ? { ...cell.assignedWorkers }
           : { unskilled: 0, skilled: 0, educated: 0 },
+        universityEnrolledStudents: cell.universityEnrolledStudents
+          ? { ...cell.universityEnrolledStudents }
+          : cell.type === 'national_university'
+          ? { unskilled: 0, skilled: 0, educated: 0 }
+          : undefined,
+        riExchangeSentBreakdown: cell.riExchangeSentBreakdown
+          ? { ...cell.riExchangeSentBreakdown }
+          : cell.type === 'research_institute'
+          ? { unskilled: 0, skilled: 0, educated: 0 }
+          : undefined,
       };
     })
   );
@@ -1573,7 +1407,8 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
         undefined,
         currentMonth,
         currentYear,
-        regCityLevel
+        regCityLevel,
+        parsed.devMode
       );
 
       const tempRegionState: RegionState = {
@@ -1661,7 +1496,8 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
       undefined,
       currentMonth,
       currentYear,
-      activeCityLevel
+      activeCityLevel,
+      parsed.devMode
     );
     const syncedMetrics = aggregateUnlockedRegionsMetrics(
       normalizedRegionGrids,
@@ -1678,7 +1514,8 @@ export function loadGameStateFromLocalStorage(): CityGameState | null {
       normalizedRegions,
       currentMonth,
       currentYear,
-      activeCityLevel
+      activeCityLevel,
+      parsed.devMode
     );
 
     const clampedTickMs = Math.max(
@@ -2220,6 +2057,11 @@ function cloneGridForNuRi(grid: TileData[][]): TileData[][] {
       riSelectedSubsidyCoords: cell.riSelectedSubsidyCoords
         ? cell.riSelectedSubsidyCoords.map((c) => ({ ...c }))
         : undefined,
+      riExchangeSentBreakdown: cell.riExchangeSentBreakdown
+        ? { ...cell.riExchangeSentBreakdown }
+        : cell.type === 'research_institute'
+        ? { unskilled: 0, skilled: 0, educated: 0 }
+        : undefined,
       riShortageAlerts: cell.riShortageAlerts
         ? [...cell.riShortageAlerts]
         : undefined,
@@ -2227,11 +2069,126 @@ function cloneGridForNuRi(grid: TileData[][]): TileData[][] {
   );
 }
 
+/**
+ * Rút `takeCount` sinh viên từ một nhóm bậc lao động theo tỷ lệ chuẩn (largest-remainder),
+ * đảm bảo tổng 3 bậc luôn bằng đúng `min(takeCount, poolTotal)` và không vượt quá nguồn.
+ */
+function drawProportionalLaborBatch(
+  pool: LaborTierCounts,
+  takeCount: number
+): LaborTierCounts {
+  const poolU = Math.max(0, Math.round(pool.unskilled));
+  const poolS = Math.max(0, Math.round(pool.skilled));
+  const poolE = Math.max(0, Math.round(pool.educated));
+  const poolTotal = poolU + poolS + poolE;
+  const target = Math.max(0, Math.min(Math.round(takeCount), poolTotal));
+  if (target <= 0 || poolTotal <= 0) {
+    return { unskilled: 0, skilled: 0, educated: 0 };
+  }
+  if (target >= poolTotal) {
+    return { unskilled: poolU, skilled: poolS, educated: poolE };
+  }
+
+  const exactU = (target * poolU) / poolTotal;
+  const exactS = (target * poolS) / poolTotal;
+  const exactE = (target * poolE) / poolTotal;
+
+  let u = Math.min(poolU, Math.floor(exactU));
+  let s = Math.min(poolS, Math.floor(exactS));
+  let e = Math.min(poolE, Math.floor(exactE));
+  let rem = target - (u + s + e);
+
+  const remainders: { tier: keyof LaborTierCounts; frac: number }[] = [
+    { tier: 'educated' as const, frac: exactE - Math.floor(exactE) },
+    { tier: 'skilled' as const, frac: exactS - Math.floor(exactS) },
+    { tier: 'unskilled' as const, frac: exactU - Math.floor(exactU) },
+  ].sort((a, b) => b.frac - a.frac);
+
+  for (const item of remainders) {
+    if (rem <= 0) break;
+    if (item.tier === 'unskilled' && u < poolU) {
+      u++;
+      rem--;
+    } else if (item.tier === 'skilled' && s < poolS) {
+      s++;
+      rem--;
+    } else if (item.tier === 'educated' && e < poolE) {
+      e++;
+      rem--;
+    }
+  }
+  return { unskilled: u, skilled: s, educated: e };
+}
+
+/**
+ * RI01: Tính cơ cấu bậc lao động cho đợt trao đổi `requestedBatch` SV từ các `NU01` liên kết:
+ * ưu tiên rút từ các ĐHQG Công lập được chọn tài trợ trước, phần thiếu rút theo tỷ lệ nhóm liên kết còn lại.
+ */
+function computeStudentExchangeBreakdown(
+  grid: TileData[][],
+  linked: LinkedUniversityInfo[],
+  prioritizedTargets: { x: number; z: number }[],
+  requestedBatch: number
+): LaborTierCounts {
+  const result: LaborTierCounts = { unskilled: 0, skilled: 0, educated: 0 };
+  let remaining = Math.max(0, Math.round(requestedBatch));
+  if (remaining <= 0) return result;
+
+  const prioritizedKeys = new Set<string>();
+  for (const target of prioritizedTargets) {
+    if (remaining <= 0) break;
+    const key = `${target.x},${target.z}`;
+    if (prioritizedKeys.has(key)) continue;
+    prioritizedKeys.add(key);
+
+    const uniTile = grid[target.z]?.[target.x];
+    const enrolled = uniTile?.universityEnrolledStudents;
+    if (!enrolled) continue;
+    const batch = drawProportionalLaborBatch(enrolled, remaining);
+    const taken = batch.unskilled + batch.skilled + batch.educated;
+    result.unskilled += batch.unskilled;
+    result.skilled += batch.skilled;
+    result.educated += batch.educated;
+    remaining -= taken;
+  }
+
+  if (remaining > 0) {
+    const restPool: LaborTierCounts = { unskilled: 0, skilled: 0, educated: 0 };
+    for (const u of linked) {
+      if (prioritizedKeys.has(`${u.x},${u.z}`)) continue;
+      const enrolled = grid[u.z]?.[u.x]?.universityEnrolledStudents;
+      if (!enrolled) continue;
+      restPool.unskilled += Math.max(0, Math.round(enrolled.unskilled ?? 0));
+      restPool.skilled += Math.max(0, Math.round(enrolled.skilled ?? 0));
+      restPool.educated += Math.max(0, Math.round(enrolled.educated ?? 0));
+    }
+    const restBatch = drawProportionalLaborBatch(restPool, remaining);
+    result.unskilled += restBatch.unskilled;
+    result.skilled += restBatch.skilled;
+    result.educated += restBatch.educated;
+  }
+
+  return result;
+}
+
+function addLaborBreakdowns(
+  base: LaborTierCounts | undefined,
+  delta: LaborTierCounts
+): LaborTierCounts {
+  return {
+    unskilled: Math.max(0, Math.round((base?.unskilled ?? 0) + delta.unskilled)),
+    skilled: Math.max(0, Math.round((base?.skilled ?? 0) + delta.skilled)),
+    educated: Math.max(0, Math.round((base?.educated ?? 0) + delta.educated)),
+  };
+}
+
 function syncNuRiGridMutation(
   state: CityGameState,
   nextGrid: TileData[][],
   banner?: string
 ): CityGameState {
+  // Dọn sạch riExchangeSentBreakdown & trợ giá mồ côi khi phá hủy hoặc ngắt liên kết RI01/NU01
+  sanitizeOrphanNuRiLinks(nextGrid);
   const regKey = `${state.activeRegion.rx},${state.activeRegion.rz}`;
   const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
   const rawMetrics = calculateMacroEconomy(
@@ -2324,12 +2281,7 @@ export function checkResearchInstituteDay25Shortages(
         selectedUnsubCount > 0 ? selectedUnsubCount : unsubPublic.length;
       const neededStudents = neededSlots * 200;
 
-      const totalLinkedStudents = Math.min(
-        3000,
-        linked.reduce((sum, u) => sum + u.enrolledStudents, 0)
-      );
-      const alreadySent = ri.riExchangeSentCountThisCycle ?? 0;
-      const availableStudents = Math.max(0, totalLinkedStudents - alreadySent);
+      const availableStudents = getAvailableExchangeStudentsForInstitute(ri, linked);
 
       if (availableStudents < neededStudents) {
         const riName =
@@ -2354,14 +2306,16 @@ export function checkResearchInstituteDay25Shortages(
 }
 
 /**
- * RI01: Ngày 30 trước khi quyết toán cuối tháng, tự động gia hạn trợ giá 100% Upkeep + R&D
- * cho các Viện Nghiên cứu bật Auto-Renew (200 SV/trường công lập).
+ * RI01: Tự động gia hạn trợ giá 100% Upkeep + R&D cho chu kỳ tháng mới
+ * đối với các Viện Nghiên cứu bật Auto-Renew (200 SV/trường công lập),
+ * đồng thời khấu trừ thực tế vào `riExchangeSentBreakdown`.
  */
 export function runResearchInstituteAutoRenewPass(
   grid: TileData[][],
   pci: number,
-  settledMonth: number,
-  settledYear: number
+  cycleMonth: number,
+  cycleYear: number,
+  policies?: MacroPolicies
 ): ResearchShortageAlert[] {
   const shortageAlerts: ResearchShortageAlert[] = [];
 
@@ -2381,12 +2335,8 @@ export function runResearchInstituteAutoRenewPass(
       const linked = findLinkedUniversitiesForInstitute(grid, ri.x, ri.z, pci);
       if (linked.length === 0) continue;
 
-      const totalLinkedStudents = Math.min(
-        3000,
-        linked.reduce((sum, u) => sum + u.enrolledStudents, 0)
-      );
       let alreadySent = ri.riExchangeSentCountThisCycle ?? 0;
-      let availableStudents = Math.max(0, totalLinkedStudents - alreadySent);
+      let availableStudents = getAvailableExchangeStudentsForInstitute(ri, linked);
       const riName =
         ri.displayName ||
         ri.customName ||
@@ -2421,10 +2371,24 @@ export function runResearchInstituteAutoRenewPass(
 
         if (toSubsidize.length > 0) {
           const consumed = toSubsidize.length * 200;
+          const batchBreakdown = computeStudentExchangeBreakdown(
+            grid,
+            linked,
+            toSubsidize,
+            consumed
+          );
           alreadySent += consumed;
           availableStudents = Math.max(0, availableStudents - consumed);
           ri.riExchangeSentCountThisCycle = alreadySent;
+          ri.riExchangeSentBreakdown = addLaborBreakdowns(
+            ri.riExchangeSentBreakdown,
+            batchBreakdown
+          );
           ri.riTechTransferActive = true;
+          if (policies) {
+            runJobPathfindingSystem(grid, policies);
+            allocateUniversityStudents(grid, policies);
+          }
         }
 
         const selectedUnsubCount = unsubPublic.filter((u) =>
@@ -2433,21 +2397,35 @@ export function runResearchInstituteAutoRenewPass(
         const desiredSlots =
           selectedUnsubCount > 0 ? selectedUnsubCount : unsubPublic.length;
         if (toSubsidize.length < desiredSlots) {
-          const message = `${riName}: Không đủ sinh viên Auto-Renew cuối tháng (chỉ tài trợ ${toSubsidize.length}/${desiredSlots} ĐHQG công lập).`;
+          const message = `${riName}: Không đủ sinh viên Auto-Renew chu kỳ mới (chỉ tài trợ ${toSubsidize.length}/${desiredSlots} ĐHQG công lập).`;
           ri.riShortageAlerts = [...(ri.riShortageAlerts ?? []), message].slice(-5);
           shortageAlerts.push({
-            id: `ri-shortage-d30-${ri.x}-${ri.z}-${settledYear}-${settledMonth}`,
+            id: `ri-shortage-d30-${ri.x}-${ri.z}-${cycleYear}-${cycleMonth}`,
             riX: ri.x,
             riZ: ri.z,
             riName,
             message,
-            month: settledMonth,
-            year: settledYear,
+            month: cycleMonth,
+            year: cycleYear,
           });
         }
       } else if (!ri.riTechTransferActive && availableStudents >= 200) {
+        const batchBreakdown = computeStudentExchangeBreakdown(
+          grid,
+          linked,
+          [],
+          200
+        );
         ri.riExchangeSentCountThisCycle = alreadySent + 200;
+        ri.riExchangeSentBreakdown = addLaborBreakdowns(
+          ri.riExchangeSentBreakdown,
+          batchBreakdown
+        );
         ri.riTechTransferActive = true;
+        if (policies) {
+          runJobPathfindingSystem(grid, policies);
+          allocateUniversityStudents(grid, policies);
+        }
       }
     }
   }
@@ -2676,6 +2654,7 @@ export function executeResearchStudentExchange(
   }
 
   const nextGrid = cloneGridForNuRi(state.grid);
+  runJobPathfindingSystem(nextGrid, state.policies);
   allocateUniversityStudents(nextGrid, state.policies);
 
   const pci = state.metrics?.pci ?? 70;
@@ -2689,12 +2668,8 @@ export function executeResearchStudentExchange(
   }
 
   const ri = nextGrid[riZ][riX];
-  const totalLinkedStudents = Math.min(
-    3000,
-    linked.reduce((sum, u) => sum + u.enrolledStudents, 0)
-  );
   const alreadySent = ri.riExchangeSentCountThisCycle ?? 0;
-  const availableStudents = Math.max(0, totalLinkedStudents - alreadySent);
+  const availableStudents = getAvailableExchangeStudentsForInstitute(ri, linked);
   const requestedBatch = Math.floor(studentCount / 200) * 200;
 
   if (availableStudents < requestedBatch) {
@@ -2725,8 +2700,9 @@ export function executeResearchStudentExchange(
       return b.upkeep - a.upkeep;
     });
 
+  const targetsToSubsidize = unsubPublic.slice(0, slots);
   const subsidizedNames: string[] = [];
-  for (const target of unsubPublic.slice(0, slots)) {
+  for (const target of targetsToSubsidize) {
     const t = nextGrid[target.z]?.[target.x];
     if (!t) continue;
     t.universitySubsidizedByResearch = true;
@@ -2735,6 +2711,18 @@ export function executeResearchStudentExchange(
     subsidizedNames.push(target.name);
   }
 
+  const batchBreakdown = computeStudentExchangeBreakdown(
+    nextGrid,
+    linked,
+    targetsToSubsidize.length > 0
+      ? targetsToSubsidize
+      : ri.riSelectedSubsidyCoords ?? [],
+    requestedBatch
+  );
+  ri.riExchangeSentBreakdown = addLaborBreakdowns(
+    ri.riExchangeSentBreakdown,
+    batchBreakdown
+  );
   ri.riExchangeSentCountThisCycle = alreadySent + requestedBatch;
   ri.riTechTransferActive = true;
 
@@ -2799,6 +2787,11 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
         : undefined,
       riSelectedSubsidyCoords: cell.riSelectedSubsidyCoords
         ? cell.riSelectedSubsidyCoords.map((c) => ({ ...c }))
+        : undefined,
+      riExchangeSentBreakdown: cell.riExchangeSentBreakdown
+        ? { ...cell.riExchangeSentBreakdown }
+        : cell.type === 'research_institute'
+        ? { unskilled: 0, skilled: 0, educated: 0 }
         : undefined,
       riShortageAlerts: cell.riShortageAlerts
         ? [...cell.riShortageAlerts]
@@ -2885,15 +2878,9 @@ export function stepSimulationDay(state: CityGameState): CityGameState {
   );
 
   const prevLevel = state.cityLevel ?? 1;
-  const tieredValves = evaluateTieredImmigrationValves({
-    grid: nextGrid,
-    policies: state.policies,
-    metrics: nextMetrics,
-  });
-  const immigrationValve = evaluateImmigrationValve(nextGrid, nextMetrics, state.policies);
-  nextMetrics.tieredImmigrationValves = tieredValves;
-  nextMetrics.immigrationReductionPercent = immigrationValve.reductionPercent;
-  nextMetrics.immigrationValveReason = immigrationValve.reason;
+  nextMetrics.tieredImmigrationValves = undefined;
+  nextMetrics.immigrationReductionPercent = 0;
+  nextMetrics.immigrationValveReason = undefined;
   const naturalNextLevel = computeCityLevel(
     nextMetrics.population,
     nextTreasuryAfterDailyFlood,
@@ -3076,6 +3063,11 @@ export function stepSimulationMonth(
         riSelectedSubsidyCoords: cell.riSelectedSubsidyCoords
           ? cell.riSelectedSubsidyCoords.map((c) => ({ ...c }))
           : undefined,
+        riExchangeSentBreakdown: cell.riExchangeSentBreakdown
+          ? { ...cell.riExchangeSentBreakdown }
+          : cell.type === 'research_institute'
+          ? { unskilled: 0, skilled: 0, educated: 0 }
+          : undefined,
         riShortageAlerts: cell.riShortageAlerts
           ? [...cell.riShortageAlerts]
           : undefined,
@@ -3138,15 +3130,11 @@ export function stepSimulationMonth(
     }
   }
 
-  // RI01: Cập nhật tuyển sinh ĐH và chạy Auto-Renew trước khi chốt sổ cuối tháng
+  // (a) Đồng bộ phân bổ lao động & sinh viên tháng cũ trước khi chốt sổ cuối tháng
+  // (giữ nguyên trạng thái universitySubsidizedByResearch đang hiệu lực để miễn 100% Upkeep tháng cũ)
+  sanitizeOrphanNuRiLinks(nextGrid);
   runJobPathfindingSystem(nextGrid, state.policies);
   allocateUniversityStudents(nextGrid, state.policies);
-  const autoRenewShortageAlerts = runResearchInstituteAutoRenewPass(
-    nextGrid,
-    state.metrics?.pci ?? 70,
-    settledMonth,
-    settledYear
-  );
 
   const tempRegionGrids = { ...workingBaseState.regionGrids, [regKey]: nextGrid };
 
@@ -3412,7 +3400,7 @@ export function stepSimulationMonth(
     }
   }
 
-  // RI01: Sau khi chốt sổ tháng cũ xong, đặt lại trạng thái tài trợ & R&D cho chu kỳ tháng mới (chỉ có hiệu lực 1 tháng)
+  // (b) Sau khi chốt sổ tháng cũ xong, đặt lại trạng thái tài trợ, R&D và hoàn trả toàn bộ SV trao đổi về quỹ lao động
   for (let z = 0; z < nextGrid.length; z++) {
     for (let x = 0; x < (nextGrid[z]?.length ?? 0); x++) {
       const t = nextGrid[z][x];
@@ -3423,9 +3411,21 @@ export function stepSimulationMonth(
       } else if (t.type === 'research_institute') {
         t.riTechTransferActive = false;
         t.riExchangeSentCountThisCycle = 0;
+        t.riExchangeSentBreakdown = { unskilled: 0, skilled: 0, educated: 0 };
       }
     }
   }
+
+  // (c) Cập nhật lại quỹ lao động & tuyển sinh ĐH sau khi hoàn trả SV, sau đó chạy Auto-Renew cho chu kỳ tháng mới
+  runJobPathfindingSystem(nextGrid, state.policies);
+  allocateUniversityStudents(nextGrid, state.policies);
+  const autoRenewShortageAlerts = runResearchInstituteAutoRenewPass(
+    nextGrid,
+    preMetrics.pci,
+    nextMonth,
+    nextYear,
+    state.policies
+  );
 
   const nextRegionGrids = { ...state.regionGrids, [regKey]: nextGrid };
   const prevLevel = state.cityLevel ?? 1;
@@ -3462,19 +3462,9 @@ export function stepSimulationMonth(
     state.devMode
   );
   nextMetrics.monthlyBankNet = roundedBankNet;
-  const monthTieredValves = evaluateTieredImmigrationValves({
-    grid: nextGrid,
-    policies: state.policies,
-    metrics: nextMetrics,
-  });
-  const monthValveSummary = evaluateImmigrationValve(
-    nextGrid,
-    nextMetrics,
-    state.policies
-  );
-  nextMetrics.tieredImmigrationValves = monthTieredValves;
-  nextMetrics.immigrationReductionPercent = monthValveSummary.reductionPercent;
-  nextMetrics.immigrationValveReason = monthValveSummary.reason;
+  nextMetrics.tieredImmigrationValves = undefined;
+  nextMetrics.immigrationReductionPercent = 0;
+  nextMetrics.immigrationValveReason = undefined;
 
   const naturalMonthCityLevel = computeCityLevel(
     nextMetrics.population,
@@ -4055,18 +4045,6 @@ export function generateCityAdvisorBriefing(
   const recommendations: AdvisorRecommendation[] = [];
 
   const laborSnapshot = getRegionLaborBalance(grid, policies);
-  const tieredValves = evaluateTieredImmigrationValves({ grid, policies, metrics });
-  const fmtStream = (v: ImmigrationTierValveDetail): string =>
-    v.status === 'open'
-      ? `${v.label}: Mở 100%`
-      : v.status === 'closed'
-      ? `${v.label}: Đóng (${v.reason.includes('hết chỗ') ? 'hết nhà' : 'thừa LĐ'})`
-      : `${v.label}: Giảm ${v.reductionPercent}%`;
-  diagnostics.push(
-    `Điều tiết nhập cư 3 tầng: ${fmtStream(tieredValves.unskilled)} · ${fmtStream(
-      tieredValves.skilled
-    )} · ${fmtStream(tieredValves.educated)}.`
-  );
   if (metrics.hasActivePublicAdmin) {
     diagnostics.push(
       `Thống kê nhân lực UBND (Chưa có việc): Phổ thông ${laborSnapshot.surplus.unskilled} · Trung cấp ${laborSnapshot.surplus.skilled} · Bằng cấp ${laborSnapshot.surplus.educated} người.`
@@ -4585,7 +4563,10 @@ export function generateCityAdvisorBriefing(
     financialSummary,
     topTaxContributor,
     heaviestUpkeepEntity,
-    diagnostics: diagnostics.slice(0, 5),
+    diagnostics:
+      diagnostics.length > 0
+        ? diagnostics.slice(0, 5)
+        : ['Các chỉ số vĩ mô đang ổn định, chưa phát hiện cảnh báo bất thường.'],
     problemBuildings,
     recommendations: gatedRecommendations,
   };

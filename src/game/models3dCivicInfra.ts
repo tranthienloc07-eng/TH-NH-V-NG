@@ -356,6 +356,27 @@ export function buildCivicInfraStructure(
       group.add(greenhouse);
     }
 
+    // Nhà màng vòm trắng (White arched greenhouse tunnel) đặc trưng nông nghiệp hiện đại
+    const archGh = new THREE.Mesh(
+      h.getCachedGeometry('agr_white_arch_gh', () => {
+        const g = new THREE.CylinderGeometry(
+          0.32 * s,
+          0.32 * s,
+          0.96 * s,
+          12,
+          1,
+          false,
+          0,
+          Math.PI
+        );
+        g.rotateZ(Math.PI / 2);
+        return g;
+      }),
+      sharedMaterialLibrary.getStandard(0xf1f5f9, 0.34, 0.15)
+    );
+    archGh.position.set(-1.12 * s, 0.1 * s, -1.06 * s);
+    group.add(archGh);
+
     h.addRoundedCanopyTree(group, 1.56 * s, -0.32 * s, s, 0.62, 0, 0.08 * s);
     return true;
   }
@@ -456,6 +477,17 @@ export function buildCivicInfraStructure(
       group.add(cap);
     }
 
+    // Gờ mái răng cưa lấy sáng (Sawtooth industrial roof profile)
+    const sawGeo = h.getCachedGeometry('ind_factory_sawtooth', () =>
+      new THREE.CylinderGeometry(0.18 * s, 0.18 * s, 1.88 * s, 3)
+    );
+    for (const sz of [-0.62 * s, -0.22 * s, 0.18 * s]) {
+      const tooth = new THREE.Mesh(sawGeo, roofMetalMat);
+      tooth.rotation.z = Math.PI / 2;
+      tooth.position.set(-0.42 * s, 1.52 * s, sz);
+      group.add(tooth);
+    }
+
     const pipeBridge = new THREE.Mesh(
       h.getCachedGeometry('ind_factory_pipe', () =>
         new THREE.BoxGeometry(0.68 * s, 0.1 * s, 0.14 * s)
@@ -464,6 +496,17 @@ export function buildCivicInfraStructure(
     );
     pipeBridge.position.set(0.92 * s, 1.24 * s, -0.62 * s);
     group.add(pipeBridge);
+
+    // Giàn ống dẫn công nghiệp song song nối 2 silo
+    const pipeCylGeo = h.getCachedGeometry('ind_factory_pipe_cyl', () =>
+      new THREE.CylinderGeometry(0.045 * s, 0.045 * s, 0.78 * s, 8)
+    );
+    for (const py of [0.95 * s, 1.15 * s]) {
+      const p = new THREE.Mesh(pipeCylGeo, gantryMat);
+      p.rotation.x = Math.PI / 2;
+      p.position.set(1.28 * s, py, -0.62 * s);
+      group.add(p);
+    }
 
     // 2 Ống khói công nghiệp cao vút có vạch cảnh báo đỏ/trắng + giữ nguyên contract smokeLocalPositions
     const stackOffsets = [-1.18 * s, -0.58 * s];
@@ -1879,6 +1922,28 @@ export function buildCivicInfraStructure(
     solar.position.set(0.68 * s, 1.82 * s, -0.05 * s);
     group.add(solar);
 
+    // Ăng-ten chảo radar quan trắc trên mái cánh phòng thí nghiệm
+    const radarMast = new THREE.Mesh(
+      h.getCachedGeometry('research_radar_mast', () =>
+        new THREE.CylinderGeometry(0.045 * s, 0.06 * s, 0.44 * s, 8)
+      ),
+      sharedMaterialLibrary.getStandard(0xcbd5e1, 0.25, 0.82)
+    );
+    radarMast.position.set(1.28 * s, 1.94 * s, -0.68 * s);
+    group.add(radarMast);
+
+    const radarDish = new THREE.Mesh(
+      h.getCachedGeometry('research_radar_dish', () =>
+        new THREE.SphereGeometry(0.3 * s, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.42)
+      ),
+      sharedMaterialLibrary.getStandard(0xf8fafc, 0.22, 0.78)
+    );
+    radarDish.rotation.x = Math.PI * 0.72;
+    radarDish.rotation.z = -0.35;
+    radarDish.position.set(1.28 * s, 2.2 * s, -0.68 * s);
+    radarDish.userData.isRoofAccessory = true;
+    group.add(radarDish);
+
     h.addRoundedCanopyTree(group, -1.42 * s, 1.38 * s, s, 0.66, 2, 0.1 * s);
     return true;
   }
@@ -1986,6 +2051,39 @@ export function buildCivicInfraStructure(
     );
     brassDome.position.set(0, 3.04 * s, -0.35 * s);
     group.add(brassDome);
+
+    // Mặt đồng hồ phát sáng ban đêm trên tháp ĐH Quốc Gia
+    const uniClock = new THREE.Mesh(
+      h.getCachedGeometry('uni_clock_face', () =>
+        new THREE.CylinderGeometry(0.24 * s, 0.24 * s, 0.06 * s, 14)
+      ),
+      sharedMaterialLibrary.getStandard(0xfef9c3, 0.2, 0.1, 0xffd166, 0.9)
+    );
+    uniClock.rotation.x = Math.PI / 2;
+    uniClock.position.set(0, 2.58 * s, 0.13 * s);
+    group.add(uniClock);
+
+    // Cổng chào tri thức phía trước sân trường
+    const gatePostGeo = h.getCachedGeometry('uni_gate_post', () =>
+      new THREE.BoxGeometry(0.14 * s, 0.68 * s, 0.14 * s)
+    );
+    for (const gx of [-0.52 * s, 0.52 * s]) {
+      const post = new THREE.Mesh(gatePostGeo, pillarMat);
+      post.position.set(gx, 0.44 * s, 1.56 * s);
+      group.add(post);
+    }
+    const gateBeam = new THREE.Mesh(
+      h.getCachedGeometry('uni_gate_beam', () =>
+        new THREE.BoxGeometry(1.36 * s, 0.15 * s, 0.2 * s)
+      ),
+      sharedMaterialLibrary.getStandard(
+        VIETNAMESE_URBAN_PALETTE.brassGold,
+        0.28,
+        0.72
+      )
+    );
+    gateBeam.position.set(0, 0.82 * s, 1.56 * s);
+    group.add(gateBeam);
 
     h.addRoundedCanopyTree(group, -1.46 * s, 1.44 * s, s, 0.65, 2, 0.1 * s);
     h.addRoundedCanopyTree(group, 1.46 * s, 1.44 * s, s, 0.65, 0, 0.1 * s);

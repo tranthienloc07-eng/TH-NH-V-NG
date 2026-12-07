@@ -9,6 +9,14 @@ export type HeatmapMode =
 
 export type SeasonType = 'dry' | 'monsoon' | 'high_tide';
 
+export type GraphicsQualityTier = 'low' | 'medium' | 'high';
+
+export interface AudioSettings {
+  muted: boolean;
+  sfxVolume: number;     // 0.0 - 1.0
+  ambientVolume: number; // 0.0 - 1.0
+}
+
 export type WealthLevel = 'low' | 'mid' | 'high';
 
 export type RoadJunctionType =
@@ -273,6 +281,7 @@ export interface TileData {
   riAutoRenew?: boolean;
   riTechTransferActive?: boolean;
   riExchangeSentCountThisCycle?: number;
+  riExchangeSentBreakdown?: LaborTierCounts;
   riShortageAlerts?: string[];
   subsidyNote?: string;
 }
@@ -339,6 +348,7 @@ export interface TileDetailedReport {
   riAutoRenew?: boolean;
   riTechTransferActive?: boolean;
   riExchangeSentCountThisCycle?: number;
+  riExchangeSentBreakdown?: LaborTierCounts;
   riShortageAlerts?: string[];
   totalLinkedStudents?: number;
   linkedUniversitiesCount?: number;
@@ -766,6 +776,7 @@ export interface CityGameState {
   researchShortageAlerts?: ResearchShortageAlert[]; // RI01: Cảnh báo thiếu sinh viên trao đổi ngày 25/30
   lastSavedAt?: string | null;              // Thời điểm Auto-Save gần nhất
   devMode?: DevModeConfig;                  // Dev Mode (ẩn trong Hướng dẫn chơi)
+  budgetInsufficientNonce?: number;         // SFX-AUDIO-2026.15: Nonce đồng bộ rung ngân sách & tiếng bíp thiếu tiền
 }
 
 export type AmbienceZoneType =

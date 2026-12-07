@@ -389,7 +389,35 @@ export function computeAgroClusterPools(grid: TileData[][]): {
 }
 
 /**
+ * RI01: Tổng hợp cơ cấu bậc lao động đang đi trao đổi sinh viên quốc tế
+ * từ tất cả các Viện Nghiên Cứu (research_institute) đang hoạt động (hoàn thiện, không ngập).
+ */
+export function getTotalExchangeSentLabor(grid: TileData[][]): LaborTierCounts {
+  const sent: LaborTierCounts = { unskilled: 0, skilled: 0, educated: 0 };
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const tile = grid[z][x];
+      if (
+        !tile ||
+        tile.type !== 'research_institute' ||
+        tile.constructionRemainingDays > 0 ||
+        tile.isFlooded
+      ) {
+        continue;
+      }
+      const bd = tile.riExchangeSentBreakdown;
+      if (!bd) continue;
+      sent.unskilled += Math.max(0, Math.round(bd.unskilled ?? 0));
+      sent.skilled += Math.max(0, Math.round(bd.skilled ?? 0));
+      sent.educated += Math.max(0, Math.round(bd.educated ?? 0));
+    }
+  }
+  return sent;
+}
+
+/**
  * MDP02-ECON: Nguồn đọc nhân lực & nhu cầu việc làm duy nhất (READ-ONLY, không ghi đè assignedWorkers).
+ * Đã khấu trừ trực tiếp nhân sự đang đi trao đổi quốc tế tại các Viện Nghiên Cứu (RI01).
  */
 export function getRegionLaborBalance(
   grid: TileData[][],
@@ -447,6 +475,12 @@ export function getRegionLaborBalance(
       }
     }
   }
+
+  // Khấu trừ nhân lực đang đi trao đổi quốc tế (kẹp >= 0 nếu phá dỡ nhà ở giữa tháng)
+  const exchangeSent = getTotalExchangeSentLabor(grid);
+  supply.unskilled = Math.max(0, supply.unskilled - exchangeSent.unskilled);
+  supply.skilled = Math.max(0, supply.skilled - exchangeSent.skilled);
+  supply.educated = Math.max(0, supply.educated - exchangeSent.educated);
 
   const surplus: LaborTierCounts = {
     unskilled: Math.max(0, supply.unskilled - filled.unskilled),
@@ -613,6 +647,7 @@ export function runJobPathfindingSystem(
   policies: MacroPolicies
 ): {
   totalSupply: LaborTierCounts;
+  rawPopulation: number;
   totalDemand: LaborTierCounts;
   totalEmployed: LaborTierCounts;
   staffShortageBuildings: number;
@@ -625,9 +660,9 @@ export function runJobPathfindingSystem(
   const transitLevel: TransitLevel =
     policies.transitLevel ?? (policies.subsidizeBusTransit ? 1 : 0);
 
-  let supplyUnskilled = 0;
-  let supplySkilled = 0;
-  let supplyEducated = 0;
+  let rawSupplyUnskilled = 0;
+  let rawSupplySkilled = 0;
+  let rawSupplyEducated = 0;
   const resPositions: { x: number; z: number }[] = [];
 
   for (let z = 0; z < grid.length; z++) {
@@ -642,14 +677,19 @@ export function runJobPathfindingSystem(
         if (tile.currentOccupants > 0) {
           resPositions.push({ x, z });
         }
-        supplyUnskilled += tile.occupantsByTier.unskilled;
-        supplySkilled += tile.occupantsByTier.skilled;
-        supplyEducated += Math.round(
+        rawSupplyUnskilled += tile.occupantsByTier.unskilled;
+        rawSupplySkilled += tile.occupantsByTier.skilled;
+        rawSupplyEducated += Math.round(
           tile.occupantsByTier.educated * brainDrainFactor
         );
       }
     }
   }
+
+  const exchangeSent = getTotalExchangeSentLabor(grid);
+  const supplyUnskilled = Math.max(0, rawSupplyUnskilled - exchangeSent.unskilled);
+  const supplySkilled = Math.max(0, rawSupplySkilled - exchangeSent.skilled);
+  const supplyEducated = Math.max(0, rawSupplyEducated - exchangeSent.educated);
 
   let remUnskilled = supplyUnskilled;
   let remSkilled = supplySkilled;
@@ -775,6 +815,7 @@ export function runJobPathfindingSystem(
       skilled: supplySkilled,
       educated: supplyEducated,
     },
+    rawPopulation: rawSupplyUnskilled + rawSupplySkilled + rawSupplyEducated,
     totalDemand: {
       unskilled: demandUnskilled,
       skilled: demandSkilled,
@@ -1073,9 +1114,97 @@ export function findLinkedUniversitiesForInstitute(
 }
 
 /**
- * NU01: Tuyển sinh viên từ nguồn lao động nhàn rỗi trong khu vực:
+ * RI01: Tính số sinh viên khả dụng thực tế cho đợt trao đổi tiếp theo mà KHÔNG trừ trùng 2 lần.
+ * Vì `riExchangeSentBreakdown` đã được khấu trừ khỏi `getRegionLaborBalance().surplus`
+ * trước khi `allocateUniversityStudents` chạy, `u.enrolledStudents` hiện tại đã phản ánh số SV còn lại.
+ */
+export function getAvailableExchangeStudentsForInstitute(
+  ri: TileData,
+  linked: LinkedUniversityInfo[]
+): number {
+  const totalLinkedStudents = Math.min(
+    3000,
+    linked.reduce((sum, u) => sum + u.enrolledStudents, 0)
+  );
+  const alreadySent = Math.max(0, ri.riExchangeSentCountThisCycle ?? 0);
+  const bd = ri.riExchangeSentBreakdown;
+  const accountedInBreakdown =
+    Math.max(0, Math.round(bd?.unskilled ?? 0)) +
+    Math.max(0, Math.round(bd?.skilled ?? 0)) +
+    Math.max(0, Math.round(bd?.educated ?? 0));
+  const legacyUnaccountedSent = Math.max(0, alreadySent - accountedInBreakdown);
+  const cycleCapRemaining = Math.max(0, 3000 - alreadySent);
+  return Math.max(
+    0,
+    Math.min(cycleCapRemaining, totalLinkedStudents - legacyUnaccountedSent)
+  );
+}
+
+/**
+ * RI01/NU01: Dọn sạch `riExchangeSentBreakdown` và trạng thái trợ giá mồ côi
+ * khi phá hủy, ngập úng hoặc ngắt liên kết Viện Nghiên Cứu / Đại Học Quốc Gia.
+ */
+export function sanitizeOrphanNuRiLinks(grid: TileData[][]): void {
+  const activeRiCoords: { x: number; z: number }[] = [];
+
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const t = grid[z][x];
+      if (!t) continue;
+      if (t.type !== 'research_institute') {
+        if (
+          t.riExchangeSentBreakdown ||
+          t.riExchangeSentCountThisCycle ||
+          t.riTechTransferActive
+        ) {
+          t.riExchangeSentBreakdown = undefined;
+          t.riExchangeSentCountThisCycle = undefined;
+          t.riTechTransferActive = undefined;
+        }
+        continue;
+      }
+
+      const linked = findLinkedUniversitiesForInstitute(grid, x, z);
+      if (t.constructionRemainingDays > 0 || t.isFlooded || linked.length === 0) {
+        t.riExchangeSentBreakdown = { unskilled: 0, skilled: 0, educated: 0 };
+        t.riExchangeSentCountThisCycle = 0;
+        t.riTechTransferActive = false;
+      } else {
+        activeRiCoords.push({ x, z });
+      }
+    }
+  }
+
+  for (let z = 0; z < grid.length; z++) {
+    for (let x = 0; x < (grid[z]?.length ?? 0); x++) {
+      const t = grid[z][x];
+      if (!t || t.type !== 'national_university') continue;
+      if (t.universityOwnershipMode === 'private') {
+        t.universitySubsidizedByResearch = false;
+        t.universitySubsidizedInstituteName = undefined;
+        t.subsidyNote = undefined;
+        continue;
+      }
+      if (t.universitySubsidizedByResearch) {
+        const hasNearbyActiveRi = activeRiCoords.some(
+          (ri) => Math.max(Math.abs(ri.x - x), Math.abs(ri.z - z)) <= 4
+        );
+        if (!hasNearbyActiveRi) {
+          t.universitySubsidizedByResearch = false;
+          t.universitySubsidizedInstituteName = undefined;
+          t.subsidyNote = undefined;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * NU01: Tuyển sinh viên từ nguồn lao động nhàn rỗi khả dụng trong khu vực:
  * - Công lập: tối đa 1.000 SV, thu hút ở cả 3 tầng (Phổ thông, Trung cấp, Bằng cấp)
  * - Tư nhân: tối đa 350 SV, chỉ thu hút Phổ thông và Trung cấp (không tuyển Bằng cấp)
+ * Lưu ý: `laborBalance.surplus` đã khấu trừ sẵn lượng SV đang đi trao đổi quốc tế (`riExchangeSentBreakdown`),
+ * tuyệt đối không trừ thêm `riExchangeSentCountThisCycle` lần thứ hai.
  * Bất biến: Sinh viên KHÔNG tính vào employedWorkers.
  */
 export function allocateUniversityStudents(
@@ -2168,6 +2297,9 @@ export function getTileDetailedReport(
     riAutoRenew: tile.riAutoRenew,
     riTechTransferActive: tile.riTechTransferActive,
     riExchangeSentCountThisCycle: tile.riExchangeSentCountThisCycle,
+    riExchangeSentBreakdown: tile.riExchangeSentBreakdown
+      ? { ...tile.riExchangeSentBreakdown }
+      : undefined,
     riShortageAlerts: tile.riShortageAlerts,
     totalLinkedStudents:
       tile.type === 'research_institute'
@@ -2465,6 +2597,10 @@ export function applyDevModeToMetrics(
           },
         ],
         availableActions: next.welfareBreakdown?.availableActions ?? [],
+      } as NonNullable<MacroMetrics['welfareBreakdown']> & {
+        infraScore: number;
+        utilityJobScore: number;
+        subsidyScore: number;
       },
     };
   }
@@ -2802,7 +2938,7 @@ export function calculateMacroEconomy(
   const unskilled = jobResult.totalSupply.unskilled;
   const skilled = jobResult.totalSupply.skilled;
   const educated = jobResult.totalSupply.educated;
-  const population = unskilled + skilled + educated;
+  const population = jobResult.rawPopulation;
 
   // An ninh Lương thực (`agr_farm`): mỗi nông trại nuôi 180 dân (Nông trường nâng cấp nuôi 306 dân)
   const foodCapacityPop = activeAgriFoodCapacity + (tradeBonuses?.foodBonusPop ?? 0);

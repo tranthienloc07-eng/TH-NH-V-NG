@@ -18,7 +18,7 @@ import {
   RegionMap9x9Modal,
 } from './components/OverlaysAndGuides';
 import { TopHudBar } from './components/TopHudBar';
-import { soundEngine } from './game/audio';
+import { soundEngine } from './game/soundEngine';
 import {
   addInterRegionTradeRoute,
   applyDevAddTreasury,
@@ -47,6 +47,7 @@ import {
   getBuildingFinancialPreview,
   getCreditLimitInfo,
   getPolicyUnlockRequirementLabel,
+  GRAPHICS_QUALITY_STORAGE_KEY,
   hasPlayerActuallyPlayed,
   isBuiltStructure,
   isInterRegionTradeUnlocked,
@@ -90,11 +91,13 @@ import {
   AdvisorProblemBuilding,
   AdvisorProblemCategory,
   AdvisorRecommendation,
+  AudioSettings,
   BuildingFinancialPreview,
   CityGameState,
   CityLevel,
   DevModeConfig,
   DifficultyLevel,
+  GraphicsQualityTier,
   LaborTierCounts,
   MacroPolicies,
   PlacementRiskEvaluation,
@@ -249,18 +252,46 @@ export default function App() {
   const [lastAutoAdvisorReportId, setLastAutoAdvisorReportId] = useState<
     string | null
   >(null);
-  const [isMuted, setIsMuted] = useState(false);
-  const [graphicQuality, setGraphicQuality] = useState<GraphicQuality>(() =>
-    detectTouchPointer() ? 'medium' : 'high'
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() =>
+    soundEngine.getAudioSettings()
   );
-  const [hasManualQualityOverride, setHasManualQualityOverride] =
-    useState(false);
+  const isMuted = audioSettings.muted;
+  const [graphicQuality, setGraphicQuality] = useState<GraphicQuality>(() => {
+    try {
+      const saved =
+        typeof window !== 'undefined'
+          ? window.localStorage.getItem(GRAPHICS_QUALITY_STORAGE_KEY)
+          : null;
+      if (saved === 'low' || saved === 'medium' || saved === 'high') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return detectTouchPointer() ? 'medium' : 'high';
+  });
+  const [hasManualQualityOverride, setHasManualQualityOverride] = useState(
+    () => {
+      try {
+        const saved =
+          typeof window !== 'undefined'
+            ? window.localStorage.getItem(GRAPHICS_QUALITY_STORAGE_KEY)
+            : null;
+        return saved === 'low' || saved === 'medium' || saved === 'high';
+      } catch {
+        return false;
+      }
+    }
+  );
   const [cameraPresetTrigger, setCameraPresetTrigger] = useState(0);
   const [pulseEventCount, setPulseEventCount] = useState(0);
   const [budgetToast, setBudgetToast] = useState<string | null>(null);
   const [budgetToastClosing, setBudgetToastClosing] = useState(false);
   const [isTreasuryShaking, setIsTreasuryShaking] = useState(false);
   const [isTreasuryFlashing, setIsTreasuryFlashing] = useState(false);
+  const prevShortageAlertCountRef = useRef(
+    gameState.researchShortageAlerts?.length ?? 0
+  );
 
   // UI-01 / MB-01c / MDP-01: Menu gọn trên Top HUD (tự đóng lẫn nhau, Esc hoặc chạm ra ngoài)
   const [macroPopoverOpen, setMacroPopoverOpen] = useState(false);
@@ -289,10 +320,33 @@ export default function App() {
     [hasManualQualityOverride]
   );
 
+  const handleSelectGraphicQuality = useCallback(
+    (nextTier: GraphicsQualityTier) => {
+      soundEngine.playClick();
+      setHasManualQualityOverride(true);
+      setGraphicQuality(nextTier);
+      try {
+        window.localStorage.setItem(GRAPHICS_QUALITY_STORAGE_KEY, nextTier);
+      } catch {
+        // Ignore storage write errors
+      }
+    },
+    []
+  );
+
   const handleToggleGraphicQuality = useCallback(() => {
     soundEngine.playClick();
     setHasManualQualityOverride(true);
-    setGraphicQuality((prev) => (prev === 'high' ? 'medium' : 'high'));
+    setGraphicQuality((prev) => {
+      const next: GraphicsQualityTier =
+        prev === 'high' ? 'medium' : prev === 'medium' ? 'low' : 'high';
+      try {
+        window.localStorage.setItem(GRAPHICS_QUALITY_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
   }, []);
 
   // Mỗi cuối tháng khi có Báo Cáo Quyết Toán mới, phát chuông ngân khố / cảnh báo thâm hụt (AU-01)
@@ -348,6 +402,18 @@ export default function App() {
     }
     prevUtilityLoadRef.current = currLoad;
   }, [gameState.mode, gameState.metrics.utilityLoadPercent]);
+
+  // [SFX-AUDIO-2026.15] Tín hiệu cảnh báo khi phát sinh thông báo thiếu hụt Viện Nghiên Cứu mới
+  useEffect(() => {
+    const currCount = gameState.researchShortageAlerts?.length ?? 0;
+    if (
+      gameState.mode === 'playing' &&
+      currCount > prevShortageAlertCountRef.current
+    ) {
+      soundEngine.playAlertSignal();
+    }
+    prevShortageAlertCountRef.current = currCount;
+  }, [gameState.mode, gameState.researchShortageAlerts]);
 
   const handleToggleAdvisorHud = useCallback(() => {
     soundEngine.playClick();
@@ -452,6 +518,7 @@ export default function App() {
   }, [gameState.autoRoadConnect]);
 
   const triggerBudgetInsufficientFeedback = useCallback(() => {
+    soundEngine.playBudgetInsufficient();
     suppressNextBannerToastRef.current = true;
     if (eventBannerTimerRef.current !== null) {
       window.clearTimeout(eventBannerTimerRef.current);
@@ -462,6 +529,10 @@ export default function App() {
     setBudgetToast('Ngân sách không đủ');
     setIsTreasuryShaking(false);
     setIsTreasuryFlashing(false);
+    setGameState((prev) => ({
+      ...prev,
+      budgetInsufficientNonce: (prev.budgetInsufficientNonce ?? 0) + 1,
+    }));
     window.requestAnimationFrame(() => {
       setIsTreasuryShaking(true);
       setIsTreasuryFlashing(true);
@@ -812,8 +883,18 @@ export default function App() {
   }, []);
 
   const handleToggleMute = useCallback(() => {
-    const nextMuted = soundEngine.toggleMute();
-    setIsMuted(nextMuted);
+    soundEngine.toggleMute();
+    setAudioSettings(soundEngine.getAudioSettings());
+  }, []);
+
+  const handleChangeSfxVolume = useCallback((volume: number) => {
+    const next = soundEngine.setSfxVolume(volume);
+    setAudioSettings(next);
+  }, []);
+
+  const handleChangeAmbientVolume = useCallback((volume: number) => {
+    const next = soundEngine.setAmbientVolume(volume);
+    setAudioSettings(next);
   }, []);
 
   const handleReleaseToolToFreePan = useCallback(() => {
@@ -864,7 +945,6 @@ export default function App() {
         if (activeTool !== 'inspect') {
           if (activeTool === 'sub_drainage') {
             if (prev.treasury - DRAINAGE_BUILD_COST < EMERGENCY_DRAINAGE_OVERDRAFT) {
-              soundEngine.playError();
               triggerBudgetInsufficientFeedback();
               return {
                 ...prev,
@@ -873,7 +953,6 @@ export default function App() {
               };
             }
           } else if (prev.treasury < 0) {
-            soundEngine.playError();
             triggerBudgetInsufficientFeedback();
             return {
               ...prev,
@@ -909,14 +988,16 @@ export default function App() {
           }
           return resolved;
         } else {
-          soundEngine.playError();
           if (
             res.message.includes('Ngân sách') ||
             (activeTool !== 'sub_drainage' && prev.treasury < 0)
           ) {
             triggerBudgetInsufficientFeedback();
-          } else if (res.nextState.lastEventBanner) {
-            showEventBanner(res.nextState.lastEventBanner);
+          } else {
+            soundEngine.playError();
+            if (res.nextState.lastEventBanner) {
+              showEventBanner(res.nextState.lastEventBanner);
+            }
           }
         }
         return res.nextState;
@@ -1052,18 +1133,20 @@ export default function App() {
       setGameState((prev) => {
         const res = upgradeTileInPlace(prev, x, z);
         if (res.success) {
-          soundEngine.playBuild();
+          soundEngine.playUpgrade();
           setPulseEventCount((c) => c + 1);
           clearBuildingFocus();
           const resolved = applyPlayerCrisisCheck(prev, res.nextState);
           const savedAt = saveGameStateToLocalStorage(resolved);
           return savedAt ? { ...resolved, lastSavedAt: savedAt } : resolved;
         }
-        soundEngine.playError();
         if (res.message.includes('Ngân sách') || prev.treasury < 0) {
           triggerBudgetInsufficientFeedback();
-        } else if (res.message) {
-          showEventBanner(res.message);
+        } else {
+          soundEngine.playError();
+          if (res.message) {
+            showEventBanner(res.message);
+          }
         }
         return res.nextState;
       });
@@ -1219,7 +1302,7 @@ export default function App() {
       if (isSliderPolicy) {
         soundEngine.playSliderTick();
       } else {
-        soundEngine.playClick();
+        soundEngine.playPolicyApprove();
       }
       setGameState((prev) => {
         const nextPolicies = { ...prev.policies, [key]: value };
@@ -2169,6 +2252,7 @@ export default function App() {
               advisorHudOpen={advisorHudOpen}
               graphicQuality={graphicQuality}
               isMuted={isMuted}
+              audioSettings={audioSettings}
               isTouchDevice={isTouchDevice || isCompactViewport}
               macroPopoverOpen={macroPopoverOpen}
               welfarePopoverOpen={welfarePopoverOpen}
@@ -2191,6 +2275,9 @@ export default function App() {
               onOpenSettlementModal={handleOpenSettlementModal}
               onToggleAdvisorHud={handleToggleAdvisorHud}
               onToggleGraphicQuality={handleToggleGraphicQuality}
+              onSelectGraphicQuality={handleSelectGraphicQuality}
+              onChangeSfxVolume={handleChangeSfxVolume}
+              onChangeAmbientVolume={handleChangeAmbientVolume}
               onOpenHowToPlay={() => setHowToPlayOpen(true)}
               onAdvanceDayManual={handleAdvanceDayManual}
               onAdvanceMonthManual={handleAdvanceMonthManual}

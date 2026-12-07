@@ -3,6 +3,7 @@ import {
   calculateLandClearanceCost,
   calculateMacroEconomy,
   calculateRegionalTradeSummary,
+  CITY_LEVEL_SPECS,
   detectGhostCollision,
   detectRoadProximitySnap,
   DRAINAGE_MONTHLY_UPKEEP,
@@ -18,6 +19,7 @@ import {
   PUBLIC_LAND_AUCTION_DURATION_DAYS,
   PUBLIC_LAND_MIN_HOLD_DAYS,
   SPONTANEOUS_SURCHARGE_TAX_PERCENT,
+  getAvailableExchangeStudentsForInstitute,
   getConnectedRoadUrbanFlagUpgradeCandidates,
   getCulvertCoveredTiles,
   getEffectiveRequiredWorkers,
@@ -45,6 +47,8 @@ import {
   AdvisorProblemCategory,
   AdvisorRecommendation,
   CityGameState,
+  CityLevel,
+  DevModeConfig,
   LaborTierCounts,
   LedgerEntry,
   MacroPolicies,
@@ -355,14 +359,10 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
           gameState.metrics.pci
         )
       : [];
-  const totalLinkedStudents = Math.min(
-    3000,
-    linkedUniversities.reduce((sum, u) => sum + u.enrolledStudents, 0)
-  );
-  const availableExchangeStudents = Math.max(
-    0,
-    totalLinkedStudents - (tile.riExchangeSentCountThisCycle ?? 0)
-  );
+  const availableExchangeStudents =
+    tile.type === 'research_institute'
+      ? getAvailableExchangeStudentsForInstitute(tile, linkedUniversities)
+      : 0;
   const uniEnrolled = tile.universityEnrolledStudents ?? {
     unskilled: 0,
     skilled: 0,
@@ -1617,18 +1617,77 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
  */
 export const HowToPlayModal: React.FC<{
   open: boolean;
+  gameState?: CityGameState;
   lastSavedAt?: string | null;
   onClearAutoSave?: () => void;
+  onDevUpdateConfig?: (patch: Partial<DevModeConfig>) => void;
+  onDevAddTreasury?: (amountBillion?: number) => void;
+  onDevSetCityLevel?: (targetLevel: CityLevel) => void;
+  onDevFullBoost?: () => void;
   onClose: () => void;
-}> = ({ open, lastSavedAt, onClearAutoSave, onClose }) => {
+}> = ({
+  open,
+  gameState,
+  lastSavedAt,
+  onClearAutoSave,
+  onDevUpdateConfig,
+  onDevAddTreasury,
+  onDevSetCityLevel,
+  onDevFullBoost,
+  onClose,
+}) => {
+  const [secretClicks, setSecretClicks] = useState(0);
+  const [devPanelUnlocked, setDevPanelUnlocked] = useState(false);
+  const [customCashInput, setCustomCashInput] = useState('5000');
+
+  useEffect(() => {
+    if (!open) {
+      setSecretClicks(0);
+    }
+  }, [open]);
+
   if (!open) return null;
+
+  const devMode = gameState?.devMode;
+  const devEnabled = Boolean(devMode?.enabled);
+  const devWelfare = Boolean(devMode?.enabled && devMode?.forceFullWelfare);
+  const devUtilities = Boolean(devMode?.enabled && devMode?.forceFullUtilities);
+  const hasDevHandlers = Boolean(
+    onDevUpdateConfig && onDevAddTreasury && onDevSetCityLevel && onDevFullBoost
+  );
+  const showDevPanel = hasDevHandlers && (devPanelUnlocked || devEnabled);
+  const currentLevel: CityLevel = gameState?.cityLevel ?? 1;
+
+  const handleSecretTriggerClick = () => {
+    if (!hasDevHandlers) return;
+    if (showDevPanel) {
+      setDevPanelUnlocked(false);
+      setSecretClicks(0);
+      return;
+    }
+    const next = secretClicks + 1;
+    if (next >= 5) {
+      setDevPanelUnlocked(true);
+      setSecretClicks(0);
+    } else {
+      setSecretClicks(next);
+    }
+  };
+
+  const handleCustomCashSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onDevAddTreasury) return;
+    const parsed = Number(customCashInput);
+    if (!Number.isFinite(parsed) || parsed === 0) return;
+    onDevAddTreasury(parsed);
+  };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Hướng dẫn cách chơi Thịnh Vượng"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#060c13]/85 p-4"
+      className="fixed inset-0 z-[1060] flex items-center justify-center bg-[#060c13]/85 p-3 sm:p-4 pointer-events-auto"
     >
       <div className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border border-amber-400/50 bg-[#0e1925] p-6 text-slate-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-700 pb-3 mb-4">
@@ -1758,6 +1817,226 @@ export const HowToPlayModal: React.FC<{
               • <strong className="text-sky-300">V / J / H / Space·P / R / Esc:</strong> Cống [V] · Concert [J] · Ẩn HUD [H] · Pause [Space/P] · Đóng/Thả [Esc]
             </div>
           </div>
+        </div>
+
+        {/* Hidden Dev Mode Panel — revealed after 5 clicks on subtle version footer or when already active */}
+        {showDevPanel && (
+          <section
+            data-testid="devmode-panel"
+            aria-label="Bảng tùy chỉnh Dev Mode"
+            className="mt-4 rounded-xl bg-[#161c2c] border border-amber-400/60 p-4 text-xs space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/80 pb-2.5">
+              <div>
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                  Dev Mode · Tùy Chỉnh Nhanh
+                </div>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Ngân sách hiện tại:{' '}
+                  <strong className="font-mono text-emerald-300">
+                    {gameState ? formatVnd(gameState.treasury, true) : '—'}
+                  </strong>
+                  {' · '}Cấp đô thị:{' '}
+                  <strong className="font-mono text-amber-200">Lv.{currentLevel}</strong>
+                  {' · '}An sinh:{' '}
+                  <strong className="font-mono text-cyan-200">
+                    {gameState ? `${Math.round(gameState.metrics.socialStability)}%` : '—'}
+                  </strong>
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {devEnabled && onDevUpdateConfig && (
+                  <button
+                    type="button"
+                    data-testid="devmode-disable-btn"
+                    onClick={() =>
+                      onDevUpdateConfig({
+                        enabled: false,
+                        forceFullWelfare: false,
+                        forceFullUtilities: false,
+                        pinnedCityLevel: null,
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-950/80 hover:bg-rose-900 border border-rose-500/60 text-rose-200 font-bold text-[11px] cursor-pointer"
+                  >
+                    Tắt Dev Mode
+                  </button>
+                )}
+                {!devEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setDevPanelUnlocked(false)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 font-semibold text-[11px] cursor-pointer"
+                  >
+                    Ẩn
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* One-click Full Boost */}
+            <button
+              type="button"
+              data-testid="devmode-full-boost-btn"
+              onClick={() => onDevFullBoost?.()}
+              className="w-full py-2.5 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs tracking-wide cursor-pointer transition-colors"
+            >
+              Kích Hoạt Toàn Bộ: Lên Level 5 · +5.000 Tỷ · 100% An Sinh &amp; Điện/Nước
+            </button>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* City Level Selector */}
+              <div className="rounded-lg bg-[#0f1724] border border-slate-700/80 p-3 space-y-2">
+                <div className="text-[11px] font-bold text-slate-200">
+                  Cấp Độ Đô Thị (City Level)
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {([1, 2, 3, 4, 5] as CityLevel[]).map((lvl) => {
+                    const active = currentLevel === lvl;
+                    const specTitle = CITY_LEVEL_SPECS[lvl]?.title ?? `Level ${lvl}`;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        data-testid={`devmode-level-${lvl}-btn`}
+                        aria-pressed={active}
+                        title={specTitle}
+                        onClick={() => onDevSetCityLevel?.(lvl)}
+                        className={`py-1.5 rounded-md font-mono font-extrabold text-xs border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-amber-400 text-slate-950 border-amber-300'
+                            : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-600'
+                        }`}
+                      >
+                        Lv.{lvl}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="text-[10px] text-slate-400 truncate">
+                  {CITY_LEVEL_SPECS[currentLevel]?.title ?? ''}
+                </div>
+              </div>
+
+              {/* Treasury Boost */}
+              <div className="rounded-lg bg-[#0f1724] border border-slate-700/80 p-3 space-y-2">
+                <div className="text-[11px] font-bold text-slate-200">
+                  Bơm Ngân Sách (Tỷ VNĐ)
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="devmode-add-5000b-btn"
+                    onClick={() => onDevAddTreasury?.(5000)}
+                    className="flex-1 py-1.5 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] cursor-pointer transition-colors"
+                  >
+                    +5.000 Tỷ
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="devmode-add-500b-btn"
+                    onClick={() => onDevAddTreasury?.(500)}
+                    className="py-1.5 px-2.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-600 text-emerald-300 font-bold text-[11px] cursor-pointer transition-colors"
+                  >
+                    +500 Tỷ
+                  </button>
+                </div>
+                <form onSubmit={handleCustomCashSubmit} className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    aria-label="Số tiền tùy chỉnh (Tỷ VNĐ)"
+                    value={customCashInput}
+                    onChange={(e) => setCustomCashInput(e.target.value)}
+                    step="100"
+                    className="w-full min-w-0 px-2 py-1 rounded-md bg-slate-900 border border-slate-600 text-slate-100 font-mono text-[11px] focus:outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="submit"
+                    className="shrink-0 px-2.5 py-1 rounded-md bg-slate-700 hover:bg-slate-600 text-slate-100 font-bold text-[11px] cursor-pointer"
+                  >
+                    Cộng
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            {/* 100% Welfare & Utilities toggles */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                data-testid="devmode-toggle-welfare"
+                aria-pressed={devWelfare}
+                onClick={() =>
+                  onDevUpdateConfig?.({
+                    enabled: true,
+                    forceFullWelfare: !devWelfare,
+                  })
+                }
+                className={`flex items-center justify-between px-3 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                  devWelfare
+                    ? 'bg-teal-900/60 border-teal-400 text-teal-100'
+                    : 'bg-[#0f1724] hover:bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+              >
+                <span className="font-bold text-[11px]">
+                  100% An Sinh &amp; Hạnh Phúc
+                </span>
+                <span
+                  className={`font-mono font-extrabold text-[10px] px-1.5 py-0.5 rounded ${
+                    devWelfare ? 'bg-teal-400 text-slate-950' : 'bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  {devWelfare ? 'BẬT' : 'TẮT'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="devmode-toggle-utilities"
+                aria-pressed={devUtilities}
+                onClick={() =>
+                  onDevUpdateConfig?.({
+                    enabled: true,
+                    forceFullUtilities: !devUtilities,
+                  })
+                }
+                className={`flex items-center justify-between px-3 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                  devUtilities
+                    ? 'bg-emerald-900/60 border-emerald-400 text-emerald-100'
+                    : 'bg-[#0f1724] hover:bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+              >
+                <span className="font-bold text-[11px]">
+                  100% Điện &amp; Nước Toàn Bản Đồ
+                </span>
+                <span
+                  className={`font-mono font-extrabold text-[10px] px-1.5 py-0.5 rounded ${
+                    devUtilities
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  {devUtilities ? 'BẬT' : 'TẮT'}
+                </span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Subtle footer version button — click 5 times to unlock hidden Dev Mode */}
+        <div className="mt-4 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500">
+          <span>Thịnh Vượng · Mô Phỏng Quản Trị Đô Thị Việt Nam</span>
+          <button
+            type="button"
+            data-testid="devmode-secret-trigger"
+            aria-label="Phiên bản 2026.12"
+            onClick={handleSecretTriggerClick}
+            className="font-mono text-slate-500 hover:text-slate-400 select-none cursor-default focus:outline-none focus-visible:underline"
+          >
+            {secretClicks >= 3 && !showDevPanel
+              ? `v2026.12 (${5 - secretClicks})`
+              : 'v2026.12'}
+          </button>
         </div>
       </div>
     </div>
@@ -2960,19 +3239,26 @@ export const CityAdvisorPanel: React.FC<CityAdvisorPanelProps> = ({
         )}
 
         {/* Chẩn đoán nhanh */}
-        <div className="space-y-1 pt-0.5">
-          <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400">
-            Chẩn Đoán Vĩ Mô ({advisorBriefing.diagnostics.length})
-          </div>
-          {advisorBriefing.diagnostics.map((diag, idx) => (
-            <div
-              key={idx}
-              className="text-[10px] leading-snug text-slate-200 bg-slate-900/60 rounded px-2 py-1 border-l-2 border-amber-400"
-            >
-              {diag}
+        {(() => {
+          const visibleDiagnostics = advisorBriefing.diagnostics.filter(
+            (diag) => !diag.startsWith('Điều tiết nhập cư 3 tầng:')
+          );
+          return (
+            <div className="space-y-1 pt-0.5">
+              <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400">
+                Chẩn Đoán Vĩ Mô ({visibleDiagnostics.length})
+              </div>
+              {visibleDiagnostics.map((diag, idx) => (
+                <div
+                  key={idx}
+                  className="text-[10px] leading-snug text-slate-200 bg-slate-900/60 rounded px-2 py-1 border-l-2 border-amber-400"
+                >
+                  {diag}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          );
+        })()}
 
         {/* Gợi ý hành động để người chơi quyết định */}
         <div className="space-y-1.5 pt-1">

@@ -9,6 +9,9 @@ import {
 } from './productionVisuals';
 import {
   addInterRegionTradeRoute,
+  applyDevAddTreasury,
+  applyDevFullBoost,
+  applyDevSetCityLevel,
   applyToolToTile,
   AUTOSAVE_STORAGE_KEY,
   BUILDING_SPECS,
@@ -68,6 +71,7 @@ import {
   TOOLS,
   triggerShowbizConcert,
   unreservePublicLand,
+  updateDevModeConfig,
   upgradeConnectedRoadsToFlagBoulevard,
   upgradeRoadToFlagBoulevard,
   upgradeTileInPlace,
@@ -116,6 +120,9 @@ import {
   dismissResearchShortageAlert,
   executeResearchStudentExchange,
   findLinkedUniversitiesForInstitute,
+  getAvailableExchangeStudentsForInstitute,
+  getRegionLaborBalance,
+  getTotalExchangeSentLabor,
   setUniversityTuitionMultiplier,
   switchUniversityOwnership,
   toggleResearchInstituteAutoRenew,
@@ -3819,7 +3826,7 @@ describe('[Batch 2 & 3 & 4] Bank Relief Grant (DeP-FN02), Collateral Guard (DeP-
 });
 
 describe('[SUP-FIX-LABOR-HUD-2026.06] FIX-06.1 to FIX-06.4 (Reports 01-06)', () => {
-  it('FIX-06.1 (Report 01): regulates Phổ thông / Trung cấp / Bằng cấp independently without cross-tier global choke', () => {
+  it('FIX-06.1 (Report 01 / SUP-LABOR-VALVE-RI-FIX-2026.13): keeps all 3 immigration tiers naturally open (100%) and omits 3-tier valve line from Advisor diagnostics', () => {
     let state = createInitialGameState(true, 'easy');
     state.treasury = 500;
     for (let x = 2; x <= 10; x++) {
@@ -3827,9 +3834,7 @@ describe('[SUP-FIX-LABOR-HUD-2026.06] FIX-06.1 to FIX-06.4 (Reports 01-06)', () 
       state.grid[5][x].constructionRemainingDays = 0;
     }
 
-    // Phổ thông: 100 demand, 96 employed (unemployment 4% < 8%) + open res_low -> MUST stay open (100%)
-    // Trung cấp: 10 demand, 15 idle (> 10% demand) -> MUST throttle/close independently
-    // Bằng cấp: 20 demand, 18 employed, 0 idle (0 <= 10%) -> MUST stay open (100%)
+    // Even when Trung cấp has heavy idle surplus (> 100% of demand), 3-tier immigration valve is removed
     state = applyToolToTile(state, 3, 4, 'res_low').nextState;
     state.grid[4][3].constructionRemainingDays = 0;
     state.grid[4][3].occupantsByTier = { unskilled: 5, skilled: 0, educated: 0 };
@@ -3837,34 +3842,35 @@ describe('[SUP-FIX-LABOR-HUD-2026.06] FIX-06.1 to FIX-06.4 (Reports 01-06)', () 
 
     state = applyToolToTile(state, 4, 4, 'res_mid').nextState;
     state.grid[4][4].constructionRemainingDays = 0;
-    state.grid[4][4].occupantsByTier = { unskilled: 48, skilled: 25, educated: 12 };
-    state.grid[4][4].currentOccupants = 85;
+    state.grid[4][4].occupantsByTier = { unskilled: 48, skilled: 55, educated: 12 };
+    state.grid[4][4].currentOccupants = 115;
 
     state = applyToolToTile(state, 5, 4, 'res_high').nextState;
     state.grid[4][5].constructionRemainingDays = 0;
-    state.grid[4][5].occupantsByTier = { unskilled: 0, skilled: 0, educated: 6 };
-    state.grid[4][5].currentOccupants = 6;
+    state.grid[4][5].occupantsByTier = { unskilled: 0, skilled: 80, educated: 6 };
+    state.grid[4][5].currentOccupants = 86;
 
-    // Workplace absorbing ~52 unskilled + 10 skilled + 18 educated -> unskilled idle ~1 (1.8% < 8%)
     state = applyToolToTile(state, 6, 4, 'ind_factory').nextState;
     state.grid[4][6].constructionRemainingDays = 0;
     state.grid[4][6].requiredWorkers = { unskilled: 37, skilled: 10, educated: 18 };
-    // effectiveReq.unskilled = Math.ceil(37 * 1.4) = 52
 
     state.metrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0);
     const valves = evaluateTieredImmigrationValves(state);
 
+    assert.equal(valves.overallReductionPercent, 0);
     assert.equal(valves.unskilled.status, 'open');
     assert.equal(valves.unskilled.reductionPercent, 0);
-    assert.ok(valves.skilled.reductionPercent > 0);
+    assert.equal(valves.unskilled.valveFactor, 1);
+    assert.equal(valves.skilled.status, 'open');
+    assert.equal(valves.skilled.reductionPercent, 0);
+    assert.equal(valves.skilled.valveFactor, 1);
     assert.equal(valves.educated.status, 'open');
     assert.equal(valves.educated.reductionPercent, 0);
+    assert.equal(valves.educated.valveFactor, 1);
 
     const briefing = generateCityAdvisorBriefing({ ...state, metrics: state.metrics });
     assert.ok(
-      briefing.diagnostics.some(
-        (d) => d.includes('Phổ thông') && d.includes('Trung cấp') && d.includes('Bằng cấp')
-      )
+      briefing.diagnostics.every((d) => !d.includes('Điều tiết nhập cư 3 tầng'))
     );
   });
 
@@ -4352,26 +4358,60 @@ describe('[SUP-FIX-LABOR-HUD-2026.06] FIX-06.1 to FIX-06.4 (Reports 01-06)', () 
     const dismissedState = dismissResearchShortageAlert(day25State, alertId);
     assert.equal(dismissedState.researchShortageAlerts?.length ?? 0, 0);
 
-    // Day 30 Auto-Renew test: reset subsidies & exchange count, verify Day 30 settlement sees 0 upkeep then resets next month
-    let monthEndState = {
-      ...afterExch,
+    // Day 30 month-end (a) settle -> (b) reset -> (c) allocate + Auto-Renew lifecycle
+    // Case A: riAutoRenew = false -> closing month settles with 0 upkeep for (11,5), new month resets cleanly
+    const manualMonthEndState = {
+      ...toggledAuto,
       day: 30,
-      grid: afterExch.grid.map((r) => r.map((c) => ({ ...c }))),
+      grid: toggledAuto.grid.map((r) =>
+        r.map((c) => ({
+          ...c,
+          riExchangeSentBreakdown: c.riExchangeSentBreakdown
+            ? { ...c.riExchangeSentBreakdown }
+            : undefined,
+        }))
+      ),
     };
-    monthEndState.grid[5][11].universitySubsidizedByResearch = false;
-    monthEndState.grid[5][9].universitySubsidizedByResearch = false;
-    monthEndState.grid[5][10].riTechTransferActive = false;
-    monthEndState.grid[5][10].riExchangeSentCountThisCycle = 0;
-
-    const settledMonthState = stepSimulationMonth(monthEndState);
-    const ledgerUni11 = settledMonthState.latestSettlementReport?.entityBreakdown.find(
+    const settledManual = stepSimulationMonth(manualMonthEndState);
+    const ledgerUni11Manual = settledManual.latestSettlementReport?.entityBreakdown.find(
       (e) => e.x === 11 && e.z === 5
     );
-    assert.equal(ledgerUni11?.maintenanceCost, 0);
-    // Post-settlement reset for the new month
-    assert.equal(settledMonthState.grid[5][11].universitySubsidizedByResearch, false);
-    assert.equal(settledMonthState.grid[5][10].riTechTransferActive, false);
-    assert.equal(settledMonthState.grid[5][10].riExchangeSentCountThisCycle, 0);
+    assert.equal(ledgerUni11Manual?.maintenanceCost, 0);
+    assert.equal(settledManual.grid[5][11].universitySubsidizedByResearch, false);
+    assert.equal(settledManual.grid[5][10].riTechTransferActive, false);
+    assert.equal(settledManual.grid[5][10].riExchangeSentCountThisCycle, 0);
+    assert.deepEqual(settledManual.grid[5][10].riExchangeSentBreakdown, {
+      unskilled: 0,
+      skilled: 0,
+      educated: 0,
+    });
+
+    // Case B: riAutoRenew = true -> closing month settles with 0 upkeep, then resets and auto-renews for NEW month
+    const autoMonthEndState = {
+      ...afterExch,
+      day: 30,
+      grid: afterExch.grid.map((r) =>
+        r.map((c) => ({
+          ...c,
+          riExchangeSentBreakdown: c.riExchangeSentBreakdown
+            ? { ...c.riExchangeSentBreakdown }
+            : undefined,
+        }))
+      ),
+    };
+    const settledAuto = stepSimulationMonth(autoMonthEndState);
+    const ledgerUni11Auto = settledAuto.latestSettlementReport?.entityBreakdown.find(
+      (e) => e.x === 11 && e.z === 5
+    );
+    assert.equal(ledgerUni11Auto?.maintenanceCost, 0);
+    assert.equal(settledAuto.grid[5][11].universitySubsidizedByResearch, true);
+    assert.equal(settledAuto.grid[5][10].riTechTransferActive, true);
+    assert.ok((settledAuto.grid[5][10].riExchangeSentCountThisCycle ?? 0) >= 200);
+    const bd = settledAuto.grid[5][10].riExchangeSentBreakdown!;
+    assert.equal(
+      bd.unskilled + bd.skilled + bd.educated,
+      settledAuto.grid[5][10].riExchangeSentCountThisCycle
+    );
   });
 });
 
@@ -4550,6 +4590,378 @@ describe('Immediate Crisis Evaluation & Clearing (evaluateCityCrisisStatus)', ()
     const clearedMidMonth = stepSimulationDay(resolvedShortageState);
     assert.equal(clearedMidMonth.isCrisis, false);
     assert.equal(clearedMidMonth.crisisType, undefined);
+  });
+});
+
+describe('[Dev Mode] Hidden Quick-Customize Actions & Simulation Overrides', () => {
+  it('adds +5000B to treasury & sharedTreasury, records ledger entry, and enables devMode', () => {
+    const base = createInitialGameState(true, 'hard');
+    const initialTreasury = base.treasury;
+    const ledgerCountBefore = base.globalLedger.length;
+
+    const boosted = applyDevAddTreasury(base, 5000);
+    assert.equal(boosted.devMode?.enabled, true);
+    assert.equal(Number((boosted.treasury - initialTreasury).toFixed(4)), 5000);
+    assert.equal(boosted.sharedTreasury, boosted.treasury);
+    assert.equal(boosted.globalLedger.length, ledgerCountBefore + 1);
+  });
+
+  it('sets City Level (Lv.1-Lv.5), pins lower level across stepSimulationDay, and supports Full Boost', () => {
+    let state = createInitialGameState(true, 'hard');
+    state = {
+      ...state,
+      isCrisis: true,
+      crisisType: 'welfare',
+      crisisTimer: 2,
+      crisisMonthsElapsed: 1,
+    };
+
+    // Full boost jumps to Lv.5, adds +5000B, pins 100% welfare & utilities, clears crisis immediately
+    const beforeBoostTreasury = state.treasury;
+    const boosted = applyDevFullBoost(state);
+    assert.equal(boosted.cityLevel, 5);
+    assert.equal(boosted.interRegionTradeUnlocked, true);
+    assert.equal(Number((boosted.treasury - beforeBoostTreasury).toFixed(4)), 5000);
+    assert.equal(boosted.metrics.socialStability, 100);
+    assert.equal(boosted.metrics.happiness, 100);
+    assert.equal(boosted.metrics.isUtilityOverloaded, false);
+    assert.equal(boosted.isCrisis, false);
+
+    // Pinning below natural level persists across daily tick
+    const pinnedLv2 = applyDevSetCityLevel(boosted, 2);
+    assert.equal(pinnedLv2.cityLevel, 2);
+    const afterDay = stepSimulationDay(pinnedLv2);
+    assert.equal(afterDay.cityLevel, 2);
+
+    // Heatmap helpers honor forceFullWelfare & forceFullUtilities overrides
+    const wf = evaluateTileWelfareScore(boosted.grid, 4, 4, true);
+    assert.equal(wf.score, 20);
+    assert.equal(wf.isSeverePolluted, false);
+    const ut = evaluateTileUtilitiesStatus(boosted.grid, 8, 1, 100, true);
+    assert.equal(ut.hasPower, true);
+    assert.equal(ut.hasWater, true);
+
+    // Utilities override bypasses power/water prerequisite when placing com_mall next to main road
+    let utilTest = createInitialGameState(true, 'easy');
+    utilTest.treasury = 5000;
+    utilTest.cityLevel = 5;
+    for (let x = 2; x <= 6; x++) {
+      utilTest = applyToolToTile(utilTest, x, 5, 'road_urban').nextState;
+      utilTest.grid[5][x].constructionRemainingDays = 0;
+    }
+    const blockedBefore = canPlaceToolAtTile(utilTest, 4, 4, 'com_mall');
+    assert.equal(blockedBefore.allowed, false);
+    const withDevUtil = updateDevModeConfig(utilTest, {
+      enabled: true,
+      forceFullUtilities: true,
+    });
+    const allowedWithDev = canPlaceToolAtTile(withDevUtil, 4, 4, 'com_mall');
+    assert.equal(allowedWithDev.allowed, true);
+
+    // Disabling Dev Mode returns to normal simulation metrics
+    const disabled = updateDevModeConfig(boosted, { enabled: false });
+    assert.equal(disabled.devMode?.enabled, false);
+    assert.equal(disabled.devMode?.forceFullWelfare, false);
+    assert.equal(disabled.devMode?.forceFullUtilities, false);
+    assert.ok(disabled.metrics.socialStability <= 100);
+  });
+});
+
+describe('[SUP-LABOR-VALVE-RI-FIX-2026.13] Natural 3-tier immigration & RI01-NU01 exchange labor deduction', () => {
+  it('68. Natural immigration stays 100% open with zero workplaces and fills exact 15 / 120 / 200 housing caps', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 5000;
+    state.cityLevel = 5;
+    for (let x = 2; x <= 8; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+
+    // Place all 3 residential tiers with ZERO commercial/industrial workplaces
+    state = applyToolToTile(state, 3, 4, 'res_low').nextState;
+    state = applyToolToTile(state, 4, 4, 'res_mid').nextState;
+    state = applyToolToTile(state, 5, 4, 'res_high').nextState;
+    state.grid[4][3].constructionRemainingDays = 0;
+    state.grid[4][4].constructionRemainingDays = 0;
+    state.grid[4][5].constructionRemainingDays = 0;
+    // Start empty to prove immigration fills from 0 despite 100% unemployment
+    state.grid[4][3].occupantsByTier = { unskilled: 0, skilled: 0, educated: 0 };
+    state.grid[4][3].currentOccupants = 0;
+    state.grid[4][4].occupantsByTier = { unskilled: 0, skilled: 0, educated: 0 };
+    state.grid[4][4].currentOccupants = 0;
+    state.grid[4][5].occupantsByTier = { unskilled: 0, skilled: 0, educated: 0 };
+    state.grid[4][5].currentOccupants = 0;
+
+    for (let day = 0; day < 80; day++) {
+      const m = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0);
+      runImmigrationSystemStep(state.grid, state.policies, m.happiness, m);
+    }
+
+    const low = state.grid[4][3];
+    const mid = state.grid[4][4];
+    const high = state.grid[4][5];
+    assert.equal(low.currentOccupants, 15);
+    assert.deepEqual(low.occupantsByTier, RESIDENTIAL_TIER_COMPOSITION.res_low);
+    assert.equal(mid.currentOccupants, 120);
+    assert.deepEqual(mid.occupantsByTier, RESIDENTIAL_TIER_COMPOSITION.res_mid);
+    assert.equal(high.currentOccupants, 200);
+    assert.deepEqual(high.occupantsByTier, RESIDENTIAL_TIER_COMPOSITION.res_high);
+
+    const valves = evaluateTieredImmigrationValves(state);
+    assert.equal(valves.unskilled.status, 'open');
+    assert.equal(valves.skilled.status, 'open');
+    assert.equal(valves.educated.status, 'open');
+    assert.equal(valves.overallReductionPercent, 0);
+    assert.equal(valves.summaryLabel.includes('Đóng'), false);
+
+    // Extra ticks must NEVER overflow 15 / 120 / 200 caps
+    const mFull = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0);
+    runImmigrationSystemStep(state.grid, state.policies, mFull.happiness, mFull);
+    assert.equal(state.grid[4][3].currentOccupants, 15);
+    assert.equal(state.grid[4][4].currentOccupants, 120);
+    assert.equal(state.grid[4][5].currentOccupants, 200);
+  });
+
+  it('69. RI01-NU01 real scenario: 910 idle educated -> send 200 SV -> idle drops to 710 without double-deduction, unhireable by workplaces, clamps >= 0, restores on rollover, and cleans up on clearance', () => {
+    let state = createInitialGameState(true, 'easy');
+    state.treasury = 10000;
+    state.cityLevel = 5;
+    state.devMode = {
+      enabled: true,
+      forceFullWelfare: true,
+      forceFullUtilities: true,
+    };
+
+    // Build road strip at z=5
+    for (let x = 1; x <= 14; x++) {
+      state = applyToolToTile(state, x, 5, 'road_urban').nextState;
+      state.grid[5][x].constructionRemainingDays = 0;
+    }
+
+    // Build 12 res_high tiles (total educated = 12 * 110 = 1320, skilled = 12 * 90 = 1080) at exact full capacity
+    const housingCoords: Array<[number, number]> = [
+      [1, 4], [2, 4], [3, 4], [4, 4], [5, 4], [6, 4], [7, 4], [8, 4],
+      [1, 6], [2, 6], [6, 6], [7, 6],
+    ];
+    for (const [hx, hz] of housingCoords) {
+      state = applyToolToTile(state, hx, hz, 'res_high').nextState;
+      const t = state.grid[hz][hx];
+      t.constructionRemainingDays = 0;
+      t.occupantsByTier = { unskilled: 0, skilled: 90, educated: 110 };
+      t.currentOccupants = 200;
+    }
+    const totalRawEdu = housingCoords.length * 110;
+    const totalRawSkl = housingCoords.length * 90;
+
+    // Place NU01 (defaults to public) at (10,4) and RI01 at (11,4) adjacent to each other & road z=5
+    state = applyToolToTile(state, 10, 4, 'national_university').nextState;
+    state = applyToolToTile(state, 11, 4, 'research_institute').nextState;
+    state.grid[4][10].constructionRemainingDays = 0;
+    state.grid[4][11].constructionRemainingDays = 0;
+    state.grid[4][11].riAutoRenew = false;
+
+    const effUni = getEffectiveRequiredWorkers(state.grid[4][10].requiredWorkers);
+    const effRi = getEffectiveRequiredWorkers(state.grid[4][11].requiredWorkers);
+    const baseReqEdu = effUni.educated + effRi.educated;
+    const baseReqSkl = effUni.skilled + effRi.skilled;
+
+    // Place one anchor workplace at (3,6) absorbing all remaining skilled and enough educated
+    // so idle = { unskilled: 0, skilled: 0, educated: 910 }
+    state = applyToolToTile(state, 3, 6, 'com_office').nextState;
+    state.grid[6][3].constructionRemainingDays = 0;
+    state.grid[6][3].requiredWorkers = {
+      unskilled: 0,
+      skilled: Math.max(0, totalRawSkl - baseReqSkl),
+      educated: Math.max(0, totalRawEdu - 910 - baseReqEdu),
+    };
+
+    // Recompute economy & enroll NU01 students
+    runJobPathfindingSystem(state.grid, state.policies);
+    allocateUniversityStudents(state.grid, state.policies);
+    state.metrics = calculateMacroEconomy(state.grid, state.policies, state.season, 0, state.treasury, 0);
+
+    const balBefore = getRegionLaborBalance(state.grid, state.policies);
+    assert.equal(balBefore.surplus.unskilled, 0);
+    assert.equal(balBefore.surplus.skilled, 0);
+    assert.equal(balBefore.surplus.educated, 910);
+    assert.equal(state.metrics.labor.educated - state.metrics.labor.employedEducated, 910);
+    assert.deepEqual(state.grid[4][10].universityEnrolledStudents, {
+      unskilled: 0,
+      skilled: 0,
+      educated: 910,
+    });
+
+    // RI01 sends 200 SV
+    const exch = executeResearchStudentExchange(state, 11, 4, 200);
+    assert.equal(exch.success, true, exch.message);
+    const afterExch = exch.nextState;
+
+    // 1. NU01 subsidized -> upkeep = 0
+    assert.equal(afterExch.grid[4][10].universitySubsidizedByResearch, true);
+    const uniReport = getTileDetailedReport(
+      afterExch.grid,
+      afterExch.grid[4][10],
+      afterExch.policies,
+      afterExch.metrics
+    );
+    assert.equal(uniReport.maintenanceCost, 0);
+
+    // 2. Breakdown recorded accurately on RI01 & aggregated by helper
+    assert.deepEqual(afterExch.grid[4][11].riExchangeSentBreakdown, {
+      unskilled: 0,
+      skilled: 0,
+      educated: 200,
+    });
+    assert.deepEqual(getTotalExchangeSentLabor(afterExch.grid), {
+      unskilled: 0,
+      skilled: 0,
+      educated: 200,
+    });
+
+    // 3. Idle educated drops EXACTLY from 910 -> 710 (both region balance and HUD macro metrics)
+    const balAfter = getRegionLaborBalance(afterExch.grid, afterExch.policies);
+    assert.equal(balAfter.surplus.educated, 710);
+    assert.equal(afterExch.metrics.labor.educated - afterExch.metrics.labor.employedEducated, 710);
+
+    // 4. NO double-deduction in NU01 enrollment or RI01 available exchange pool
+    assert.deepEqual(afterExch.grid[4][10].universityEnrolledStudents, {
+      unskilled: 0,
+      skilled: 0,
+      educated: 710,
+    });
+    const linkedAfter = findLinkedUniversitiesForInstitute(afterExch.grid, 11, 4);
+    assert.equal(getAvailableExchangeStudentsForInstitute(afterExch.grid[4][11], linkedAfter), 710);
+
+    // 5. Adding a new workplace requesting 800 educated (total city demand 410 + 800 = 1210 <= 1320 raw)
+    // can only fill 1120 total city-wide (= totalRawEdu - 200), leaving a 90-worker deficit (cannot re-hire the 200 abroad)
+    const hireGrid = afterExch.grid.map((r) =>
+      r.map((c) => ({
+        ...c,
+        requiredWorkers: { ...c.requiredWorkers },
+        assignedWorkers: { ...c.assignedWorkers },
+        occupantsByTier: { ...c.occupantsByTier },
+        riExchangeSentBreakdown: c.riExchangeSentBreakdown
+          ? { ...c.riExchangeSentBreakdown }
+          : undefined,
+      }))
+    );
+    const hireState = applyToolToTile({ ...afterExch, grid: hireGrid }, 5, 6, 'com_office').nextState;
+    hireState.grid[6][5].constructionRemainingDays = 0;
+    hireState.grid[6][5].requiredWorkers = { unskilled: 0, skilled: 0, educated: 800 };
+    const hireJobs = runJobPathfindingSystem(hireState.grid, hireState.policies);
+    const totalAssignedEdu = hireState.grid
+      .flat()
+      .reduce((acc, c) => acc + (c.assignedWorkers?.educated ?? 0), 0);
+    assert.equal(hireJobs.totalSupply.educated, totalRawEdu - 200);
+    assert.equal(totalAssignedEdu, totalRawEdu - 200);
+    const hireBal = getRegionLaborBalance(hireState.grid, hireState.policies);
+    assert.equal(hireBal.surplus.educated, 0);
+    assert.equal(hireBal.deficit.educated, 90);
+
+    // 6. Clamping guard: demolishing housing so raw educated < 200 never produces negative supply/surplus
+    const clampGrid = afterExch.grid.map((r) =>
+      r.map((c) => ({
+        ...c,
+        requiredWorkers: { ...c.requiredWorkers },
+        assignedWorkers: { ...c.assignedWorkers },
+        occupantsByTier: { ...c.occupantsByTier },
+        riExchangeSentBreakdown: c.riExchangeSentBreakdown
+          ? { ...c.riExchangeSentBreakdown }
+          : undefined,
+      }))
+    );
+    for (const [hx, hz] of housingCoords.slice(0, 11)) {
+      clampGrid[hz][hx].occupantsByTier = { unskilled: 0, skilled: 0, educated: 0 };
+      clampGrid[hz][hx].currentOccupants = 0;
+    }
+    const clampedBal = getRegionLaborBalance(clampGrid, afterExch.policies);
+    assert.equal(clampedBal.supply.educated, 0);
+    assert.equal(clampedBal.surplus.educated, 0);
+    const clampedJobs = runJobPathfindingSystem(clampGrid, afterExch.policies);
+    assert.equal(clampedJobs.totalSupply.educated, 0);
+
+    // 7. Month rollover with riAutoRenew = false: settles NU01 upkeep = 0, then restores idle educated to 910
+    const rolloverManual = stepSimulationMonth({ ...afterExch, day: 30 });
+    const uniLedgerManual = rolloverManual.latestSettlementReport?.entityBreakdown.find(
+      (e) => e.x === 10 && e.z === 4
+    );
+    assert.equal(uniLedgerManual?.maintenanceCost, 0);
+    assert.equal(rolloverManual.grid[4][10].universitySubsidizedByResearch, false);
+    assert.equal(rolloverManual.grid[4][11].riExchangeSentCountThisCycle, 0);
+    assert.deepEqual(rolloverManual.grid[4][11].riExchangeSentBreakdown, {
+      unskilled: 0,
+      skilled: 0,
+      educated: 0,
+    });
+    assert.equal(getRegionLaborBalance(rolloverManual.grid, rolloverManual.policies).surplus.educated, 910);
+    assert.equal(
+      rolloverManual.metrics.labor.educated - rolloverManual.metrics.labor.employedEducated,
+      910
+    );
+
+    // 8. Month rollover with riAutoRenew = true: re-deducts 200 SV for the new month
+    const withAutoOn = toggleResearchInstituteAutoRenew(afterExch, 11, 4);
+    assert.equal(withAutoOn.grid[4][11].riAutoRenew, true);
+    const rolloverAuto = stepSimulationMonth({ ...withAutoOn, day: 30 });
+    assert.equal(rolloverAuto.grid[4][10].universitySubsidizedByResearch, true);
+    assert.equal(rolloverAuto.grid[4][11].riExchangeSentCountThisCycle, 200);
+    assert.deepEqual(rolloverAuto.grid[4][11].riExchangeSentBreakdown, {
+      unskilled: 0,
+      skilled: 0,
+      educated: 200,
+    });
+    assert.equal(getRegionLaborBalance(rolloverAuto.grid, rolloverAuto.policies).surplus.educated, 710);
+
+    // 8b. Auto-Renew shortage alert when < 200 students available at rollover
+    const shortAutoState = {
+      ...withAutoOn,
+      day: 30,
+      researchShortageAlerts: [],
+      grid: withAutoOn.grid.map((r) =>
+        r.map((c) => ({
+          ...c,
+          occupantsByTier: { ...c.occupantsByTier },
+          requiredWorkers: { ...c.requiredWorkers },
+          assignedWorkers: { ...c.assignedWorkers },
+          riExchangeSentBreakdown: c.riExchangeSentBreakdown
+            ? { ...c.riExchangeSentBreakdown }
+            : undefined,
+        }))
+      ),
+    };
+    shortAutoState.grid[6][3].requiredWorkers.educated += 810;
+    const rolloverShort = stepSimulationMonth(shortAutoState);
+    assert.equal(rolloverShort.grid[4][10].universitySubsidizedByResearch, false);
+    assert.equal(rolloverShort.grid[4][11].riExchangeSentCountThisCycle, 0);
+    assert.ok((rolloverShort.researchShortageAlerts?.length ?? 0) >= 1);
+
+    // 9. Demolishing RI01 via act_clearance immediately clears breakdown, orphan subsidy, and restores idle educated
+    const riReqEdu = afterExch.grid[4][11].requiredWorkers?.educated ?? 0;
+    const clearedRi = applyToolToTile(afterExch, 11, 4, 'act_clearance').nextState;
+    assert.deepEqual(getTotalExchangeSentLabor(clearedRi.grid), {
+      unskilled: 0,
+      skilled: 0,
+      educated: 0,
+    });
+    assert.equal(clearedRi.grid[4][10].universitySubsidizedByResearch, false);
+    assert.equal(
+      getRegionLaborBalance(clearedRi.grid, clearedRi.policies).surplus.educated,
+      910 + riReqEdu
+    );
+
+    // 10. Demolishing the sole linked NU01 also clears orphan RI01 breakdown
+    const uniReqEdu = afterExch.grid[4][10].requiredWorkers?.educated ?? 0;
+    const clearedUni = applyToolToTile(afterExch, 10, 4, 'act_clearance').nextState;
+    assert.deepEqual(clearedUni.grid[4][11].riExchangeSentBreakdown, {
+      unskilled: 0,
+      skilled: 0,
+      educated: 0,
+    });
+    assert.equal(clearedUni.grid[4][11].riExchangeSentCountThisCycle, 0);
+    assert.equal(
+      getRegionLaborBalance(clearedUni.grid, clearedUni.policies).surplus.educated,
+      910 + uniReqEdu
+    );
   });
 });
 

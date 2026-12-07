@@ -13,6 +13,11 @@ import {
   buildUrbanResComStructure,
 } from './models3dUrban';
 import { buildCivicInfraStructure } from './models3dCivicInfra';
+import {
+  classifyRoadTopology,
+  MONSOON_ROAD_ROUGHNESS_RATIO,
+  ROAD_CURB_ELEVATION_UNITS,
+} from './constants';
 
 export const TILE_WORLD_SIZE = 3.2;
 
@@ -428,13 +433,20 @@ export function getConnectedRoadTexture(
     if (e) drawWestEastMarkings(ctx, 256 - margin, 256, isHighway);
 
     if (connCount >= 3) {
+      // Vạch sơn trắng qua đường cho người đi bộ tại nút giao (T-junction & 4-way crossroad)
       ctx.fillStyle = '#f8fafc';
       for (let pos = margin + 10; pos < 256 - margin - 10; pos += 16) {
-        if (n) ctx.fillRect(pos, margin + 3, 8, 16);
-        if (s) ctx.fillRect(pos, 256 - margin - 19, 8, 16);
-        if (w) ctx.fillRect(margin + 3, pos, 16, 8);
-        if (e) ctx.fillRect(256 - margin - 19, pos, 16, 8);
+        if (n) ctx.fillRect(pos, margin + 3, 9, 17);
+        if (s) ctx.fillRect(pos, 256 - margin - 20, 9, 17);
+        if (w) ctx.fillRect(margin + 3, pos, 17, 9);
+        if (e) ctx.fillRect(256 - margin - 20, pos, 17, 9);
       }
+      // Vạch dừng xe (stop line) màu trắng sắc nét trước vạch qua đường
+      ctx.fillStyle = '#ffffff';
+      if (n) ctx.fillRect(margin + 6, Math.max(2, margin - 6), 128 - margin - 10, 4);
+      if (s) ctx.fillRect(132, Math.min(250, 256 - margin + 2), 128 - margin - 10, 4);
+      if (w) ctx.fillRect(Math.max(2, margin - 6), 132, 4, 128 - margin - 10);
+      if (e) ctx.fillRect(Math.min(250, 256 - margin + 2), margin + 6, 4, 128 - margin - 10);
     }
   }
 
@@ -582,6 +594,29 @@ function getStreetlightBulbMat(): THREE.MeshStandardMaterial {
 }
 
 const roadMatCache = new Map<string, THREE.MeshStandardMaterial>();
+let currentRoadWetness = 0;
+
+/**
+ * [VIS-3D-2026.12] Cập nhật độ ướt mặt đường nhựa trong Mùa Mưa Bão:
+ * Khi wetness = 1.0, hạ roughness mặt đường xuống đúng 40% giá trị khô để tạo phản chiếu ánh đèn & bầu trời.
+ */
+export function updateRoadWeatherWetness(wetness: number): void {
+  const w = Math.max(0, Math.min(1, wetness));
+  currentRoadWetness = w;
+  const roughMult = 1 - (1 - MONSOON_ROAD_ROUGHNESS_RATIO) * w;
+  for (const mat of roadMatCache.values()) {
+    const baseRough = (mat.userData.baseRoughness as number | undefined) ?? 0.75;
+    const baseMetal = (mat.userData.baseMetalness as number | undefined) ?? 0.1;
+    mat.roughness = Number((baseRough * roughMult).toFixed(3));
+    mat.metalness = Number(Math.min(0.62, baseMetal + w * 0.26).toFixed(3));
+    mat.envMapIntensity = Number((1.0 + w * 0.95).toFixed(2));
+  }
+}
+
+export function getCurrentRoadWeatherWetness(): number {
+  return currentRoadWetness;
+}
+
 function getRoadSurfaceMat(
   conn: RoadConnections,
   isHighway: boolean,
@@ -600,15 +635,24 @@ function getRoadSurfaceMat(
   }${e ? 1 : 0}`;
   let m = roadMatCache.get(key);
   if (!m) {
+    const baseRoughness = isHighway ? 0.65 : 0.75;
+    const baseMetalness = isHighway ? 0.16 : 0.1;
+    const roughMult =
+      1 - (1 - MONSOON_ROAD_ROUGHNESS_RATIO) * currentRoadWetness;
     m = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: getConnectedRoadTexture(conn, isHighway, maxAnisotropy),
       bumpMap: getAsphaltBumpTexture(maxAnisotropy),
       bumpScale: 0.028,
-      roughness: isHighway ? 0.65 : 0.75,
-      metalness: isHighway ? 0.16 : 0.1,
+      roughness: Number((baseRoughness * roughMult).toFixed(3)),
+      metalness: Number(
+        Math.min(0.62, baseMetalness + currentRoadWetness * 0.26).toFixed(3)
+      ),
+      envMapIntensity: Number((1.0 + currentRoadWetness * 0.95).toFixed(2)),
     });
     m.userData.isSharedCachedMaterial = true;
+    m.userData.baseRoughness = baseRoughness;
+    m.userData.baseMetalness = baseMetalness;
     roadMatCache.set(key, m);
   }
   return m;
@@ -2245,11 +2289,88 @@ export function buildTileStructureGroup(
       road.receiveShadow = true;
       group.add(road);
 
+      // [VIS-MODEL-ROAD-2026.14] Bó vỉa hè lát gạch nâng cao đúng 0.06 đơn vị theo topology tự động (N/S/E/W)
+      const roadTopY = isRing ? 0.14 * s : 0.1 * s;
+      const curbH = ROAD_CURB_ELEVATION_UNITS;
+      const curbW = isRing ? 0.24 : 0.34;
+      const curbEdge = TILE_WORLD_SIZE * 0.5 - curbW * 0.5;
+      const curbMat = sharedMaterialLibrary.getConcreteMaterial({
+        variant: 'courtyard_paver',
+        baseColorHex: isRing ? '#94a3b8' : '#b8afa2',
+        repeatX: 2,
+        repeatY: 1,
+        maxAnisotropy,
+      });
+      const topo = classifyRoadTopology(roadConn);
+      group.userData.roadTopology = topo;
+      const curbCornerGeo = getCachedGeometry(
+        isRing ? 'road_curb_corner_ring' : 'road_curb_corner_urban',
+        () => new THREE.BoxGeometry(curbW, curbH, curbW)
+      );
+      const curbStripNSGeo = getCachedGeometry(
+        isRing ? 'road_curb_ns_ring' : 'road_curb_ns_urban',
+        () => new THREE.BoxGeometry(curbW, curbH, TILE_WORLD_SIZE)
+      );
+      const curbStripWEGeo = getCachedGeometry(
+        isRing ? 'road_curb_we_ring' : 'road_curb_we_urban',
+        () => new THREE.BoxGeometry(TILE_WORLD_SIZE, curbH, curbW)
+      );
+      const curbY = roadTopY + curbH * 0.5;
+      if (topo === 'straight_ns') {
+        for (const sx of [-1, 1]) {
+          const strip = new THREE.Mesh(curbStripNSGeo, curbMat);
+          strip.position.set(sx * curbEdge, curbY, 0);
+          strip.receiveShadow = true;
+          group.add(strip);
+        }
+      } else if (topo === 'straight_we') {
+        for (const sz of [-1, 1]) {
+          const strip = new THREE.Mesh(curbStripWEGeo, curbMat);
+          strip.position.set(0, curbY, sz * curbEdge);
+          strip.receiveShadow = true;
+          group.add(strip);
+        }
+      } else {
+        // 4 góc bó vỉa cho khúc cua / ngã ba / ngã tư + cạnh liền ở phía không có đường nối
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const c = new THREE.Mesh(curbCornerGeo, curbMat);
+            c.position.set(sx * curbEdge, curbY, sz * curbEdge);
+            c.receiveShadow = true;
+            group.add(c);
+          }
+        }
+        if (!roadConn.north) {
+          const strip = new THREE.Mesh(curbStripWEGeo, curbMat);
+          strip.position.set(0, curbY, -curbEdge);
+          strip.receiveShadow = true;
+          group.add(strip);
+        }
+        if (!roadConn.south) {
+          const strip = new THREE.Mesh(curbStripWEGeo, curbMat);
+          strip.position.set(0, curbY, curbEdge);
+          strip.receiveShadow = true;
+          group.add(strip);
+        }
+        if (!roadConn.west) {
+          const strip = new THREE.Mesh(curbStripNSGeo, curbMat);
+          strip.position.set(-curbEdge, curbY, 0);
+          strip.receiveShadow = true;
+          group.add(strip);
+        }
+        if (!roadConn.east) {
+          const strip = new THREE.Mesh(curbStripNSGeo, curbMat);
+          strip.position.set(curbEdge, curbY, 0);
+          strip.receiveShadow = true;
+          group.add(strip);
+        }
+      }
+
       // Cột đèn đường dọc theo road_urban và road_ring
       addRoadStreetlightPost(
         group,
         isRing ? 0 : 1.52 * s,
-        0.1 * s,
+        roadTopY + curbH * 0.4,
         isRing ? 0 : -1.1 * s,
         s,
         -1
