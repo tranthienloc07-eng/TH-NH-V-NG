@@ -23,13 +23,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
-          cache: 'npm'
+          package-manager-cache: false
 
       - name: Install project dependencies
         run: npm install
@@ -44,7 +44,7 @@ jobs:
         run: npx electron-builder --config desktop/electron-builder.yml --${{ matrix.platform }} --publish never
 
       - name: Upload Desktop App installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: thinh-vuong-desktop-${{ matrix.platform }}
           path: |

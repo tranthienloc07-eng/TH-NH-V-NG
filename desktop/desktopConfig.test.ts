@@ -94,3 +94,16 @@ test('desktop/resources/icon.png is a valid 512x512 PNG', () => {
   assert.equal(width, 512);
   assert.equal(height, 512);
 });
+
+test('GitHub Actions desktop workflow avoids missing lockfile cache error and Node 20 deprecation', () => {
+  const workflow = fs.readFileSync(
+    path.join(ROOT, '.github/workflows/build-desktop.yml'),
+    'utf8'
+  );
+  assert.equal(workflow.includes("cache: 'npm'"), false);
+  assert.equal(workflow.includes('package-manager-cache: false'), true);
+  assert.equal(workflow.includes('actions/checkout@v6'), true);
+  assert.equal(workflow.includes('actions/setup-node@v6'), true);
+  assert.equal(workflow.includes('actions/upload-artifact@v6'), true);
+});
+
