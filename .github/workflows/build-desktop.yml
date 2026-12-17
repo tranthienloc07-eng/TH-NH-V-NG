@@ -32,7 +32,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install project dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Desktop App packaging tools
         run: npm run desktop:setup
@@ -41,6 +41,8 @@ jobs:
         run: npm run build
 
       - name: Package Desktop App (${{ matrix.platform }})
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npx electron-builder --config desktop/electron-builder.yml --${{ matrix.platform }} --publish never
 
       - name: Upload Desktop App installers

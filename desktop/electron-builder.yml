@@ -12,8 +12,11 @@ files:
   - desktop/desktopServerUtils.cjs
   - desktop/resources/icon.png
   - package.json
+  - '!node_modules/**/*'
 
 asar: true
+npmRebuild: false
+nodeGypRebuild: false
 
 win:
   target:

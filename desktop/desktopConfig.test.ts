@@ -95,15 +95,26 @@ test('desktop/resources/icon.png is a valid 512x512 PNG', () => {
   assert.equal(height, 512);
 });
 
-test('GitHub Actions desktop workflow avoids missing lockfile cache error and Node 20 deprecation', () => {
+test('GitHub Actions desktop workflow avoids missing lockfile cache error, ERESOLVE, and Node 20 deprecation', () => {
   const workflow = fs.readFileSync(
     path.join(ROOT, '.github/workflows/build-desktop.yml'),
     'utf8'
   );
+  const npmrc = fs.readFileSync(path.join(ROOT, '.npmrc'), 'utf8');
+  const builderCfg = fs.readFileSync(
+    path.join(ROOT, 'desktop/electron-builder.yml'),
+    'utf8'
+  );
   assert.equal(workflow.includes("cache: 'npm'"), false);
   assert.equal(workflow.includes('package-manager-cache: false'), true);
+  assert.equal(workflow.includes('--legacy-peer-deps'), true);
+  assert.equal(workflow.includes('CSC_IDENTITY_AUTO_DISCOVERY: false'), true);
   assert.equal(workflow.includes('actions/checkout@v6'), true);
   assert.equal(workflow.includes('actions/setup-node@v6'), true);
   assert.equal(workflow.includes('actions/upload-artifact@v6'), true);
+  assert.equal(npmrc.includes('legacy-peer-deps=true'), true);
+  assert.equal(builderCfg.includes('npmRebuild: false'), true);
+  assert.equal(builderCfg.includes("'!node_modules/**/*'"), true);
 });
+
 

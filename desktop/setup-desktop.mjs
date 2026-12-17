@@ -24,7 +24,7 @@ const missing = requiredPackages.filter((name) => {
 if (missing.length > 0) {
   console.log(`Installing Desktop App dependencies: ${missing.join(', ')}`);
   execSync(
-    `npm install -D --no-audit --no-fund ${missing.join(' ')}`,
+    `npm install -D --legacy-peer-deps --no-audit --no-fund ${missing.join(' ')}`,
     { stdio: 'inherit', cwd: rootDir }
   );
 } else {
