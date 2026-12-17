@@ -226,6 +226,7 @@ function safari10CssCompatPlugin(): Plugin {
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),

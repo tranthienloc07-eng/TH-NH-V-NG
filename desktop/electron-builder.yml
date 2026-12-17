@@ -1,0 +1,47 @@
+appId: com.thinhvuong.citybuilder
+productName: Thinh Vuong 3D
+copyright: Copyright © 2026 Thinh Vuong 3D
+
+directories:
+  buildResources: desktop/resources
+  output: release
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - desktop/desktopServerUtils.cjs
+  - desktop/resources/icon.png
+  - package.json
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: desktop/resources/icon.png
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Thinh Vuong 3D
+
+mac:
+  category: public.app-category.simulation-games
+  target:
+    - dmg
+    - zip
+  icon: desktop/resources/icon.png
+
+linux:
+  category: Game
+  target:
+    - AppImage
+    - tar.gz
+  icon: desktop/resources/icon.png
