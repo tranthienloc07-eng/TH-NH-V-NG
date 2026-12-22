@@ -1,3 +1,4 @@
+import { facadeKit } from './visArchitecture';
 import * as THREE from 'three';
 import { TileData } from './types';
 import {
@@ -48,6 +49,7 @@ export function buildCivicInfraStructure(
   h: BuildingBuildHelpers
 ): boolean {
   const type = tile.type;
+  const { trim, fascia: addFascia, loadingBay, variant } = facadeKit(group,tile,s,h);
 
   if (type === 'agr_farm') {
     const isWaterFarm = tile.elevation === -1;
@@ -166,6 +168,9 @@ export function buildCivicInfraStructure(
       );
       hut.position.set(-0.92 * s, 0.45 * s, -0.92 * s);
       group.add(hut);
+      // Chòi canh bè cá: hiên gỗ hẹp, không chạm mô hình guồng nước.
+      trim(-0.92,0.68,-0.42,0.92,0.055,0.24);
+      for (const x of [-1.27,-0.57]) trim(x,0.4,-0.36,0.05,0.55,0.05,0x895637);
 
       const hutRoof = new THREE.Mesh(
         h.getCachedGeometry('agr_water_hut_roof', () => {
@@ -293,6 +298,8 @@ export function buildCivicInfraStructure(
     );
     warehouse.position.set(0.92 * s, 0.49 * s, -1.04 * s);
     group.add(warehouse);
+    loadingBay(12,0.92,-0.5,0.74);
+    for (const x of [0.29,1.55]) trim(x,0.48,-0.49,0.075,0.8,0.09,0x895637);
 
     const warehouseRoof = new THREE.Mesh(
       h.getCachedGeometry('agr_barn_roof', () => {
@@ -427,6 +434,10 @@ export function buildCivicInfraStructure(
       metalWallMat
     );
     hall.position.set(-0.42 * s, 0.76 * s, -0.22 * s);
+    loadingBay(13,-0.42,0.82,1.12);
+    for (const x of [-1.42,0.58]) {
+      for (let k=0; k<4; k++) trim(x,0.74+k*0.11,0.84,0.28,0.05,0.095,0x91c5af,true);
+    }
     group.add(hall);
 
     // Mái vòm cong nửa trụ (Barrel Vault Roof) + cửa lấy sáng trên đỉnh (Clerestory Skylight)
@@ -656,6 +667,8 @@ export function buildCivicInfraStructure(
       cleanBodyMat
     );
     mainHall.position.set(-0.46 * s, 0.715 * s, -0.32 * s);
+    loadingBay(13,-0.46,0.67,1.04);
+    trim(-0.46,1.22,0.68,2.36,0.085,0.11,0x0f766e);
     group.add(mainHall);
 
     // Mái vòm xưởng chế biến sạch có dải lấy sáng dọc đỉnh
@@ -787,6 +800,8 @@ export function buildCivicInfraStructure(
     );
     glassWrap.position.set(-0.46 * s, 0.96 * s, -0.18 * s);
     group.add(glassWrap);
+    addFascia(14,-0.52,1.06,0.89,1.52,0.22);
+    for (let k=0; k<5; k++) trim(-1.49+k*0.49,0.44,0.875,0.055,0.58,0.1);
 
     const ledBand = new THREE.Mesh(
       h.getCachedGeometry('ind_fdi_led_band', () =>
@@ -937,6 +952,12 @@ export function buildCivicInfraStructure(
     porticoRoof.scale.set(1.22, 1, 0.7);
     porticoRoof.position.set(0, 1.56 * s, 1.06 * s);
     group.add(porticoRoof);
+    trim(0,1.32,1.37,1.57,0.12,0.35,0xf4e3b2);
+    addFascia(8,0,1.26,1.54,0.98,0.174);
+    for (const side of [-1,1]) {
+      trim(side*0.68,1.21,1.42,0.095,0.18,0.22);
+      trim(side*0.68,1.14,1.3,0.095,0.14,0.27);
+    }
 
     // Mái ngói dốc 2 tầng uy nghi
     const mainRoof = new THREE.Mesh(
@@ -1040,6 +1061,10 @@ export function buildCivicInfraStructure(
     );
     ambCanopy.position.set(0, 0.68 * s, 0.92 * s);
     group.add(ambCanopy);
+    addFascia(10,0,0.75,1.35,1.24,0.18);
+    for (const side of [-1,1]) {
+      for (const y of [0.76,1.35]) trim(side*1.26,y,0.56,0.72,0.055,0.21,0x0f766e);
+    }
 
     for (const px of [-0.62 * s, 0.62 * s]) {
       const pillar = new THREE.Mesh(
@@ -1122,6 +1147,9 @@ export function buildCivicInfraStructure(
       podiumMat
     );
     podium.position.set(0, 0.56 * s, -0.1 * s);
+    addFascia(10,0,0.84,1.24,1.33,0.2);
+    trim(0,0.69,1.42,1.84,0.072,0.46);
+    for (const x of [-0.82,0.82]) trim(x,0.39,1.56,0.09,0.58,0.09);
     group.add(podium);
 
     const tower = new THREE.Mesh(
@@ -1202,6 +1230,10 @@ export function buildCivicInfraStructure(
     );
     backWing.position.set(0, 0.66 * s, -1.0 * s);
     group.add(backWing);
+    addFascia(9,0,1.045,-0.34,1.18,0.18);
+    // Dải hiên hành lang che nắng nối hai cánh lớp học.
+    trim(0,0.92,-0.34,2.3,0.06,0.27);
+    for (const x of [-1.27,1.27]) trim(x,0.66,1.12,0.63,0.064,0.23);
 
     const backRoof = new THREE.Mesh(
       h.getCachedGeometry('pub_school_back_roof', () => {
@@ -1314,6 +1346,9 @@ export function buildCivicInfraStructure(
     );
     atrium.position.set(0, 0.88 * s, 0.08 * s);
     group.add(atrium);
+    addFascia(9,0,1.37,0.84,1.42,0.2);
+    for (const x of [-0.94,-0.78,0.78,0.94]) trim(x,0.82,0.86,0.075,1.44,0.14);
+    trim(0,0.78,0.97,1.33,0.075,0.35);
 
     const dome = new THREE.Mesh(
       h.getCachedGeometry('priv_school_dome', () =>
@@ -1610,6 +1645,8 @@ export function buildCivicInfraStructure(
     dial.rotation.x = Math.PI / 2;
     dial.position.set(0, 2.02 * s, 1.22 * s);
     group.add(dial);
+    // The legacy save key "clinic" denotes the post office.
+    addFascia(11,0,1.36,1.2,0.66,0.15);
 
     const postBox = new THREE.Mesh(
       h.getCachedGeometry('clinic_postbox', () =>
@@ -1999,6 +2036,14 @@ export function buildCivicInfraStructure(
       colonialHallMat
     );
     mainHall.position.set(0, 1.09 * s, -0.35 * s);
+    addFascia(15,0,1.68,0.46,1.54,0.24);
+    trim(0,1.49,0.56,2.18,0.09,0.39);
+    for (const x of [-1.38,1.38]) {
+      const count = 3 + variant%3;
+      for (let k=0; k<count; k++) {
+        trim(x-0.32+k*0.64/(count-1),0.91,0.98,0.048,1.42,0.13);
+      }
+    }
     group.add(mainHall);
 
     // 4 cột hành chính sảnh chính

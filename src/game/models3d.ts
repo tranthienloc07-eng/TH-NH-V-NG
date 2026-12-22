@@ -2034,9 +2034,16 @@ function addCityLevelArchitectureDetail(
     return;
   }
 
+  // Các mẫu VIS-03 có mái dốc, sân đáp, guồng nước hoặc thiết bị riêng.
+  // Chỉ đặt cụm kỹ thuật bổ sung trên mặt sàn được đánh dấu, tránh khoảng
+  // trống giữa hai tháp. Giữ cách dựng cũ cho các mẫu ngoài gói kiến trúc.
+  const hasCustomRoof = group.userData.architectureVariant !== undefined;
+  const deck = hasCustomRoof && group.children.find(c => c.userData.roofDeck);
+  if (hasCustomRoof && !deck) return;
   group.updateMatrixWorld(true);
   const box = new THREE.Box3();
   group.traverse((child) => {
+    if (deck && child !== deck) return;
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh) return;
     if (mesh.userData?.isContactShadow || mesh.userData?.isRoofAccessory) return;
@@ -2057,7 +2064,7 @@ function addCityLevelArchitectureDetail(
 
   const cx = (box.min.x + box.max.x) * 0.5;
   const cz = (box.min.z + box.max.z) * 0.5;
-  const inset = 0.28 * s;
+  const inset = deck ? 0 : 0.28 * s;
 
   // Level 2: bồn nước inox trên mái.
   if (cityLevel >= 2) {
@@ -2081,7 +2088,7 @@ function addCityLevelArchitectureDetail(
     for (let i = 0; i < 2; i++) {
       const hvac = new THREE.Mesh(hvacGeo, hvacMat);
       hvac.position.set(
-        cx - width * 0.24 + i * 0.34 * s,
+        cx - width * 0.24 + i * (deck ? 0.28 : 0.34) * s,
         topY + 0.08 * s,
         cz + depth * 0.18
       );

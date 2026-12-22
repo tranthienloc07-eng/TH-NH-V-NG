@@ -1,3 +1,4 @@
+import { facadeKit } from './visArchitecture';
 import { signFace } from './visAtlas';
 import * as THREE from 'three';
 import { TileData } from './types';
@@ -104,6 +105,8 @@ export function buildUrbanResComStructure(
   h: BuildingBuildHelpers
 ): boolean {
   const type = tile.type;
+  if (!type.startsWith('res_') && !type.startsWith('com_')) return false;
+  const { variant, trim, fascia } = facadeKit(group,tile,s,h);
 
   if (type === 'res_low') {
     group.add(h.getContactShadowMesh(1.92 * s));
@@ -141,9 +144,9 @@ export function buildUrbanResComStructure(
     );
     const facadePalettes = [
       { base: '#f4e3b2', shutter: '#14532d', awning: 0x0f766e, flower: 0xf43f5e },
-      { base: '#bfe3d0', shutter: '#78350f', awning: 0xb45309, flower: 0xfacc15 },
-      { base: '#e9d8b4', shutter: '#166534', awning: 0x991b1b, flower: 0xfb7185 },
-      { base: '#c2def0', shutter: '#0f3b57', awning: 0x0369a1, flower: 0xf59e0b },
+      { base: '#91c5af', shutter: '#895637', awning: 0xa8382b, flower: 0xfacc15 },
+      { base: '#e7bc76', shutter: '#0f766e', awning: 0xb8372e, flower: 0xfb7185 },
+      { base: '#e3edee', shutter: '#326a83', awning: 0x326a83, flower: 0xf59e0b },
     ];
 
     const lowerRoofGeo = h.getCachedGeometry('res_low_roof_tier1', () => {
@@ -177,9 +180,10 @@ export function buildUrbanResComStructure(
       const row = Math.floor(i / 2);
       const hx = (-0.94 + col * 1.88) * s;
       const hz = (-0.92 + row * 1.84) * s;
-      const floors = 3 + ((tile.x + tile.z + i) % 2);
-      const hHeight = (1.35 + floors * 0.22) * s;
-      const pal = facadePalettes[(i + tile.x) % facadePalettes.length];
+      const floors = 3 + ((variant + col + (variant === 4 ? 0 : row)) % 2);
+      const hHeight = floors * 0.67 * s;
+      const style = (i + variant) % facadePalettes.length;
+      const pal = facadePalettes[style];
 
       const facadeMat = sharedMaterialLibrary.getFacadeMaterial({
         variant: 'tube_house',
@@ -187,7 +191,7 @@ export function buildUrbanResComStructure(
         shutterColorHex: pal.shutter,
         floors,
         cols: 2,
-        seed: i + 1,
+        seed: style + 1,
         maxAnisotropy,
       });
 
@@ -219,6 +223,10 @@ export function buildUrbanResComStructure(
       roofTier2.scale.set(1, 1, 1.18);
       roofTier2.position.set(hx, 0.08 * s + hHeight + 0.48 * s, hz - 0.1 * s);
       group.add(roofTier2);
+      // Đường gờ vữa và gối đỡ bồn đặt trên mái dốc.
+      trim(hx/s, 0.08 + hHeight/s, hz/s, 0.98, 0.072, 1.43, 0xf4e3b2);
+      const back = row === 1 ? -1 : 1;
+      trim(hx/s+0.22, hHeight/s+0.18, hz/s+back*0.42, 0.26, 0.2, 0.26, 0xf4e3b2, true);
 
       // Mái hiên tầng trệt phía mặt đường
       const frontSign = row === 1 ? 1 : -1;
@@ -229,11 +237,11 @@ export function buildUrbanResComStructure(
         sharedMaterialLibrary.getStandard(pal.awning, 0.5, 0.15)
       );
       awning.rotation.x = frontSign * 0.24;
-      awning.position.set(hx, 0.64 * s, hz + frontSign * 0.78 * s);
+      awning.position.set(hx, 0.56 * s, hz + frontSign * 0.78 * s);
       group.add(awning);
 
       // Ban công, lan can sắt, cửa chớp & bồn cây xanh tầng trên
-      const balY = 0.08 * s + hHeight * 0.62;
+      const balY = 0.08 * s + 2 * 0.67 * s;
       const balSlab = new THREE.Mesh(balSlabGeo, slabMat);
       balSlab.position.set(hx, balY, hz + frontSign * 0.78 * s);
       group.add(balSlab);
@@ -250,7 +258,7 @@ export function buildUrbanResComStructure(
 
       // Cửa chớp nổi hai bên cửa sổ ban công
       const shutterMat = sharedMaterialLibrary.getStandard(
-        pal.shutter === '#14532d' ? 0x14532d : 0x78350f,
+        Number.parseInt(pal.shutter.slice(1), 16),
         0.72,
         0.05
       );
@@ -291,17 +299,7 @@ export function buildUrbanResComStructure(
       acUnit.position.set(hx - 0.24 * s, balY - 0.12 * s, frontZ + frontSign * 0.06 * s);
       group.add(acUnit);
 
-      // Mái hiên vải bạt tầng trệt + biển hiệu nhỏ phát sáng nhẹ ban đêm
-      const shopAwning = new THREE.Mesh(
-        h.getCachedGeometry('res_low_awning', () =>
-          new THREE.BoxGeometry(0.74 * s, 0.05 * s, 0.28 * s)
-        ),
-        sharedMaterialLibrary.getStandard(i % 2 === 0 ? 0xc2410c : 0x0f766e, 0.78, 0.04)
-      );
-      shopAwning.rotation.x = frontSign * 0.32;
-      shopAwning.position.set(hx, 0.56 * s, frontZ + frontSign * 0.14 * s);
-      group.add(shopAwning);
-
+      // Biển chữ trên mái hiên, đọc đúng từ cả hai phía phố.
       const signBox = new THREE.Mesh(
         h.getCachedGeometry('res_low_shop_sign', () =>
           new THREE.BoxGeometry(0.46 * s, 0.12 * s, 0.05 * s)
@@ -316,6 +314,16 @@ export function buildUrbanResComStructure(
       );
       signBox.position.set(hx, 0.68 * s, frontZ + frontSign * 0.04 * s);
       group.add(signBox);
+      const shopName = signFace((variant+i)%6,0.44*s,0.109*s);
+      shopName.rotation.y = frontSign < 0 ? Math.PI : 0;
+      shopName.position.set(hx,0.68*s,frontZ+frontSign*0.069*s);
+      group.add(shopName);
+      // Lam đứng che nắng tầng trên, số nhịp thay đổi theo mặt tiền.
+      if (floors === 4) {
+        for (let k = -1; k <= 1; k++) {
+          trim(hx/s+0.25*k,2.42,frontZ/s+frontSign*0.04,0.045,0.56,0.12,0xf4e3b2,true);
+        }
+      }
     }
     return true;
   }
@@ -365,9 +373,9 @@ export function buildUrbanResComStructure(
     courtyard.position.set(0, 0.04 * s, 0);
     group.add(courtyard);
 
-    const isUShape = (tile.x + tile.z) % 2 === 0;
-    const floors = 5 + ((tile.x * 3 + tile.z) % 2);
-    const bodyH = (2.15 + (floors - 5) * 0.42) * s;
+    const isUShape = variant % 2 === 0;
+    const floors = 5 + (variant >= 2 ? 1 : 0);
+    const bodyH = floors * 0.59 * s;
 
     const aptFacadeMat = sharedMaterialLibrary.getFacadeMaterial({
       variant: 'mini_apt',
@@ -375,7 +383,7 @@ export function buildUrbanResComStructure(
       shutterColorHex: '#0f766e',
       floors,
       cols: 4,
-      seed: 11 + (tile.x % 3),
+      seed: 11 + variant,
       maxAnisotropy,
     });
 
@@ -425,8 +433,8 @@ export function buildUrbanResComStructure(
     // Hành lang thông gió lộ thiên nối các tầng + Lô gia ban công có chậu cây
     const corridorSpan = isUShape ? 1.3 * s : 1.1 * s;
     const corridorX = isUShape ? 0 : -0.1 * s;
-    for (let fl = 1; fl <= 3; fl++) {
-      const fy = 0.08 * s + (bodyH * fl) / 4;
+    for (let fl = 1; fl < floors; fl++) {
+      const fy = 0.08 * s + (bodyH * fl) / floors;
       const corridorSlab = new THREE.Mesh(
         h.getCachedGeometry(`res_mid_corridor_${isUShape ? 'u' : 'l'}`, () =>
           new THREE.BoxGeometry(corridorSpan, 0.07 * s, 0.44 * s)
@@ -480,6 +488,12 @@ export function buildUrbanResComStructure(
 
     // Sân thượng: Tum cầu thang + Bồn nước inox trụ tròn + Cụm cục nóng điều hòa
     const roofY = 0.08 * s + bodyH;
+    for (const z of [-1.61,-0.47]) trim(0,roofY/s+0.065,z,3.38,0.13,0.06);
+    for (const x of isUShape ? [-1.17,1.17] : [-1.17]) {
+      trim(x,roofY/s+0.035,0.34,1.12,0.07,wingD/s+0.09);
+      const side = x < 0 ? -1 : 1;
+      trim(x+side*0.47,0.08+bodyH/s/2,0.34+wingD/s/2,0.1,bodyH/s,0.14);
+    }
     const stairPenthouse = new THREE.Mesh(
       h.getCachedGeometry('res_mid_tum_thang', () =>
         new THREE.BoxGeometry(0.96 * s, 0.46 * s, 0.86 * s)
@@ -573,11 +587,13 @@ export function buildUrbanResComStructure(
 
     for (let i = 0; i < 3; i++) {
       const hx = (-1.14 + i * 1.14) * s;
-      const hHeight = (2.15 + ((i + tile.x) % 2) * 0.35) * s;
-      const pal = shopPalettes[i];
+      const step = (i + variant) % 2;
+      const hHeight = (2.1 + step * 0.28) * s;
+      const style = (i + variant) % shopPalettes.length;
+      const pal = shopPalettes[style];
 
       const body = new THREE.Mesh(
-        h.getCachedGeometry(`com_street_body_${i % 2}`, () =>
+        h.getCachedGeometry(`com_street_body_${step}`, () =>
           new THREE.BoxGeometry(0.98 * s, hHeight, 1.72 * s)
         ),
         sharedMaterialLibrary.getFacadeMaterial({
@@ -586,7 +602,7 @@ export function buildUrbanResComStructure(
           shutterColorHex: '#0f766e',
           floors: 3,
           cols: 2,
-          seed: i + 5,
+          seed: style + 5,
           maxAnisotropy,
         })
       );
@@ -601,7 +617,7 @@ export function buildUrbanResComStructure(
         }),
         redRoofMat
       );
-      roof.scale.set(1, 1, 1.25);
+      roof.scale.set(1, 1, 1.68);
       roof.position.set(hx, 0.08 * s + hHeight + 0.22 * s, -0.25 * s);
       group.add(roof);
 
@@ -614,6 +630,8 @@ export function buildUrbanResComStructure(
       );
       shopWin.position.set(hx, 0.36 * s, 0.63 * s);
       group.add(shopWin);
+      for (const side of [-1,1]) trim(hx/s+side*0.42,0.38,0.64,0.075,0.6,0.11);
+      trim(hx/s,0.08+hHeight/s,0.64,1.04,0.095,0.13);
 
       const signboard = new THREE.Mesh(
         h.getCachedGeometry('com_street_signboard', () =>
@@ -623,7 +641,7 @@ export function buildUrbanResComStructure(
       );
       signboard.position.set(hx, 0.92 * s, 0.64 * s);
       group.add(signboard);
-      const lettering = signFace((tile.x + tile.z + i) % 6,0.83*s,0.19*s);
+      const lettering = signFace((variant + i) % 6,0.83*s,0.19*s);
       lettering.position.set(hx,0.92*s,0.685*s);
       group.add(lettering);
 
@@ -770,6 +788,9 @@ export function buildUrbanResComStructure(
     ];
     for (let t = 0; t < towers.length; t++) {
       const tw = towers[t];
+      // Vary only the setback upper shaft. Keep the common podium level.
+      const rise = (variant + t * 2) % 3;
+      tw.upH += (rise - 1) * 0.38 * s;
       const baseTop = 0.96 * s;
 
       // Đoạn tháp dưới
@@ -784,7 +805,7 @@ export function buildUrbanResComStructure(
 
       // Gân bê tông đứng tạo chiều sâu mặt đứng
       const fin = new THREE.Mesh(
-        h.getCachedGeometry(`res_high_fin_${t}`, () =>
+        h.getCachedGeometry(`res_high_fin_${t}_${rise}`, () =>
           new THREE.BoxGeometry(0.18 * s, tw.lowH + tw.upH, tw.d + 0.08 * s)
         ),
         concreteMat
@@ -823,7 +844,7 @@ export function buildUrbanResComStructure(
 
       // Đoạn tháp trên giật cấp
       const upperShaft = new THREE.Mesh(
-        h.getCachedGeometry(`res_high_shaft_hi_${t}`, () =>
+        h.getCachedGeometry(`res_high_shaft_hi_${t}_${rise}`, () =>
           new THREE.BoxGeometry(tw.w * 0.84, tw.upH, tw.d * 0.86)
         ),
         emeraldGlassMat
@@ -855,6 +876,12 @@ export function buildUrbanResComStructure(
       );
       crown.position.set(tw.tx, crownY + 0.1 * s, tw.tz);
       group.add(crown);
+      for (const side of [-1,1]) {
+        trim((tw.tx + side*tw.w*0.36)/s, (crownY-tw.upH/2)/s,
+          (tw.tz+tw.d*0.43)/s,0.055,tw.upH/s,0.11);
+      }
+      const deck = trim(tw.tx/s,crownY/s+0.2,tw.tz/s,tw.w/s*0.93,0.062,tw.d/s*0.93);
+      deck.userData.roofDeck = t === 0;
     }
 
     // Sảnh khối đế thương mại kính cong (Curved Glass Atrium Lobby)
@@ -974,6 +1001,13 @@ export function buildUrbanResComStructure(
     clockDial.rotation.x = Math.PI / 2;
     clockDial.position.set(0, 2.18 * s, 0.98 * s);
     group.add(clockDial);
+    fascia(6,0,1.63,1.36,0.66,0.19);
+    trim(0,2.26,1.4,0.026,0.18,0.025,0x895637,true);
+    trim(0.05,2.15,1.4,0.13,0.03,0.025,0x895637,true).rotation.z = -Math.PI/6;
+    for (const side of [-1,1]) {
+      trim(side,1.01,1.28,1.06,0.07,0.34).rotation.x = 0.19;
+      for (let k=-1; k<=1; k++) trim(side+k*0.35,0.54,1.21,0.06,0.92,0.1,0xf4e3b2);
+    }
 
     const towerRoof = new THREE.Mesh(
       h.getCachedGeometry('com_market_tower_roof_v2', () => {
@@ -1063,6 +1097,11 @@ export function buildUrbanResComStructure(
     );
     neonSign.position.set(0, 1.56 * s, 1.48 * s);
     group.add(neonSign);
+    const marketName = signFace(7,1.44*s,0.27*s);
+    marketName.position.set(0,1.56*s,1.546*s);
+    group.add(marketName);
+    trim(0,1.12,1.6,2.92,0.088,0.48);
+    for (const x of [-1.34,-1.2,1.2,1.34]) trim(x,0.6,1.53,0.065,1.04,0.18);
 
     h.addBalconyPlanterStrip(group, 0, 1.48 * s, 1.32 * s, 2.1 * s, s, 0xfacc15);
     return true;
@@ -1116,6 +1155,11 @@ export function buildUrbanResComStructure(
     );
     towerTier1.position.set(0, 1.13 * s + 1.55 * s, 0);
     group.add(towerTier1);
+    const blades = 3 + variant;
+    for (let k=0; k<blades; k++) {
+      const x = 1.86*(k/(blades-1)-0.5);
+      trim(x,2.68,1.11,0.05,3.06,0.16).rotation.y = -0.32;
+    }
 
     const skyTerrace = new THREE.Mesh(
       h.getCachedGeometry('com_office_terrace', () =>

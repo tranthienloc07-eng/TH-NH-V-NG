@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 // One 4×4 atlas. Gutters keep neighboring labels out of the primary mip levels.
 const names = ['CÀ PHÊ','PHỞ','BÁNH MÌ','TẠP HÓA','NHÀ SÁCH','TIỆM MAY','CHỢ','SIÊU THỊ',
-  'ỦY BAN','TRƯỜNG HỌC','BỆNH VIỆN','PHÒNG KHÁM','HỢP TÁC XÃ','XƯỞNG','KHU CÔNG NGHỆ','ĐẠI HỌC'];
+  'ỦY BAN','TRƯỜNG HỌC','BỆNH VIỆN','BƯU ĐIỆN','HỢP TÁC XÃ','XƯỞNG','KHU CÔNG NGHỆ','ĐẠI HỌC'];
 const colors = ['#0f766e','#b8372e','#895637','#326a83'];
 const cells = new Map<number,THREE.PlaneGeometry>();
 let material: THREE.MeshStandardMaterial | undefined;
