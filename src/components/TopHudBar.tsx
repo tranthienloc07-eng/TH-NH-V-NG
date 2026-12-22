@@ -29,6 +29,8 @@ export interface TopHudBarProps {
   heatmapMode: HeatmapMode;
   advisorBriefing: AdvisorBriefing;
   advisorHudOpen: boolean;
+  viewingCity: boolean;
+  onToggleView: () => void;
   graphicQuality: GraphicQuality;
   isMuted: boolean;
   audioSettings?: AudioSettings;
@@ -82,6 +84,8 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
   heatmapMode,
   advisorBriefing,
   advisorHudOpen,
+  viewingCity,
+  onToggleView,
   graphicQuality,
   isMuted,
   audioSettings,
@@ -973,6 +977,16 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   );
                 })}
 
+                <button type="button" role="menuitemcheckbox" aria-checked={viewingCity}
+                  data-testid="hud-view-mode" onClick={onToggleView}
+                  className={`${menuItemBase} bg-amber-400/10 text-amber-100 hover:bg-amber-400/20`}>
+                  <span>Góc nhìn</span>
+                  <strong>{viewingCity ? 'Thưởng ngoạn' : 'Quy hoạch'}</strong>
+                </button>
+                <p className="px-2 text-[10px] leading-4 text-slate-300">
+                  {viewingCity ? 'Tự chuyển về quy hoạch khi xây hoặc xem bản đồ nhiệt.'
+                    : 'Chọn Thưởng ngoạn để ngắm phố với góc nhìn hẹp hơn.'}
+                </p>
                 {/* [VIS-3D-2026.12] Bộ chọn 3 mức chất lượng đồ họa: Thấp / Trung bình / Cao */}
                 <div
                   data-testid="graphic-quality-selector"

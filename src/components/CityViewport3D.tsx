@@ -1,3 +1,4 @@
+import { MiniatureLens, LENS, lensSettings } from '../game/visLens';
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -84,6 +85,7 @@ export interface HoverTileInfo {
 
 interface CityViewport3DProps {
   gameState: CityGameState;
+  viewingCity: boolean;
   graphicQuality: GraphicQuality;
   heatmapMode?: HeatmapMode;
   focusedTileCoords?: { x: number; z: number } | null;
@@ -139,20 +141,21 @@ const _colSunsetSky = new THREE.Color(0x3b1f3b);
 const _colNightSky = new THREE.Color(0x060b16);
 const _colDawnSky = new THREE.Color(0x1f1b33);
 
-const _colDaySun = new THREE.Color(0xfff1d0);
+const _colDaySun = new THREE.Color(0xffe6bf);
 const _colSunsetSun = new THREE.Color(0xff7b42);
 const _colNightMoon = new THREE.Color(0x475569);
 const _colDawnSun = new THREE.Color(0xffb07c);
 
-const _colDayHemiSky = new THREE.Color(0xbae6fd);
+const _colDayHemiSky = new THREE.Color(0xc5e5ff);
 const _colSunsetHemiSky = new THREE.Color(0xfdba74);
 const _colNightHemiSky = new THREE.Color(0x0f172a);
-const _colDayHemiGround = new THREE.Color(0x1e293b);
+const _colDayHemiGround = new THREE.Color(0x947b69);
 const _colNightHemiGround = new THREE.Color(0x050811);
 
 export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   gameState,
   graphicQuality,
+  viewingCity,
   heatmapMode = 'none',
   focusedTileCoords = null,
   onDetectSoftwareGl,
@@ -164,6 +167,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<CityGameState>(gameState);
+  const viewRef = useRef(viewingCity);
+  viewRef.current = viewingCity;
   const graphicQualityRef = useRef<GraphicQuality>(graphicQuality);
   const heatmapModeRef = useRef<HeatmapMode>(heatmapMode);
   const focusedTileCoordsRef = useRef<{ x: number; z: number } | null>(focusedTileCoords);
@@ -444,7 +449,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         : Math.min(window.devicePixelRatio, initialQualitySpec.pixelRatioCap)
     );
     renderer.shadowMap.enabled = initialShadowsActive;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     container.dataset.graphicQuality = graphicQualityRef.current;
 
     const initialRect = container.getBoundingClientRect();
@@ -495,14 +500,19 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.5, 280);
+    let lens: MiniatureLens | null = null;
+    let lensSupported = !isSoftwareGl && !isTouch && renderer.extensions.has('EXT_color_buffer_float');
+    const releaseLens = () => { lens?.dispose(); lens = null; };
+    const camera = new THREE.PerspectiveCamera(LENS.planningFov, initW / initH, 0.5, 280);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI / 2.15;
     controls.minPolarAngle = 0.25;
     controls.minDistance = 10;
-    controls.maxDistance = 135;
+    controls.maxDistance = 165;
+    controls.zoomSpeed = 0.82;
+    controls.rotateSpeed = 0.72;
     controls.target.set(0, 0, 2);
     controls.touches = {
       ONE: THREE.TOUCH.PAN,
@@ -511,7 +521,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     let focusLerpTarget: THREE.Vector3 | null = null;
     let isFocusLerping = false;
+    const panVelocity = new THREE.Vector3();
+    const panInput = new THREE.Vector3();
     const onControlsUserStart = () => {
+      panVelocity.setScalar(0);
       isFocusLerping = false;
       focusLerpTarget = null;
     };
@@ -519,19 +532,19 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     const getDefaultCameraDistanceScale = (w: number, h: number) => {
       const aspect = w / Math.max(1, h);
-      return aspect < 1
+      return 1.25 * (aspect < 1
         ? Math.min(1.62, Math.max(1.05, 1.08 / Math.max(0.45, aspect)))
-        : 1.0;
+        : 1.0);
     };
 
     const initCamScale = getDefaultCameraDistanceScale(initW, initH);
     camera.position.set(0, 36 * initCamScale, 44 * initCamScale);
 
-    const hemiLight = new THREE.HemisphereLight(0xbae6fd, 0x1e293b, 0.85);
+    const hemiLight = new THREE.HemisphereLight(0xc5e5ff, 0x1e293b, 0.85);
     hemiLight.position.set(0, 50, 0);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1d0, 1.85);
+    const keyLight = new THREE.DirectionalLight(0xffe6bf, 1.85);
     keyLight.position.set(28, 46, 24);
     keyLight.castShadow = initialShadowsActive;
     let currentShadowHalfExtent = 34;
@@ -543,7 +556,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     keyLight.shadow.camera.near = 5;
     keyLight.shadow.camera.far = 140;
     keyLight.shadow.mapSize.set(initialShadowSize, initialShadowSize);
-    keyLight.shadow.bias = -0.00045;
+    keyLight.shadow.radius = 2.25;
+    keyLight.shadow.bias = -0.00028;
     keyLight.shadow.normalBias = 0.025;
     scene.add(keyLight);
     scene.add(keyLight.target);
@@ -2076,7 +2090,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       new THREE.BufferAttribute(rainPositions, 3)
     );
     const rainMat = new THREE.LineBasicMaterial({
-      color: 0xbae6fd,
+      color: 0xc5e5ff,
       transparent: true,
       opacity: 0.42,
       depthWrite: false,
@@ -3177,6 +3191,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     const switchToCanvasFallbackAfterContextLoss = () => {
       if (isDisposed || fallbackActive) return;
       fallbackActive = true;
+      releaseLens();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       clearContextLostTimer();
@@ -3443,8 +3458,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         }
       }
 
-      keyLight.intensity = keyIntensity;
-      hemiLight.intensity = hemiIntensity;
+      keyLight.intensity = keyIntensity * (1 + 0.21 * (1 - nightFactor));
+      hemiLight.intensity = hemiIntensity * (1 + 0.13 * (1 - nightFactor));
       rimLight.intensity = rimIntensity;
       scene.environmentIntensity = envIntensity;
       renderer.toneMappingExposure = exposure;
@@ -3536,7 +3551,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       const currentState = stateRef.current;
-
+      const viewing = viewRef.current && currentState.mode !== 'title';
+      const settings = lensSettings(graphicQualityRef.current, viewing,
+        heatmapModeRef.current !== 'none', currentState.selectedTool === 'inspect',
+        camera.position.distanceTo(controls.target), lensSupported);
+      if (Math.abs(camera.fov - settings.fov) > 0.005) {
+        camera.fov = THREE.MathUtils.damp(camera.fov,settings.fov,9,dt);
+        camera.updateProjectionMatrix();
+      }
+      controls.dampingFactor = 1 - Math.exp(-6 * Math.max(dt,0.001));
       // 1. Chu kỳ Ngày / Đêm mượt mà (60s/vòng, độc lập với tick ngày) + Streetlight PointLight Pool
       updateDayNightCycleAndStreetlights(dt, currentState.season);
 
@@ -3617,7 +3640,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       } else if (currentState.mode === 'playing') {
         controls.enabled = true;
 
-        const panSpeed = 22 * dt;
+        const panSpeed = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target)*0.36, 6, 36);
+        panInput.setScalar(0);
         const forward = _scratchVec3
           .set(0, 0, -1)
           .applyQuaternion(camera.quaternion);
@@ -3641,22 +3665,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           focusLerpTarget = null;
         }
 
-        if (keyboardInput.isHeld('KeyW') || keyboardInput.isHeld('ArrowUp')) {
-          camera.position.addScaledVector(forward, panSpeed);
-          controls.target.addScaledVector(forward, panSpeed);
-        }
-        if (keyboardInput.isHeld('KeyS') || keyboardInput.isHeld('ArrowDown')) {
-          camera.position.addScaledVector(forward, -panSpeed);
-          controls.target.addScaledVector(forward, -panSpeed);
-        }
-        if (keyboardInput.isHeld('KeyA') || keyboardInput.isHeld('ArrowLeft')) {
-          camera.position.addScaledVector(right, -panSpeed);
-          controls.target.addScaledVector(right, -panSpeed);
-        }
-        if (keyboardInput.isHeld('KeyD') || keyboardInput.isHeld('ArrowRight')) {
-          camera.position.addScaledVector(right, panSpeed);
-          controls.target.addScaledVector(right, panSpeed);
-        }
+        if (keyboardInput.isHeld('KeyW') || keyboardInput.isHeld('ArrowUp')) panInput.add(forward);
+        if (keyboardInput.isHeld('KeyS') || keyboardInput.isHeld('ArrowDown')) panInput.sub(forward);
+        if (keyboardInput.isHeld('KeyA') || keyboardInput.isHeld('ArrowLeft')) panInput.sub(right);
+        if (keyboardInput.isHeld('KeyD') || keyboardInput.isHeld('ArrowRight')) panInput.add(right);
+        panInput.normalize().multiplyScalar(panSpeed);
+        panVelocity.lerp(panInput,1-Math.exp(-15*dt));
+        if (isFocusLerping || panVelocity.lengthSq() < 0.001) panVelocity.setScalar(0);
+        controls.target.addScaledVector(panVelocity,dt);
+        camera.position.addScaledVector(panVelocity,dt);
 
         if (isFocusLerping && focusLerpTarget) {
           const lerpAlpha = 1 - Math.exp(-6.5 * dt);
@@ -3964,7 +3981,19 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       }
 
       try {
-        renderer.render(scene, camera);
+        if (settings.blur > 0 && lensSupported) {
+          try {
+            lens ??= new MiniatureLens();
+            lens.render(renderer,scene,camera,camera.position.distanceTo(controls.target),settings);
+          } catch {
+            lensSupported = false;
+            releaseLens();
+            renderer.render(scene,camera);
+          }
+        } else {
+          if (!viewing || !LENS[graphicQualityRef.current].blur) releaseLens();
+          renderer.render(scene,camera);
+        }
       } catch {
         // Nếu GPU gặp sự cố đột ngột khi render, chuyển sang fallback 2D an toàn
         switchToCanvasFallbackAfterContextLoss();
@@ -4063,6 +4092,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       for (const rr of rippleRings) {
         rr.mat.dispose();
       }
+      releaseLens();
       envRenderTarget.dispose();
       buildingLocatorPin.dispose();
       scene.remove(buildingLocatorPin.group);

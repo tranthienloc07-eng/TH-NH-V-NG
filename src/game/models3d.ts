@@ -514,7 +514,8 @@ function getContactShadowMesh(radius: number): THREE.Mesh {
     if (surf) {
       const { canvas, ctx } = surf;
       const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-      grad.addColorStop(0, 'rgba(8, 12, 18, 0.52)');
+      grad.addColorStop(0, 'rgba(41, 28, 23, 0.58)');
+      grad.addColorStop(0.58, 'rgba(34, 24, 27, 0.32)');
       grad.addColorStop(1, 'rgba(8, 12, 18, 0.0)');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 64, 64);

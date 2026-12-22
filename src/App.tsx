@@ -256,6 +256,7 @@ export default function App() {
     soundEngine.getAudioSettings()
   );
   const isMuted = audioSettings.muted;
+  const [viewingCity, setViewingCity] = useState(false);
   const [graphicQuality, setGraphicQuality] = useState<GraphicQuality>(() => {
     try {
       const saved =
@@ -2049,6 +2050,7 @@ export default function App() {
     <main className="relative w-screen h-screen overflow-hidden select-none bg-[#0c141d]">
       {/* Isolated 3D WebGL Canvas */}
       <CityViewport3D
+        viewingCity={viewingCity}
         gameState={gameState}
         graphicQuality={graphicQuality}
         heatmapMode={heatmapMode}
@@ -2239,6 +2241,8 @@ export default function App() {
         <div className="fixed inset-0 hud-overlay-layer z-[1000] pointer-events-none flex flex-col justify-between p-1.5 sm:p-2">
           <div className="w-full flex flex-col gap-1.5 pointer-events-none">
             <TopHudBar
+              viewingCity={viewingCity}
+              onToggleView={() => setViewingCity(v => !v)}
               gameState={gameState}
               currentLevelSpec={currentLevelSpec}
               nextLevelSpec={nextLevelSpec}
