@@ -29,6 +29,7 @@ export interface DockTooltipInfo {
 
 export interface BottomBuildDockProps {
   gameState: CityGameState;
+  guideTool?: ToolId;
   dockCategory: DockCategory;
   setDockCategory: (cat: DockCategory) => void;
   dockCollapsed: boolean;
@@ -102,6 +103,7 @@ const CATEGORY_TABS: {
 
 export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   gameState,
+  guideTool,
   dockCategory,
   setDockCategory,
   dockCollapsed,
@@ -133,6 +135,17 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
   onToggleAdvisorHud,
   onReleaseToolToFreePan,
 }) => {
+  const guideCategory = TOOLS.find(t=>t.id===guideTool)?.category;
+  const guidanceRef = React.useRef<HTMLButtonElement | null>(null);
+  React.useEffect(()=>{
+    const button = guidanceRef.current;
+    const dock = button?.closest<HTMLElement>('.bottom-dock');
+    if (!button || !dock || dockCollapsed) return;
+    const rect = button.getBoundingClientRect(), bounds = dock.getBoundingClientRect();
+    if (rect.left<bounds.left+70 || rect.right>bounds.right) {
+      dock.scrollLeft += rect.left - bounds.left - bounds.width/2 + rect.width/2;
+    }
+  },[dockCollapsed,dockCategory,guideTool]);
   const filteredTools = TOOLS.filter((t) => t.category === dockCategory);
   const creditInfo = getCreditLimitInfo(gameState);
   const inflationMult = 1 + creditInfo.constructionSurchargePercent / 100;
@@ -493,6 +506,20 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
           className="bottom-dock hud-container pointer-events-auto overflow-x-auto rounded-xl border border-amber-500/40 bg-[#0d1722]/95 px-2 py-1.5 shadow-2xl custom-scrollbar"
         >
           <div className="dock-icon-row">
+            <button type="button" data-testid="quick-clearance-btn"
+              aria-label="Xóa công trình hoặc giải tỏa đất" title="Xóa / Giải tỏa · Chọn ô để xem phí"
+              aria-pressed={gameState.selectedTool==='act_clearance'}
+              className="quick-clearance"
+              onClick={()=>{
+                soundEngine.playClick();
+                setHoveredDockTooltip(null);
+                onDismissDockPreview?.();
+                if (gameState.selectedTool==='act_clearance') onReleaseToolToFreePan();
+                else onSelectTool('act_clearance');
+              }}>
+              {renderMinimalistDockIcon('act_clearance')}
+              {gameState.selectedTool==='act_clearance' ? 'Hủy' : 'Xóa'}
+            </button>
             {/* 1. Nhóm Icon Phân Loại Menu Chính (F1-F4) */}
             {CATEGORY_TABS.map((tab) => {
               const isActive = dockCategory === tab.id;
@@ -505,6 +532,8 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   key={tab.id}
                   type="button"
                   data-testid={`cat-btn-${tab.id}`}
+                  data-guided={guideCategory === tab.id && !isActive || undefined}
+                  ref={guideCategory === tab.id && !isActive ? guidanceRef : undefined}
                   aria-label={`${tab.title} [${tab.shortcut}]`}
                   title={`${tab.title} [${tab.shortcut}]`}
                   onMouseEnter={() => {
@@ -597,6 +626,8 @@ export const BottomBuildDock: React.FC<BottomBuildDockProps> = ({
                   key={tool.id}
                   type="button"
                   data-testid={`tool-btn-${tool.id}`}
+                  data-guided={guideTool === tool.id || undefined}
+                  ref={guideTool === tool.id ? guidanceRef : undefined}
                   data-slot-key={slotKey}
                   data-locked={!unlocked ? 'true' : 'false'}
                   aria-label={`${tool.shortName} [${slotKey}]`}

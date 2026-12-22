@@ -653,6 +653,19 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
 
         {/* Nút bên phải: Thả Chuột / Lia [ESC] (đóng bảng và trả về chế độ lia bản đồ) */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {clearance.canClear && (
+            <button
+              type="button"
+              data-testid="context-clearance-btn"
+              onClick={() => {
+                onApplyToolOnTile(tile.x, tile.z, 'act_clearance');
+                onClose();
+              }}
+              className="min-h-9 px-2 rounded-lg border border-rose-400/60 bg-rose-950/70 hover:bg-rose-900 text-rose-100 font-bold text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              {isBuiltStructure(tile.type) ? 'Xóa' : 'Giải tỏa'} · {formatVnd(clearance.compensationCost)}
+            </button>
+          )}
           <button
             type="button"
             data-testid="context-release-pan-btn"
@@ -1588,20 +1601,6 @@ export const BuildingContextMenu: React.FC<BuildingContextMenuProps> = ({
                   className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-[10px] cursor-pointer whitespace-nowrap"
                 >
                   Lắp Cống (-15Tr)
-                </button>
-              )}
-
-              {clearance.canClear && (
-                <button
-                  type="button"
-                  data-testid="context-clearance-btn"
-                  onClick={() => {
-                    onApplyToolOnTile(tile.x, tile.z, 'act_clearance');
-                    onClose();
-                  }}
-                  className="flex-1 py-1.5 px-2 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-[10px] cursor-pointer whitespace-nowrap"
-                >
-                  Đền Bù Giải Tỏa (-{formatVnd(clearance.compensationCost, true)})
                 </button>
               )}
             </div>

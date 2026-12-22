@@ -5,6 +5,9 @@ import {
   HeatmapMode,
   HoverTileInfo,
 } from './components/CityViewport3D';
+import { BuildCoach, ClearanceDialog } from './components/BuildCoach';
+import { clearanceQuote, clearanceStillValid, getBuildGuide,
+  type ClearanceQuote, type GuideTool } from './game/buildGuide';
 import { BankModal } from './components/BankModal';
 import { BottomBuildDock, DockTooltipInfo } from './components/BottomBuildDock';
 import { GameModals } from './components/GameModals';
@@ -39,7 +42,6 @@ import {
   DRAINAGE_BUILD_COST,
   EMERGENCY_DRAINAGE_OVERDRAFT,
   evaluateCityCrisisStatus,
-  evaluateOnboardingProgress,
   evaluatePlacementRisk,
   executeResearchStudentExchange,
   formatVnd,
@@ -55,7 +57,6 @@ import {
   loadGameStateFromLocalStorage,
   markSettlementReportRead,
   mortgageReservedLand,
-  ONBOARDING_QUESTS,
   reconcileCityCrisisState,
   reconcileDevModeState,
   refreshStateWithTradeMetrics,
@@ -175,10 +176,14 @@ export default function App() {
     'economy' | 'traffic' | null
   >(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
-  // Trên Mobile (<900px) hoặc thiết bị cảm ứng: mặc định thu gọn Onboarding & đóng Cố vấn để giải phóng >75% màn hình 3D
-  const [onboardingCollapsed, setOnboardingCollapsed] = useState<boolean>(
-    detectCompactOrTouch
-  );
+  const [onboardingCollapsed, setOnboardingCollapsed] = useState(false);
+  const [skipServiceRegion, setSkipServiceRegion] = useState<string | null>(null);
+  const [guideFocus, setGuideFocus] = useState(0);
+  const [pendingClearance, setPendingClearance] = useState<ClearanceQuote | null>(null);
+  const regionId = `${gameState.activeRegion.rx},${gameState.activeRegion.rz}`;
+  useEffect(() => {
+    if (gameState.mode !== 'playing') setPendingClearance(null);
+  }, [gameState.mode]);
   const [hoveredDockTooltip, setHoveredDockTooltip] =
     useState<DockTooltipInfo | null>(null);
   const [mobileDockPreviewVisible, setMobileDockPreviewVisible] =
@@ -450,12 +455,15 @@ export default function App() {
 
   const handleSelectBuildTool = useCallback(
     (toolId: ToolId) => {
+      if (toolId === 'act_clearance') {
+        setContextMenu(null);
+        setActivePolicyDrawer(null);
+      }
       setGameState((prev) => ({
         ...prev,
         selectedTool: toolId,
       }));
       if (toolId !== 'inspect') {
-        setOnboardingCollapsed(true);
         if (
           isTouchDevice ||
           (typeof window !== 'undefined' && window.innerWidth < 1024)
@@ -791,6 +799,9 @@ export default function App() {
   }, []);
 
   const handleStartGame = useCallback(() => {
+    setOnboardingCollapsed(false);
+    setSkipServiceRegion(null);
+    setPendingClearance(null);
     soundEngine.playBuild();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -822,6 +833,9 @@ export default function App() {
   }, []);
 
   const handleRestartGame = useCallback(() => {
+    setOnboardingCollapsed(false);
+    setSkipServiceRegion(null);
+    setPendingClearance(null);
     soundEngine.playBuild();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -938,10 +952,14 @@ export default function App() {
   );
 
   const executeToolOnTile = useCallback(
-    (x: number, z: number, customTool?: ToolId) => {
+    (x: number, z: number, customTool?: ToolId, approved?: ClearanceQuote) => {
       setContextMenu(null);
       setGameState((prev) => {
         const activeTool = customTool ?? prev.selectedTool;
+        if (activeTool === 'act_clearance' && (!approved || approved.x !== x || approved.z !== z ||
+            !clearanceStillValid(prev,approved))) {
+          return { ...prev, lastEventBanner: 'Thông tin ô đã thay đổi. Hãy kiểm tra lại phí giải tỏa.' };
+        }
 
         // MDP-01: Cho phép thấu chi khẩn cấp tới -1,5 Tỷ VNĐ riêng cho Cống thoát nước; các công trình khác khóa khi < 0
         if (activeTool !== 'inspect') {
@@ -1012,6 +1030,24 @@ export default function App() {
       clearBuildingFocus,
     ]
   );
+
+  // Map, quick button, tool hotkeys and the context menu share the same review.
+  // Disarm the tool immediately so a second tap can never repeat the operation.
+  const requestTileAction = useCallback((x: number, z: number, tool: ToolId) => {
+    if (tool !== 'act_clearance') {
+      executeToolOnTile(x, z, tool);
+      return;
+    }
+    const quote = clearanceQuote(gameState, {x,z});
+    if (!quote) {
+      showEventBanner('Không thể giải tỏa lòng sông tự nhiên.');
+      return;
+    }
+    setHoverInfo(null);
+    setContextMenu(null);
+    handleSelectBuildTool('inspect');
+    setPendingClearance(quote);
+  }, [gameState, executeToolOnTile, handleSelectBuildTool, showEventBanner]);
 
   const handleTileClick = useCallback(
     (x: number, z: number) => {
@@ -1101,10 +1137,12 @@ export default function App() {
         }
       }
 
-      executeToolOnTile(x, z);
+      if (gameState.selectedTool === 'act_clearance') requestTileAction(x, z, 'act_clearance');
+      else executeToolOnTile(x, z);
     },
     [
       executeToolOnTile,
+      requestTileAction,
       gameState,
       mobileDockPreviewVisible,
       handleDismissDockPreview,
@@ -1984,15 +2022,28 @@ export default function App() {
     gameState.cityLevel < 5
       ? CITY_LEVEL_SPECS[(gameState.cityLevel + 1) as 2 | 3 | 4 | 5]
       : null;
-  const onboardingProgress = evaluateOnboardingProgress(
-    gameState.grid,
-    gameState.metrics.population,
-    gameState.cityLevel,
-    gameState.completedQuests
-  );
-  const activeOnboardingQuest =
-    ONBOARDING_QUESTS.find((q) => q.step === onboardingProgress.onboardingStep) ??
-    ONBOARDING_QUESTS[ONBOARDING_QUESTS.length - 1];
+  const guideVisible = gameState.mode === 'playing' && !contextMenu && !activePolicyDrawer &&
+    !bankModalOpen && !regionMapOpen && !settlementModalOpen && !howToPlayOpen &&
+    !pendingPlacementRisk && !pendingClearance && !timeMenuOpen && !toolsMenuOpen &&
+    !macroPopoverOpen && !welfarePopoverOpen;
+  const guide = React.useMemo(() =>
+    guideVisible && !gameState.onboardingCompleted && gameState.selectedTool !== 'act_clearance'
+      ? getBuildGuide(gameState, skipServiceRegion === regionId) : null,
+    [guideVisible,gameState,skipServiceRegion,regionId]);
+  const guideTarget = !onboardingCollapsed && guide?.tool === gameState.selectedTool
+    && heatmapMode === 'none' ? guide?.target : undefined;
+  const chooseGuideTool = (tool: GuideTool) => {
+    const entry = TOOLS.find(t=>t.id===tool);
+    if (!entry) return;
+    soundEngine.playClick();
+    setHeatmapMode('none');
+    setDockCategory(entry.category);
+    setDockCollapsed(false);
+    handleDismissDockPreview();
+    clearBuildingFocus();
+    handleSelectBuildTool(tool);
+    setGuideFocus(n=>n+1);
+  };
   // REG05.0: Mở khóa Giao thương Liên Vùng theo Thành phố Trung tâm (toàn cục),
   // không dùng cityLevel của vùng đang điều hành.
   const region9x9Unlocked = isInterRegionTradeUnlocked(gameState);
@@ -2056,6 +2107,8 @@ export default function App() {
         graphicQuality={ultra ? 'ultra' : graphicQuality}
         heatmapMode={heatmapMode}
         focusedTileCoords={focusedTileCoords}
+        guideTarget={guideTarget}
+        guideFocus={guideFocus}
         onDetectSoftwareGl={handleDetectSoftwareGl}
         onTileClick={handleTileClick}
         onTileRightClick={handleTileRightClick}
@@ -2063,6 +2116,16 @@ export default function App() {
         cameraPresetTrigger={cameraPresetTrigger}
         pulseEventCount={pulseEventCount}
       />
+
+      {pendingClearance && gameState.mode === 'playing' && (
+        <ClearanceDialog state={gameState} quote={pendingClearance}
+          onCancel={()=>setPendingClearance(null)}
+          onConfirm={()=>{
+            if (!clearanceStillValid(gameState,pendingClearance)) return;
+            setPendingClearance(null);
+            executeToolOnTile(pendingClearance.x,pendingClearance.z,'act_clearance',pendingClearance);
+          }}/>
+      )}
 
       {/* Lightweight Hover Name Badge (tự ẩn trên thiết bị cảm ứng để không cản trở thao tác vuốt) */}
       {gameState.mode === 'playing' && !isTouchDevice && (
@@ -2080,7 +2143,7 @@ export default function App() {
           contextMenu={contextMenu}
           gameState={gameState}
           onUpdatePolicy={handleUpdatePolicy}
-          onApplyToolOnTile={executeToolOnTile}
+          onApplyToolOnTile={requestTileAction}
           onUpgradeTile={handleUpgradeTile}
           onUpgradeDrainage={handleUpgradeDrainage}
           onUpgradeFlagBoulevard={handleUpgradeFlagBoulevard}
@@ -2301,166 +2364,14 @@ export default function App() {
             />
 
             <div className="w-full flex items-start justify-between gap-2 pointer-events-none">
-              {/* Widget Nhiệm Vụ Tân Thủ 5 Bước (Onboarding Quests) — Tự ẩn hoàn toàn sau khi hoàn tất 5 bước */}
-              {!gameState.onboardingCompleted && !contextMenu && !activePolicyDrawer ? (
-                <aside
-                  data-testid="onboarding-quest-widget"
-                  data-collapsed={onboardingCollapsed ? 'true' : 'false'}
-                  onMouseMove={stopHudPropagation}
-                  onMouseOver={stopHudPropagation}
-                  onClick={stopHudPropagation}
-                  onPointerDown={stopHudPropagation}
-                  onPointerMove={stopHudPropagation}
-                  onPointerUp={stopHudPropagation}
-                  className={`z-[1002] ml-1.5 sm:ml-1 hud-container pointer-events-auto rounded-xl border border-amber-400/55 bg-[#0b1520]/94 text-slate-100 shadow-2xl break-words ${
-                    onboardingCollapsed
-                      ? 'w-auto max-w-[calc(100vw-24px)] px-2 py-1'
-                      : 'w-[276px] max-w-[calc(100vw-24px)] p-2.5'
-                  }`}
-                >
-              <div
-                className={`flex items-center justify-between gap-2 ${
-                  onboardingCollapsed
-                    ? ''
-                    : 'border-b border-slate-700/80 pb-1.5'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="text-xs lg:text-[10px] font-extrabold uppercase tracking-wider text-amber-300 truncate">
-                    Nhiệm Vụ ({gameState.completedQuests.length}/
-                    {ONBOARDING_QUESTS.length})
-                  </div>
-                  {!onboardingCollapsed && (
-                    <div className="text-xs lg:text-[10px] text-slate-400 truncate">
-                      Lv.{gameState.cityLevel} {currentLevelSpec.title}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  data-testid="onboarding-toggle-btn"
-                  title="Thu gọn / Mở Nhiệm vụ [Q]"
-                  onClick={handleToggleOnboarding}
-                  className="min-h-[40px] lg:min-h-0 px-2.5 lg:px-1.5 py-1 lg:py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs lg:text-[10px] font-bold text-slate-200 cursor-pointer shrink-0"
-                >
-                  {onboardingCollapsed ? (
-                    <>
-                      Mở{!(isTouchDevice || isCompactViewport) && <span className="hidden lg:inline"> [Q]</span>}
-                    </>
-                  ) : (
-                    <>
-                      Thu gọn{!(isTouchDevice || isCompactViewport) && <span className="hidden lg:inline"> [Q]</span>}
-                    </>
-                  )}
-                </button>
-              </div>
-
-              {!onboardingCollapsed && (
-                <div className="mt-2 space-y-1.5 text-[11px]">
-                  {/* Thanh tiến trình 5 bước */}
-                  <div className="grid grid-cols-5 gap-1">
-                    {ONBOARDING_QUESTS.map((q) => {
-                      const done = gameState.completedQuests.includes(q.id);
-                      const isCurrent =
-                        !gameState.onboardingCompleted &&
-                        q.step === onboardingProgress.onboardingStep;
-                      return (
-                        <div
-                          key={q.id}
-                          data-testid={`quest-step-pill-${q.step}`}
-                          className={`rounded py-0.5 text-center font-mono text-[9px] font-bold border ${
-                            done
-                              ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                              : isCurrent
-                              ? 'bg-amber-400 text-slate-950 border-white'
-                              : 'bg-slate-900/80 border-slate-700 text-slate-500'
-                          }`}
-                        >
-                          {done ? `✓ B${q.step}` : `B${q.step}`}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {gameState.onboardingCompleted ? (
-                    <div
-                      data-testid="onboarding-complete-banner"
-                      className="rounded-lg bg-emerald-500/15 border border-emerald-400/50 p-2 text-[11px] text-emerald-200 space-y-1"
-                    >
-                      <div className="font-extrabold text-emerald-300">
-                        🎉 Đã Hoàn Thành 5 Bước Khởi Nghiệp!
-                      </div>
-                      <p className="text-[10px] text-slate-200 leading-snug">
-                        {nextLevelSpec
-                          ? `Mục tiêu tiếp theo: Đạt ${nextLevelSpec.minPopulation} dân để thăng cấp Level ${nextLevelSpec.level} (${nextLevelSpec.title}) — Mở khóa: ${nextLevelSpec.unlockSummary}.`
-                          : 'Đại đô thị của bạn đã mở khóa toàn bộ công trình và chính sách cấp cao nhất!'}
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex items-center justify-between gap-1">
-                        <span
-                          data-testid="active-quest-title"
-                          className="font-extrabold text-amber-200 truncate"
-                        >
-                          {activeOnboardingQuest.title}
-                        </span>
-                        <span
-                          data-testid="active-quest-progress"
-                          className="font-mono text-[10px] font-bold text-emerald-300 shrink-0"
-                        >
-                          {onboardingProgress.currentQuestProgress.current}/
-                          {onboardingProgress.currentQuestProgress.target}
-                        </span>
-                      </div>
-
-                      <p className="text-[10px] text-slate-200 leading-snug">
-                        {activeOnboardingQuest.objective}
-                      </p>
-
-                      <div className="rounded bg-[#132334] border border-cyan-500/35 px-2 py-1 text-[10px] text-cyan-200 leading-snug">
-                        💡 {activeOnboardingQuest.mechanicExplanation}
-                      </div>
-
-                      <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                        <span className="text-[10px] font-mono text-amber-300 truncate">
-                          🎯 Mục tiêu: {onboardingProgress.currentQuestProgress.target}
-                        </span>
-                        <button
-                          type="button"
-                          data-testid="onboarding-select-tool-btn"
-                          onClick={() => {
-                            soundEngine.playClick();
-                            if (activeOnboardingQuest.recommendedTool) {
-                              const tool = TOOLS.find(
-                                (t) => t.id === activeOnboardingQuest.recommendedTool
-                              );
-                              if (tool) {
-                                setDockCategory(tool.category);
-                                setGameState((prev) => ({
-                                  ...prev,
-                                  selectedTool: tool.id,
-                                }));
-                              }
-                            } else {
-                              handleAdvanceDayManual();
-                            }
-                          }}
-                          className="px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-[10px] cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          {activeOnboardingQuest.recommendedTool
-                            ? 'Chọn Công Cụ'
-                            : '+1 Ngày Chờ Dân'}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              </aside>
-              ) : (
-                <div />
-              )}
+              {guideVisible ? (
+                <BuildCoach state={gameState} guide={guide} collapsed={onboardingCollapsed}
+                  heatmapActive={heatmapMode!=='none'}
+                  onToggle={handleToggleOnboarding} onChoose={chooseGuideTool}
+                  onSpeed={handleChangeDayTickInterval} onAdvance={handleAdvanceDayManual}
+                  onSkipSupport={()=>setSkipServiceRegion(regionId)}
+                  onRelease={handleReleaseToolToFreePan}/>
+              ) : <div/>}
 
               {/* Cảnh báo thiếu sinh viên trao đổi Viện Nghiên cứu (Ngày 25 / Auto-Renew Ngày 30) */}
               {!activePolicyDrawer &&
@@ -2556,6 +2467,7 @@ export default function App() {
           </div>
 
           <BottomBuildDock
+            guideTool={onboardingCollapsed ? undefined : guide?.tool}
             gameState={gameState}
             dockCategory={dockCategory}
             setDockCategory={setDockCategory}

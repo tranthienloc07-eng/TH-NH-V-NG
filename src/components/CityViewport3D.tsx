@@ -91,6 +91,8 @@ interface CityViewport3DProps {
   viewingCity: boolean;
   graphicQuality: GraphicQuality;
   heatmapMode?: HeatmapMode;
+  guideTarget?: { x: number; z: number };
+  guideFocus?: number;
   focusedTileCoords?: { x: number; z: number } | null;
   onDetectSoftwareGl?: (isSoftwareGl: boolean) => void;
   onTileClick: (x: number, z: number) => void;
@@ -160,6 +162,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   graphicQuality,
   viewingCity,
   heatmapMode = 'none',
+  guideTarget,
+  guideFocus = 0,
   focusedTileCoords = null,
   onDetectSoftwareGl,
   onTileClick,
@@ -168,6 +172,11 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
   cameraPresetTrigger,
   pulseEventCount,
 }) => {
+  const guideRef = useRef({target:guideTarget, focus:guideFocus});
+  guideRef.current = {target:guideTarget, focus:guideFocus};
+  const guideLayer = useRef<SVGSVGElement>(null);
+  const guideOutline = useRef<SVGPolygonElement>(null);
+  const guidePin = useRef<SVGGElement>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<CityGameState>(gameState);
   const viewRef = useRef(viewingCity);
@@ -277,6 +286,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     if (!container) return;
 
     const mountFallback = (): (() => void) => {
+      if (guideLayer.current) guideLayer.current.style.display = 'none';
       container.dataset.rendererMode = 'canvas-3d-fallback';
       container.dataset.graphicQuality = graphicQualityRef.current;
       return mountIsometricCanvasFallback({
@@ -3555,6 +3565,53 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       }
     }
 
+    // Project the same tile surface used by raycasting. The SVG never receives
+    // input and remains crisp at all DPR and tilt-shift settings.
+    const projectedGuide = new THREE.Vector3();
+    const corners = [[-1,-1],[1,-1],[1,1],[-1,1]];
+    let lastGuideFocus = guideRef.current.focus;
+    let lastGuidePoints = '';
+    function updateGuideMarker() {
+      const layer = guideLayer.current;
+      if (!layer) return;
+      const {target,focus} = guideRef.current;
+      const tile = target && tileBaseMeshes[target.z]?.[target.x];
+      const recenter = focus !== lastGuideFocus;
+      lastGuideFocus = focus;
+      if (!tile || stateRef.current.mode !== 'playing') {
+        if (layer.style.display !== 'none') layer.style.display='none';
+        return;
+      }
+      const {x,y,z} = tile.position;
+      if (recenter) {
+        focusLerpTarget = new THREE.Vector3(x,0,z);
+        isFocusLerping = true;
+      }
+      const width = renderer.domElement.clientWidth;
+      const height = renderer.domElement.clientHeight;
+      camera.updateMatrixWorld();
+      projectedGuide.set(x,y+0.175,z).project(camera);
+      if (Math.abs(projectedGuide.z)>1 || Math.abs(projectedGuide.x)>1 || Math.abs(projectedGuide.y)>1) {
+        layer.style.display='none';
+        return;
+      }
+      const cx = (1+projectedGuide.x)*width/2;
+      const cy = (1-projectedGuide.y)*height/2;
+      const half = TILE_WORLD_SIZE*0.46;
+      let points = '';
+      for (const [dx,dz] of corners) {
+        projectedGuide.set(x+half*dx,y+0.175,z+half*dz).project(camera);
+        points += ((1+projectedGuide.x)*width/2).toFixed(1)+','+
+          ((1-projectedGuide.y)*height/2).toFixed(1)+' ';
+      }
+      if (points !== lastGuidePoints) {
+        lastGuidePoints = points;
+        guideOutline.current?.setAttribute('points',points);
+        guidePin.current?.setAttribute('transform',`translate(${cx} ${cy})`);
+      }
+      if (layer.style.display!=='block') layer.style.display='block';
+    }
+
     function tick() {
       if (isDisposed || isContextLost || fallbackActive || document.hidden) {
         return;
@@ -4004,6 +4061,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         particleMesh.instanceMatrix.needsUpdate = true;
       }
 
+      updateGuideMarker();
       try {
         if (settings.blur > 0 && lensSupported) {
           try {
@@ -4162,6 +4220,18 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         data-testid="city-viewport-container"
         className="fixed inset-0 w-full h-full overflow-hidden touch-none bg-[#0c141d]"
       />
+      <svg ref={guideLayer} aria-hidden="true" data-testid="guide-map-target"
+        className="guide-map-target">
+        <polygon ref={guideOutline} fill="#2dd4bf" fillOpacity=".28" stroke="#99f6e4"
+          strokeWidth="2.5" strokeLinejoin="round"/>
+        <g ref={guidePin}>
+          <circle r="4" fill="white" stroke="#064e3b" strokeWidth="2"/>
+          <g className="guide-arrow">
+            <path d="M0 -10 L-13 -24 Q-15 -27 -11 -27 H-6 V-39 H6 V-27 H11 Q15 -27 13 -24 Z"
+              fill="#5eead4" stroke="#052e2b" strokeWidth="2" strokeLinejoin="round"/>
+          </g>
+        </g>
+      </svg>
       {/* Lớp phủ hiệu ứng thời tiết động trên khung nhìn 3D (Dynamic Visual Weather Effect Layer) */}
       <div
         data-testid="weather-effect-layer"
