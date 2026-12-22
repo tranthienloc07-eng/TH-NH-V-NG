@@ -1,3 +1,7 @@
+import { releaseMerged } from './visBatch';
+import { disposeSignAtlas } from './visAtlas';
+import { releaseSurfaceLibrary } from './visualIdentity';
+export { optimizeBuilding } from './visBatch';
 import * as THREE from 'three';
 import {
   DEFAULT_PRODUCTION_VISUAL_CONTEXT,
@@ -514,7 +518,8 @@ function getContactShadowMesh(radius: number): THREE.Mesh {
     if (surf) {
       const { canvas, ctx } = surf;
       const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-      grad.addColorStop(0, 'rgba(8, 12, 18, 0.52)');
+      grad.addColorStop(0, 'rgba(41, 28, 23, 0.58)');
+      grad.addColorStop(0.58, 'rgba(34, 24, 27, 0.32)');
       grad.addColorStop(1, 'rgba(8, 12, 18, 0.0)');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 64, 64);
@@ -864,7 +869,8 @@ export function disposeGroupGeometries(
   group.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.isMesh) {
-      if (mesh.geometry && !mesh.geometry.userData?.isSharedCachedGeometry) {
+      if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
+      if (mesh.geometry && !mesh.geometry.userData?.isSharedCachedGeometry && !releaseMerged(mesh.geometry)) {
         mesh.geometry.dispose();
       }
       if (mesh.material) {
@@ -2028,9 +2034,16 @@ function addCityLevelArchitectureDetail(
     return;
   }
 
+  // Các mẫu VIS-03 có mái dốc, sân đáp, guồng nước hoặc thiết bị riêng.
+  // Chỉ đặt cụm kỹ thuật bổ sung trên mặt sàn được đánh dấu, tránh khoảng
+  // trống giữa hai tháp. Giữ cách dựng cũ cho các mẫu ngoài gói kiến trúc.
+  const hasCustomRoof = group.userData.architectureVariant !== undefined;
+  const deck = hasCustomRoof && group.children.find(c => c.userData.roofDeck);
+  if (hasCustomRoof && !deck) return;
   group.updateMatrixWorld(true);
   const box = new THREE.Box3();
   group.traverse((child) => {
+    if (deck && child !== deck) return;
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh) return;
     if (mesh.userData?.isContactShadow || mesh.userData?.isRoofAccessory) return;
@@ -2051,7 +2064,7 @@ function addCityLevelArchitectureDetail(
 
   const cx = (box.min.x + box.max.x) * 0.5;
   const cz = (box.min.z + box.max.z) * 0.5;
-  const inset = 0.28 * s;
+  const inset = deck ? 0 : 0.28 * s;
 
   // Level 2: bồn nước inox trên mái.
   if (cityLevel >= 2) {
@@ -2075,7 +2088,7 @@ function addCityLevelArchitectureDetail(
     for (let i = 0; i < 2; i++) {
       const hvac = new THREE.Mesh(hvacGeo, hvacMat);
       hvac.position.set(
-        cx - width * 0.24 + i * 0.34 * s,
+        cx - width * 0.24 + i * (deck ? 0.28 : 0.34) * s,
         topY + 0.08 * s,
         cz + depth * 0.18
       );
@@ -3147,5 +3160,46 @@ export function createBuildingLocatorPin(): BuildingLocatorPinHandle {
       haloGeo.dispose();
       haloMat.dispose();
     },
+  };
+}
+
+// Scene-level assets survive tile replacement and region switches. Only the
+// last unmount may invalidate these caches (including ghost preview maps).
+let viewportCount = 0;
+export function retainBuildingAssets() {
+  viewportCount++;
+  let released = false;
+  return () => {
+    if(released) return;
+    released=true;
+    if(--viewportCount) return;
+    geoCache.forEach(g=>g.dispose());
+    geoCache.clear();
+    for(const cache of [matCache,roadMatCache]){
+      cache.forEach(m=>m.dispose());
+      cache.clear();
+    }
+    roadTexCache.forEach(t=>t.dispose());
+    roadTexCache.clear();
+    sharedShadowDiscGeo?.dispose();
+    sharedShadowDiscGeo=null;
+    sharedContactShadowMat?.map?.dispose();
+    sharedContactShadowMat?.dispose();
+    sharedContactShadowMat=null;
+    sharedVietnamFlagMat?.map?.dispose();
+    sharedVietnamFlagMat?.dispose();
+    sharedVietnamFlagMat=null;
+    nightWindowMaterials.forEach(m=>m.dispose());
+    streetlightBulbMaterials.forEach(m=>m.dispose());
+    nightWindowMaterials.clear();
+    streetlightBulbMaterials.clear();
+    sharedStreetlightBulbMat=sharedFdiLedMat=sharedWarmNightWindowMat=null;
+    sharedMicroBumpTex?.dispose();
+    sharedAsphaltBumpTex?.dispose();
+    sharedWaterNormalTex?.dispose();
+    sharedMicroBumpTex=sharedAsphaltBumpTex=sharedWaterNormalTex=null;
+    sharedRedTileRoofTex=sharedRedTileBumpTex=null;
+    releaseSurfaceLibrary();
+    disposeSignAtlas();
   };
 }

@@ -352,3 +352,96 @@
   transform-origin: left center;
   animation: flagBoulevardWave 2.4s ease-in-out infinite;
 }
+
+/* Guided building. The projected plot is visual only, so a tap still reaches
+   the original canvas controls and all existing placement checks. */
+.guide-map-target {
+  display: none;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 15;
+}
+.guide-arrow { filter: drop-shadow(0 2px 3px #031c21ab); }
+@keyframes guide-point {
+  to { transform: translateY(-6px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .guide-arrow { animation: guide-point 850ms ease-in-out infinite alternate; }
+}
+.guide-card, .clearance-dialog {
+  background: #0b1c27f7;
+  color: #f1f5f9;
+  border: 1px solid #41616d;
+  border-radius: 14px;
+  box-shadow: 0 8px 25px #030c1640;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.guide-card {
+  width: min(294px,calc(100vw - 20px));
+  padding: 6px 12px 4px;
+  max-height: min(42dvh, 315px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.guide-card.guide-mini { width: fit-content; padding: 3px 10px; }
+.guide-card p { margin: 7px 0 4px; }
+.guide-card.guide-danger { border-color: #fb7185; padding-block: 8px; }
+.guide-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.guide-count { color: #fde68a; font-weight: 700; font-variant-numeric: tabular-nums; }
+.guide-button, .guide-link, .quick-clearance {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  font-weight: 650;
+  min-height: 36px;
+}
+.guide-button {
+  background: #233a4a;
+  border: 1px solid #517284;
+  padding: 4px 7px;
+  border-radius: 9px;
+}
+.guide-button.guide-active { background: #99f6e4; color: #042f2e; border-color: #b0fff1; }
+.guide-button:hover, .quick-clearance:hover, .guide-link:hover { filter: brightness(1.2); }
+.guide-link { font-size: 11px; color: #b3d7df; min-height: 30px; }
+.guide-link[aria-pressed=true] { color: #5eead4; }
+.guide-card button, .clearance-dialog button { cursor: pointer; }
+.quick-clearance {
+  position: sticky;
+  left: -8px;
+  z-index: 2;
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid #f8717180;
+  color: #fecdd3;
+  background: #391f2d;
+  font-size: 12px;
+  box-shadow: 0 0 0 4px #0d1722;
+}
+.quick-clearance[aria-pressed=true] { color: #fff; background: #be123c; }
+.dock-icon-btn[data-guided=true] { outline: 2px solid #5eead4; outline-offset: 1px; }
+.clearance-dialog { position: fixed; inset: 0; z-index: 3000; height: fit-content; margin: auto; padding: 18px; width: min(362px,92vw); }
+@supports not selector(dialog:modal) {
+  .clearance-dialog[open] { box-shadow: 0 0 0 100vmax #04101ca8; }
+}
+.clearance-dialog::backdrop { background: #04101ca8; }
+.clearance-dialog .confirm-remove { background: #be123c; border-color: #fb7185; }
+.clearance-dialog button:disabled { cursor: not-allowed; opacity: 0.45; }
+@media (pointer: coarse) {
+  .guide-button, .guide-link { min-height: 40px; }
+}
+@media (max-width: 600px) {
+  .guide-card { font-size: 11px; width: min(272px,calc(100vw - 18px)); padding: 4px 9px; }
+  .guide-card p { margin-block: 4px; }
+}
+@media (max-height: 520px) {
+  .guide-card { max-height: calc(100dvh - 155px); width: min(252px,43vw); }
+}
