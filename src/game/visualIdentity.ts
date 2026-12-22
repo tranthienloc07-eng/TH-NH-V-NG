@@ -1092,6 +1092,12 @@ export class SharedMaterialLibrary {
     }
   }
 
+  dispose(): void {
+    this.materials.forEach(m=>m.dispose());
+    this.materials.clear();
+    this.nightReactive.clear();
+  }
+
   getStats(): {
     materialCount: number;
     nightMaterialCount: number;
@@ -1111,3 +1117,15 @@ export class SharedMaterialLibrary {
 }
 
 export const sharedMaterialLibrary = new SharedMaterialLibrary();
+
+export function releaseSurfaceLibrary() {
+  sharedMaterialLibrary.dispose();
+  const textures = new Set<THREE.Texture>();
+  for (const cache of [facadeBundleCache,roofBundleCache,glassBundleCache,concreteBundleCache,woodBundleCache]) {
+    for(const bundle of cache.values()){
+      for(const value of Object.values(bundle)) if(value instanceof THREE.Texture) textures.add(value);
+    }
+    cache.clear();
+  }
+  textures.forEach(t=>t.dispose());
+}

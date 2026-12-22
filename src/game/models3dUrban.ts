@@ -1,3 +1,4 @@
+import { signFace } from './visAtlas';
 import * as THREE from 'three';
 import { TileData } from './types';
 import {
@@ -622,6 +623,9 @@ export function buildUrbanResComStructure(
       );
       signboard.position.set(hx, 0.92 * s, 0.64 * s);
       group.add(signboard);
+      const lettering = signFace((tile.x + tile.z + i) % 6,0.83*s,0.19*s);
+      lettering.position.set(hx,0.92*s,0.685*s);
+      group.add(lettering);
 
       const awning = new THREE.Mesh(
         h.getCachedGeometry('com_street_awning', () =>

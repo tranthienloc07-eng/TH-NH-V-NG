@@ -256,6 +256,7 @@ export default function App() {
     soundEngine.getAudioSettings()
   );
   const isMuted = audioSettings.muted;
+  const [ultra, setUltra] = useState(false);
   const [viewingCity, setViewingCity] = useState(false);
   const [graphicQuality, setGraphicQuality] = useState<GraphicQuality>(() => {
     try {
@@ -2052,7 +2053,7 @@ export default function App() {
       <CityViewport3D
         viewingCity={viewingCity}
         gameState={gameState}
-        graphicQuality={graphicQuality}
+        graphicQuality={ultra ? 'ultra' : graphicQuality}
         heatmapMode={heatmapMode}
         focusedTileCoords={focusedTileCoords}
         onDetectSoftwareGl={handleDetectSoftwareGl}
@@ -2254,7 +2255,7 @@ export default function App() {
               heatmapMode={heatmapMode}
               advisorBriefing={advisorBriefing}
               advisorHudOpen={advisorHudOpen}
-              graphicQuality={graphicQuality}
+              graphicQuality={ultra ? 'ultra' : graphicQuality}
               isMuted={isMuted}
               audioSettings={audioSettings}
               isTouchDevice={isTouchDevice || isCompactViewport}
@@ -2279,7 +2280,10 @@ export default function App() {
               onOpenSettlementModal={handleOpenSettlementModal}
               onToggleAdvisorHud={handleToggleAdvisorHud}
               onToggleGraphicQuality={handleToggleGraphicQuality}
-              onSelectGraphicQuality={handleSelectGraphicQuality}
+              onSelectGraphicQuality={tier => {
+                setUltra(tier === 'ultra');
+                if (tier !== 'ultra') handleSelectGraphicQuality(tier);
+              }}
               onChangeSfxVolume={handleChangeSfxVolume}
               onChangeAmbientVolume={handleChangeAmbientVolume}
               onOpenHowToPlay={() => setHowToPlayOpen(true)}

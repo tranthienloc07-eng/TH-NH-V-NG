@@ -1,3 +1,7 @@
+import { releaseMerged } from './visBatch';
+import { disposeSignAtlas } from './visAtlas';
+import { releaseSurfaceLibrary } from './visualIdentity';
+export { optimizeBuilding } from './visBatch';
 import * as THREE from 'three';
 import {
   DEFAULT_PRODUCTION_VISUAL_CONTEXT,
@@ -865,7 +869,8 @@ export function disposeGroupGeometries(
   group.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.isMesh) {
-      if (mesh.geometry && !mesh.geometry.userData?.isSharedCachedGeometry) {
+      if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
+      if (mesh.geometry && !mesh.geometry.userData?.isSharedCachedGeometry && !releaseMerged(mesh.geometry)) {
         mesh.geometry.dispose();
       }
       if (mesh.material) {
@@ -3148,5 +3153,46 @@ export function createBuildingLocatorPin(): BuildingLocatorPinHandle {
       haloGeo.dispose();
       haloMat.dispose();
     },
+  };
+}
+
+// Scene-level assets survive tile replacement and region switches. Only the
+// last unmount may invalidate these caches (including ghost preview maps).
+let viewportCount = 0;
+export function retainBuildingAssets() {
+  viewportCount++;
+  let released = false;
+  return () => {
+    if(released) return;
+    released=true;
+    if(--viewportCount) return;
+    geoCache.forEach(g=>g.dispose());
+    geoCache.clear();
+    for(const cache of [matCache,roadMatCache]){
+      cache.forEach(m=>m.dispose());
+      cache.clear();
+    }
+    roadTexCache.forEach(t=>t.dispose());
+    roadTexCache.clear();
+    sharedShadowDiscGeo?.dispose();
+    sharedShadowDiscGeo=null;
+    sharedContactShadowMat?.map?.dispose();
+    sharedContactShadowMat?.dispose();
+    sharedContactShadowMat=null;
+    sharedVietnamFlagMat?.map?.dispose();
+    sharedVietnamFlagMat?.dispose();
+    sharedVietnamFlagMat=null;
+    nightWindowMaterials.forEach(m=>m.dispose());
+    streetlightBulbMaterials.forEach(m=>m.dispose());
+    nightWindowMaterials.clear();
+    streetlightBulbMaterials.clear();
+    sharedStreetlightBulbMat=sharedFdiLedMat=sharedWarmNightWindowMat=null;
+    sharedMicroBumpTex?.dispose();
+    sharedAsphaltBumpTex?.dispose();
+    sharedWaterNormalTex?.dispose();
+    sharedMicroBumpTex=sharedAsphaltBumpTex=sharedWaterNormalTex=null;
+    sharedRedTileRoofTex=sharedRedTileBumpTex=null;
+    releaseSurfaceLibrary();
+    disposeSignAtlas();
   };
 }

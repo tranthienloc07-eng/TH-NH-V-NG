@@ -1,3 +1,6 @@
+import { chooseDetail, type Detail } from '../game/visBatch';
+import { AdaptiveResolution, dprLimit, visualCaps } from '../game/visQuality';
+import type { VisualTier } from '../game/visLens';
 import { MiniatureLens, LENS, lensSettings } from '../game/visLens';
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
@@ -10,6 +13,8 @@ import {
   createBuildingLocatorPin,
   createWaterShipMesh,
   disposeGroupResources,
+  optimizeBuilding,
+  retainBuildingAssets,
   getMicroBumpTexture,
   getWaterNormalTexture,
   RiverBankConnections,
@@ -34,7 +39,6 @@ import {
   evaluatePlacementStatus,
   getCulvertCoveredTiles,
   getRoadConnections,
-  GRAPHICS_QUALITY_CAPS,
   GRID_SIZE,
   isBuiltStructure,
   isRoadTile,
@@ -64,7 +68,6 @@ import {
 } from '../game/heatmaps';
 import {
   CityGameState,
-  GraphicsQualityTier,
   HeatmapMode,
   RoadConnections,
   SeasonType,
@@ -73,7 +76,7 @@ import {
   ToolId,
 } from '../game/types';
 
-export type GraphicQuality = GraphicsQualityTier;
+export type GraphicQuality = VisualTier;
 export type { HeatmapMode };
 
 export interface HoverTileInfo {
@@ -432,14 +435,17 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
     container.dataset.isSoftwareGl = isSoftwareGl ? 'true' : 'false';
     container.dataset.isTouch = isTouch ? 'true' : 'false';
     const renderer = createdRenderer;
+    const releaseAssets = retainBuildingAssets();
+    let adaptive = new AdaptiveResolution();
+    let detail: Detail = graphicQualityRef.current === 'low' ? 'far' : 'near';
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    // [VIS-3D-2026.12] Áp dụng 3 mức chất lượng đồ họa (Thấp / Trung bình / Cao), luôn tắt bóng trên Software GL
+    // [VIS-3D-2026.12] Áp dụng 4 mức chất lượng đồ họa (Thấp / Trung bình / Cao), luôn tắt bóng trên Software GL
     const initialQualitySpec =
-      GRAPHICS_QUALITY_CAPS[graphicQualityRef.current] ??
-      GRAPHICS_QUALITY_CAPS.medium;
+      visualCaps[graphicQualityRef.current] ??
+      visualCaps.medium;
     const initialShadowsActive =
       !isSoftwareGl && initialQualitySpec.shadowEnabled;
     const initialShadowSize = initialQualitySpec.shadowMapSize || 1024;
@@ -1228,7 +1234,9 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     syncQualityRef.current = (q: GraphicQuality) => {
       container.dataset.graphicQuality = q;
-      const spec = GRAPHICS_QUALITY_CAPS[q] ?? GRAPHICS_QUALITY_CAPS.medium;
+      adaptive = new AdaptiveResolution();
+      detail = chooseDetail(detail, camera.position.distanceTo(controls.target), q==='low');
+      const spec = visualCaps[q] ?? visualCaps.medium;
       renderer.setPixelRatio(
         isTouch || isSoftwareGl
           ? 1
@@ -1242,6 +1250,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       const enableShadows = !isSoftwareGl && spec.shadowEnabled;
       renderer.shadowMap.enabled = enableShadows;
       keyLight.castShadow = enableShadows;
+      if (!enableShadows && keyLight.shadow.map) {
+        keyLight.shadow.map.dispose();
+        keyLight.shadow.map = null;
+      }
       if (enableShadows && spec.shadowMapSize > 0 && spec.shadowMapSize !== currentShadowMapSize) {
         currentShadowMapSize = spec.shadowMapSize;
         keyLight.shadow.mapSize.set(spec.shadowMapSize, spec.shadowMapSize);
@@ -1936,6 +1948,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         if (Array.isArray(mesh.material)) {
           mesh.material = mesh.material.map((m) => {
             const cloned = m.clone() as THREE.MeshStandardMaterial;
+            cloned.userData.isSharedCachedMaterial = false;
             if (cloned.color) {
               cloned.userData = {
                 ...cloned.userData,
@@ -1949,6 +1962,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
           });
         } else {
           const cloned = mesh.material.clone() as THREE.MeshStandardMaterial;
+          cloned.userData.isSharedCachedMaterial = false;
           if (cloned.color) {
             cloned.userData = {
               ...cloned.userData,
@@ -2308,7 +2322,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       const pop = st.metrics.population || 0;
       const popBucket = pop <= 0 ? 0 : Math.floor(pop / 12) + 1;
       const econCount = countEconomicAndCommercialTiles(grid);
-      const qualityTier = graphicQualityRef.current;
+      const qualityTier = visualCaps[graphicQualityRef.current].tier;
       const regionKey = `${st.activeRegion.rx},${st.activeRegion.rz}`;
       let builtPortalCount = 0;
       const parts: string[] = [];
@@ -2335,7 +2349,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
     const rebuildVehiclesFromRoads = (grid: TileData[][]) => {
       const population = stateRef.current.metrics.population || 0;
-      const qualityTier = graphicQualityRef.current;
+      const qualityTier = visualCaps[graphicQualityRef.current].tier;
       if (population <= 0) {
         instancedTraffic.rebuild(grid, [], 0, qualityTier);
         instancedPedestrians.rebuild(grid, 0, qualityTier);
@@ -2566,7 +2580,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             stateRef.current.cityLevel ??
             1;
           const isMediumOrTouchQuality =
-            isTouch || graphicQualityRef.current !== 'high';
+            isTouch || visualCaps[graphicQualityRef.current].tier !== 'high';
 
           const devWelfare = Boolean(
             stateRef.current.devMode?.enabled &&
@@ -2604,7 +2618,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
           const auctionRem = tile.auctionRemainingDays ?? 0;
           const auctionTot = tile.auctionTotalDays ?? 0;
-          const tileSig = `rg:${activeRegKey}|cl:${activeCityLevel}|dw:${devWelfare ? 1 : 0}|duv:${devUtilities ? 1 : 0}|qm:${
+          const tileSig = `lod:${detail}|rg:${activeRegKey}|cl:${activeCityLevel}|dw:${devWelfare ? 1 : 0}|duv:${devUtilities ? 1 : 0}|qm:${
             isMediumOrTouchQuality ? 1 : 0
           }|${season}|${activeHeatmap}|hmc:${heatmapColorHex}|${tile.type}|${tile.elevation}|${
             tile.isUpgraded ? 1 : 0
@@ -2731,11 +2745,12 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
             {
               season: season as SeasonType,
               utilityLoadPercent,
-              detailed: !isMediumOrTouchQuality,
+              detailed: !isMediumOrTouchQuality && detail === 'near',
             },
             bridgeCtx,
             activeCityLevel
           );
+          optimizeBuilding(structGroup,tile.type,detail);
           if (structGroup.children.length > 0) {
             // Ô cầu sông dùng structBaseY = 0; ô trên mặt nước sông (agr_farm thủy sản) nổi khớp mặt nước
             const structBaseY = isBridgeTile
@@ -3491,8 +3506,8 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
 
       // Streetlight PointLight Pool (tối đa 6 đèn gần tâm nhìn camera nhất, tắt ở mức đồ họa Thấp)
       const activeQualitySpec =
-        GRAPHICS_QUALITY_CAPS[graphicQualityRef.current] ??
-        GRAPHICS_QUALITY_CAPS.medium;
+        visualCaps[graphicQualityRef.current] ??
+        visualCaps.medium;
       let activePoolLights = 0;
       if (
         activeQualitySpec.enableStreetlightPool &&
@@ -3551,6 +3566,15 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       const currentState = stateRef.current;
+      const tier = graphicQualityRef.current;
+      const cap = dprLimit(tier,window.devicePixelRatio,isTouch || isSoftwareGl);
+      const nextRatio = isSoftwareGl ? 1 : adaptive.sample(rawDt,cap);
+      if (Math.abs(renderer.getPixelRatio()-nextRatio)>0.005) renderer.setPixelRatio(nextRatio);
+      const nextDetail = chooseDetail(detail,camera.position.distanceTo(controls.target),tier==='low');
+      if(nextDetail !== detail){
+        detail=nextDetail;
+        rebuildSceneTiles(currentState.grid,currentState.season);
+      }
       const viewing = viewRef.current && currentState.mode !== 'title';
       const settings = lensSettings(graphicQualityRef.current, viewing,
         heatmapModeRef.current !== 'none', currentState.selectedTool === 'inspect',
@@ -3810,7 +3834,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       // Cập nhật hiệu ứng thời tiết 3D theo mùa (Monsoon Rain · Dry Heat Haze · High Tide Water Ripples)
       weatherAnimClock += dt;
       const activeSeason = currentState.season;
-      const isHighQualityRender = !isTouch && graphicQualityRef.current === 'high';
+      const isHighQualityRender = !isTouch && visualCaps[graphicQualityRef.current].tier === 'high';
       monsoonRainLines.visible = activeSeason === 'monsoon' && isHighQualityRender;
       dryHeatPoints.visible = activeSeason === 'dry';
       highTideRippleGroup.visible = activeSeason === 'high_tide';
@@ -4026,6 +4050,10 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
       tileStructGroupMap.clear();
       tileStateSignatureMap.clear();
 
+      // Structures are already detached. Dispose the remaining per-instance
+      // matrix and color buffers before their respective geometry owners.
+      scene.traverse(obj=>{ if(obj instanceof THREE.InstancedMesh) obj.dispose(); });
+      keyLight.shadow.dispose();
       instancedTraffic.dispose();
       scene.remove(instancedTraffic.group);
       instancedPedestrians.dispose();
@@ -4119,6 +4147,7 @@ export const CityViewport3D: React.FC<CityViewport3DProps> = ({
         onWebglContextRestored
       );
       controls.dispose();
+      releaseAssets();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

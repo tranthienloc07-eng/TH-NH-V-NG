@@ -11,7 +11,6 @@ import {
   AudioSettings,
   CityGameState,
   CityLevelSpec,
-  GraphicsQualityTier,
   SeasonType,
   WelfareBreakdown,
 } from '../game/types';
@@ -49,7 +48,7 @@ export interface TopHudBarProps {
   onOpenSettlementModal: () => void;
   onToggleAdvisorHud: () => void;
   onToggleGraphicQuality: () => void;
-  onSelectGraphicQuality?: (tier: GraphicsQualityTier) => void;
+  onSelectGraphicQuality?: (tier: GraphicQuality) => void;
   onChangeSfxVolume?: (volume: number) => void;
   onChangeAmbientVolume?: (volume: number) => void;
   onOpenHowToPlay: () => void;
@@ -122,10 +121,11 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
 }) => {
   const sfxPercent = Math.round((audioSettings?.sfxVolume ?? 0.85) * 100);
   const ambientPercent = Math.round((audioSettings?.ambientVolume ?? 0.7) * 100);
-  const qualityOptions: { tier: GraphicsQualityTier; label: string }[] = [
+  const qualityOptions: { tier: GraphicQuality; label: string }[] = [
     { tier: 'low', label: 'Thấp' },
     { tier: 'medium', label: 'Trung bình' },
     { tier: 'high', label: 'Cao' },
+    { tier: 'ultra', label: 'Ultra' },
   ];
   // MDP02-Rev3: 4 lớp bản đồ nhiệt L · U · I · O
   const heatmapOptions: {
@@ -987,7 +987,7 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   {viewingCity ? 'Tự chuyển về quy hoạch khi xây hoặc xem bản đồ nhiệt.'
                     : 'Chọn Thưởng ngoạn để ngắm phố với góc nhìn hẹp hơn.'}
                 </p>
-                {/* [VIS-3D-2026.12] Bộ chọn 3 mức chất lượng đồ họa: Thấp / Trung bình / Cao */}
+                {/* [VIS-3D-2026.12] Mức Ultra chỉ áp dụng trong phiên này */}
                 <div
                   data-testid="graphic-quality-selector"
                   className="rounded-md bg-slate-900/85 border border-indigo-400/35 px-2 py-1.5"
@@ -995,14 +995,10 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                   <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-indigo-200 mb-1">
                     <span>✨ Đồ họa 3D</span>
                     <span className="font-mono text-indigo-300">
-                      {graphicQuality === 'high'
-                        ? 'Cao'
-                        : graphicQuality === 'medium'
-                        ? 'Trung bình'
-                        : 'Thấp'}
+                      {qualityOptions.find(opt => opt.tier === graphicQuality)?.label}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-4 gap-1">
                     {qualityOptions.map((opt) => {
                       const active = graphicQuality === opt.tier;
                       return (
@@ -1032,6 +1028,13 @@ export const TopHudBar: React.FC<TopHudBarProps> = ({
                       );
                     })}
                   </div>
+                  <p className="mt-1 text-[10px] leading-4 text-indigo-100">
+                    {graphicQuality === 'low' ? 'Không bóng đổ, AO hay mờ rìa.'
+                      : graphicQuality === 'medium' ? 'Bóng 1024, không AO hay mờ rìa.'
+                      : graphicQuality === 'ultra' ? 'Bóng 3072 · AO và mờ rìa mạnh · chỉ phiên này.'
+                      : 'Bóng 2048 · AO và mờ rìa nhẹ.'}
+                    {' '}Độ phân giải tự điều chỉnh. Hiệu ứng ống kính cần chế độ Thưởng ngoạn và GPU phù hợp trên máy tính.
+                  </p>
                 </div>
 
                 <button
